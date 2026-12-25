@@ -1,0 +1,2202 @@
+pub mod archive;
+pub mod assistant;
+pub mod journal_sync;
+pub mod nextcloud_caldav;
+pub mod parcels;
+pub mod settings;
+pub mod store;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+use seshat_core::db::SeshatDb;
+use seshat_core::models::{
+    AddAttachmentInput, CreateEntityInput, CreatePredicateInput, RecordFactInput, TimelineFilter,
+    UpdateEntityInput, UpdatePredicateInput,
+};
+use seshat_core::sync::{HealthResponse, PushRequest, WsNotification};
+use tokio::sync::broadcast;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::TraceLayer;
+
+use crate::settings::StoredServerSettings;
+use crate::store::ServerOpStore;
+
+#[derive(Clone)]
+pub struct ServerState {
+    pub store: Arc<Mutex<ServerOpStore>>,
+    pub view: Arc<Mutex<SeshatDb>>,
+    pub sync_token: Option<String>,
+    pub tx: broadcast::Sender<WsNotification>,
+    pub web_dir: Option<PathBuf>,
+    pub web_entry_script: Option<String>,
+    pub web_version: Option<String>,
+    pub journal_sync_lock: Arc<tokio::sync::Mutex<()>>,
+    pub settings: Arc<Mutex<StoredServerSettings>>,
+    pub settings_path: Option<PathBuf>,
+}
+
+fn extract_entry_script(index_html: &str) -> Option<String> {
+    let marker = "src=\"/assets/";
+    let start = index_html.find(marker)?;
+    let rest = &index_html[start + 5..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn extract_web_version(index_html: &str) -> Option<String> {
+    let marker = "name=\"seshat-version\"";
+    let meta_pos = index_html.find(marker)?;
+    let tag_start = index_html[..meta_pos].rfind('<')?;
+    let tag_end = index_html[meta_pos..].find('>')? + meta_pos;
+    let tag = &index_html[tag_start..=tag_end];
+    let content_marker = "content=\"";
+    let content_start = tag.find(content_marker)? + content_marker.len();
+    let rest = &tag[content_start..];
+    let content_end = rest.find('"')?;
+    let version = rest[..content_end].trim();
+    if version.is_empty() {
+        None
+    } else {
+        Some(version.to_string())
+    }
+}
+
+impl ServerState {
+    pub fn new(
+        store: ServerOpStore,
+        view: SeshatDb,
+        sync_token: Option<String>,
+        web_dir: Option<PathBuf>,
+    ) -> Self {
+        let token = sync_token.and_then(|t| {
+            let trimmed = t.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        });
+        let index_html = web_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read_to_string(dir.join("index.html")).ok());
+        let web_entry_script = index_html.as_deref().and_then(extract_entry_script);
+        let web_version = index_html.as_deref().and_then(extract_web_version);
+        let (tx, _) = broadcast::channel(128);
+        let state = Self {
+            store: Arc::new(Mutex::new(store)),
+            view: Arc::new(Mutex::new(view)),
+            sync_token: token,
+            tx,
+            web_dir,
+            web_entry_script,
+            web_version,
+            journal_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+            settings: Arc::new(Mutex::new(StoredServerSettings::default())),
+            settings_path: None,
+        };
+        // Replay any ops already in seshat-sync.db into the materialized Web UI view
+        if let Err(e) = state.catch_up_view_from_store() {
+            tracing::error!("Failed to catch up materialized view from store: {e}");
+        }
+        state
+    }
+
+    pub fn with_settings_path(mut self, path: PathBuf) -> Self {
+        let loaded = settings::load_settings(&path);
+        self.settings = Arc::new(Mutex::new(loaded));
+        self.settings_path = Some(path);
+        self
+    }
+
+    pub fn catch_up_view_from_store(&self) -> Result<(), String> {
+        loop {
+            let after_seq = {
+                let view = self.view.lock().map_err(|e| format!("View lock: {e}"))?;
+                view.last_pulled_seq().map_err(|e| e.to_string())?
+            };
+            let pulled = {
+                let store = self.store.lock().map_err(|e| format!("Store lock: {e}"))?;
+                store.pull_ops(after_seq, 500)?
+            };
+            if !pulled.ops.is_empty() {
+                let view = self.view.lock().map_err(|e| format!("View lock: {e}"))?;
+                view.apply_remote_ops(&pulled.ops)
+                    .map_err(|e| e.to_string())?;
+            }
+            if !pulled.has_more {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Flushes any new ops generated by Web UI writes into server_ops and broadcasts WS notification
+    /// so desktop/mobile clients pull them in real time.
+    fn flush_web_ops_to_store(&self) -> Result<(), String> {
+        let (device_id, pending) = {
+            let view = self.view.lock().map_err(|e| format!("View lock: {e}"))?;
+            (
+                view.device_id().map_err(|e| e.to_string())?,
+                view.pending_sync_ops(200).map_err(|e| e.to_string())?,
+            )
+        };
+        if pending.is_empty() {
+            return Ok(());
+        }
+
+        let (push_res, newly_inserted) = {
+            let mut store = self.store.lock().map_err(|e| format!("Store lock: {e}"))?;
+            store.push_ops(&pending)?
+        };
+
+        {
+            let view = self.view.lock().map_err(|e| format!("View lock: {e}"))?;
+            view.mark_ops_acked(&push_res.acked)
+                .map_err(|e| e.to_string())?;
+        }
+
+        // Advance view's last_pulled_seq via catch-up (skips own ops, advances watermark)
+        let _ = self.catch_up_view_from_store();
+
+        if newly_inserted > 0 {
+            let _ = self.tx.send(WsNotification {
+                latest_seq: push_res.latest_seq,
+                from_device: device_id,
+            });
+        }
+        Ok(())
+    }
+}
+
+pub fn build_router(state: ServerState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    let mut router = Router::new()
+        .route("/health", get(health_handler))
+        .route("/api/v1/web/version", get(web_version_handler))
+        // Sync protocol
+        .route("/api/v1/sync/push", post(push_handler))
+        .route("/api/v1/sync/pull", get(pull_handler))
+        .route("/api/v1/sync/ws", get(ws_handler))
+        // Web UI API
+        .route("/api/v1/web/overview", get(web_overview_handler))
+        .route("/api/v1/web/search", get(web_search_handler))
+        .route("/api/v1/web/entities", post(web_create_entity_handler))
+        .route(
+            "/api/v1/web/entities/{id}",
+            get(web_entity_detail_handler)
+                .put(web_update_entity_handler)
+                .delete(web_delete_entity_handler),
+        )
+        .route(
+            "/api/v1/web/entities/{id}/archive",
+            post(web_archive_entity_handler),
+        )
+        .route(
+            "/api/v1/web/entities/{id}/types/{type_id}",
+            post(web_toggle_type_handler),
+        )
+        .route(
+            "/api/v1/web/entities/{id}/nextcloud-birthday",
+            get(web_get_nextcloud_birthday_handler)
+                .post(web_upsert_nextcloud_birthday_handler)
+                .delete(web_delete_nextcloud_birthday_handler),
+        )
+        .route(
+            "/api/v1/web/entities/{id}/attachments",
+            post(web_add_attachment_handler),
+        )
+        .route(
+            "/api/v1/web/attachments/{id}",
+            get(web_get_attachment_raw_handler).delete(web_delete_attachment_handler),
+        )
+        .route(
+            "/api/v1/web/attachments/{id}/data",
+            get(web_get_attachment_data_handler),
+        )
+        .route("/api/v1/web/predicates", post(web_create_predicate_handler))
+        .route(
+            "/api/v1/web/predicates/{id}",
+            put(web_update_predicate_handler),
+        )
+        .route("/api/v1/web/facts", post(web_record_fact_handler))
+        .route("/api/v1/web/facts/{id}", delete(web_retract_fact_handler))
+        .route("/api/v1/web/facts/{id}/note", put(web_update_fact_note_handler))
+        .route("/api/v1/web/timeline", get(web_timeline_handler))
+        .route(
+            "/api/v1/web/quick-capture/preview",
+            get(web_quick_preview_handler),
+        )
+        .route(
+            "/api/v1/web/quick-capture/commit",
+            post(web_quick_commit_handler),
+        )
+        .route("/api/v1/web/export/json", get(web_export_json_handler))
+        .route("/api/v1/web/export/zip", get(web_export_zip_handler))
+        .route(
+            "/api/v1/web/export/markdown/{entity_id}",
+            get(web_export_markdown_handler),
+        )
+        .route("/api/v1/web/export/csv", get(web_export_csv_handler))
+        .route("/api/v1/web/archive/order", post(web_archive_order_handler))
+        .route("/api/v1/web/parcels/orders", get(web_parcels_orders_handler))
+        .route("/api/v1/web/parcels/list", get(web_parcels_list_handler))
+        .route("/api/v1/web/parcels/item", post(web_parcels_item_handler))
+        .route("/api/v1/web/parcels/upsert", post(web_parcels_upsert_handler))
+        .route(
+            "/api/v1/web/journal/checkboxes",
+            get(web_journal_checkboxes_handler),
+        )
+        .route(
+            "/api/v1/web/journal/notes",
+            get(web_journal_notes_handler),
+        )
+        .route(
+            "/api/v1/web/journal/checkoff",
+            post(web_journal_checkoff_handler),
+        )
+        .route(
+            "/api/v1/web/journal/sync-nextcloud",
+            post(web_journal_sync_nextcloud_handler),
+        )
+        .route(
+            "/api/v1/web/nextcloud/tasks",
+            get(web_nextcloud_tasks_handler),
+        )
+        .route(
+            "/api/v1/web/nextcloud/tasks/toggle",
+            post(web_nextcloud_toggle_task_handler),
+        )
+        .route(
+            "/api/v1/web/nextcloud/tasks/batch-toggle",
+            post(web_nextcloud_batch_toggle_tasks_handler),
+        )
+        .route(
+            "/api/v1/web/nextcloud/tasks/reschedule",
+            post(web_nextcloud_reschedule_tasks_handler),
+        )
+        .route(
+            "/api/v1/web/assistant/status",
+            get(web_assistant_status_handler),
+        )
+        .route(
+            "/api/v1/web/assistant/chat",
+            post(web_assistant_chat_handler),
+        )
+        .route(
+            "/api/v1/web/settings",
+            get(web_get_settings_handler).put(web_update_settings_handler),
+        )
+        .route(
+            "/api/v1/web/settings/test-ai",
+            post(web_test_ai_settings_handler),
+        )
+        .route(
+            "/api/v1/web/settings/test-caldav",
+            post(web_test_caldav_settings_handler),
+        );
+
+    if let Some(web_dir) = state.web_dir.clone() {
+        if web_dir.is_dir() {
+            let index = web_dir.join("index.html");
+            let serve = ServeDir::new(web_dir).fallback(ServeFile::new(index));
+            router = router.fallback_service(serve);
+        }
+    }
+
+    router
+        .layer(middleware::from_fn(pwa_cache_headers))
+        .layer(DefaultBodyLimit::max(20 * 1024 * 1024))
+        .layer(cors)
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+async fn pwa_cache_headers(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let mut resp = next.run(req).await;
+
+    if path.starts_with("/assets/") {
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    } else if path == "/health" || path == "/api/v1/web/version" {
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    } else if !path.starts_with("/api/") {
+        // Ensure iOS/Safari Standalone PWAs never serve stale index.html or manifest.webmanifest
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+        );
+        resp.headers_mut()
+            .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+        resp.headers_mut()
+            .insert(header::EXPIRES, HeaderValue::from_static("0"));
+        resp.headers_mut().remove(header::ETAG);
+        resp.headers_mut().remove(header::LAST_MODIFIED);
+    }
+
+    resp
+}
+
+fn check_auth(
+    state: &ServerState,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+) -> Result<(), Response> {
+    let Some(expected) = state.sync_token.as_deref() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "SESHAT_SYNC_TOKEN ist nicht konfiguriert (fail-closed)"
+            })),
+        )
+            .into_response());
+    };
+
+    let provided = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+        .map(str::trim)
+        .or_else(|| query_token.map(str::trim));
+
+    match provided {
+        Some(tok) if constant_time_eq(tok.as_bytes(), expected.as_bytes()) => Ok(()),
+        _ => Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Ungültiger oder fehlender Sync-Token" })),
+        )
+            .into_response()),
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn err_resp(status: StatusCode, msg: impl ToString) -> Response {
+    (status, Json(json!({ "error": msg.to_string() }))).into_response()
+}
+
+// ==================== Health & Sync Handlers ====================
+
+async fn health_handler(State(state): State<ServerState>) -> Response {
+    let latest_seq = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.latest_seq().ok())
+        .unwrap_or(0);
+    Json(HealthResponse {
+        status: "ok".into(),
+        configured: state.sync_token.is_some(),
+        latest_seq,
+        version: env!("CARGO_PKG_VERSION").into(),
+    })
+    .into_response()
+}
+
+async fn web_version_handler(State(state): State<ServerState>) -> Response {
+    let version = state
+        .web_version
+        .as_deref()
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+    Json(json!({
+        "version": version,
+        "serverVersion": env!("CARGO_PKG_VERSION"),
+        "entryScript": state.web_entry_script,
+    }))
+    .into_response()
+}
+
+async fn push_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<PushRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+
+    let result = {
+        let mut store = match state.store.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("Lock error: {e}")),
+        };
+        store.push_ops(&req.ops)
+    };
+
+    match result {
+        Ok((resp, newly_inserted)) => {
+            if newly_inserted > 0 {
+                let _ = state.catch_up_view_from_store();
+                let _ = state.tx.send(WsNotification {
+                    latest_seq: resp.latest_seq,
+                    from_device: req.device_id,
+                });
+            }
+            Json(resp).into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct PullQuery {
+    after_seq: Option<i64>,
+    limit: Option<usize>,
+}
+
+async fn pull_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<PullQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+
+    let after_seq = q.after_seq.unwrap_or(0);
+    let limit = q.limit.unwrap_or(500);
+
+    let result = {
+        let store = match state.store.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("Lock error: {e}")),
+        };
+        store.pull_ops(after_seq, limit)
+    };
+
+    match result {
+        Ok(resp) => Json(resp).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct WsQuery {
+    token: Option<String>,
+}
+
+async fn ws_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<WsQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let rx = state.tx.subscribe();
+    ws.on_upgrade(move |socket| handle_ws(socket, rx))
+}
+
+async fn handle_ws(mut socket: WebSocket, mut rx: broadcast::Receiver<WsNotification>) {
+    loop {
+        tokio::select! {
+            msg = rx.recv() => {
+                match msg {
+                    Ok(notif) => {
+                        if let Ok(text) = serde_json::to_string(&notif) {
+                            if socket.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Ping(data))) => {
+                        if socket.send(Message::Pong(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+// ==================== Web UI REST Handlers ====================
+
+async fn web_overview_handler(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.workspace_overview() {
+        Ok(ov) => Json(ov).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn web_entity_detail_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.get_entity_detail(&id) {
+        Ok(detail) => Json(detail).into_response(),
+        Err(e) => err_resp(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn web_create_entity_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateEntityInput>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let created = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.create_entity(input)
+    };
+    match created {
+        Ok(ent) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(ent).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_update_entity_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(mut input): Json<UpdateEntityInput>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    input.id = id;
+    let updated = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.update_entity(input)
+    };
+    match updated {
+        Ok(ent) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(ent).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_toggle_type_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path((id, type_id)): Path<(String, String)>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let types = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.toggle_entity_type(&id, &type_id)
+    };
+    match types {
+        Ok(t) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(t).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_create_predicate_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<CreatePredicateInput>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let created = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.create_predicate(input)
+    };
+    match created {
+        Ok(p) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(p).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_record_fact_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<RecordFactInput>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let recorded = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.record_fact(input)
+    };
+    match recorded {
+        Ok(fact) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(fact).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateNoteBody {
+    note: Option<String>,
+}
+
+async fn web_update_fact_note_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateNoteBody>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let updated = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.update_fact_note(&id, body.note)
+    };
+    match updated {
+        Ok(fact) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(fact).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_retract_fact_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let res = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.retract_fact(&id)
+    };
+    match res {
+        Ok(()) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct TimelineQuery {
+    entity_id: Option<String>,
+    predicate_id: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn web_timeline_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<TimelineQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let filter = TimelineFilter {
+        entity_id: q.entity_id,
+        predicate_id: q.predicate_id,
+        from: q.from,
+        to: q.to,
+        query: q.q,
+        limit: Some(q.limit.unwrap_or(120)),
+    };
+    match view.list_timeline_filtered(filter) {
+        Ok(entries) => Json(entries).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: Option<String>,
+    limit: Option<usize>,
+    #[serde(rename = "typeId")]
+    type_id: Option<String>,
+}
+
+async fn web_search_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<SearchQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.search_workspace_filtered(
+        q.q.as_deref().unwrap_or(""),
+        q.limit.unwrap_or(40),
+        q.type_id.as_deref(),
+    ) {
+        Ok(hits) => Json(hits).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ArchiveBody {
+    archived: bool,
+}
+
+async fn web_archive_entity_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<ArchiveBody>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let updated = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.set_entity_archived(&id, body.archived)
+    };
+    match updated {
+        Ok(ent) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(ent).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_delete_entity_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let res = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.delete_entity(&id)
+    };
+    match res {
+        Ok(()) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_update_predicate_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(mut input): Json<UpdatePredicateInput>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    input.id = id;
+    let updated = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.update_predicate(input)
+    };
+    match updated {
+        Ok(pred) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(pred).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_add_attachment_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(entity_id): Path<String>,
+    Json(mut input): Json<AddAttachmentInput>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    input.entity_id = entity_id;
+    let created = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.add_attachment(input)
+    };
+    match created {
+        Ok(meta) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(meta).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_get_attachment_raw_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<WsQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let res = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.get_attachment_bytes(&id)
+    };
+    match res {
+        Ok((meta, bytes)) => {
+            let safe_name = meta.filename.replace(['"', '\r', '\n'], "_");
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, meta.mime_type),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        format!("inline; filename=\"{safe_name}\""),
+                    ),
+                    (header::CACHE_CONTROL, "private, max-age=3600".to_string()),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        Err(e) => err_resp(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn web_get_attachment_data_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.get_attachment_data(&id) {
+        Ok(data) => Json(data).into_response(),
+        Err(e) => err_resp(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn web_delete_attachment_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let res = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.delete_attachment(&id)
+    };
+    match res {
+        Ok(()) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_export_json_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.export_workspace_json() {
+        Ok(json_str) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"seshat-workspace.json\"",
+                ),
+            ],
+            json_str,
+        )
+            .into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn web_export_zip_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view_arc = state.view.clone();
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let unique = format!(
+        "seshat-export-{}-{}.zip",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    );
+    let tmp_path = std::env::temp_dir().join(unique);
+    let tmp_for_build = tmp_path.clone();
+
+    let build_res = tokio::task::spawn_blocking(move || {
+        let view = view_arc
+            .lock()
+            .map_err(|e| format!("DB lock error: {e}"))?;
+        view.export_workspace_zip_to_path(&tmp_for_build)
+            .map_err(|e| e.to_string())
+    })
+    .await;
+
+    let summary = match build_res {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("Worker error: {e}"));
+        }
+    };
+
+    let bytes = match tokio::fs::read(&tmp_path).await {
+        Ok(b) => {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            b
+        }
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+        }
+    };
+
+    let disposition = format!("attachment; filename=\"seshat-vollbackup-{today}.zip\"");
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    let hdrs = resp.headers_mut();
+    hdrs.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+    hdrs.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(val) = HeaderValue::from_str(&disposition) {
+        hdrs.insert(header::CONTENT_DISPOSITION, val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&summary.attachment_count.to_string()) {
+        hdrs.insert("x-seshat-attachments", val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&summary.entity_count.to_string()) {
+        hdrs.insert("x-seshat-entities", val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&summary.fact_count.to_string()) {
+        hdrs.insert("x-seshat-facts", val);
+    }
+    resp
+}
+
+async fn web_export_markdown_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(entity_id): Path<String>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.export_entity_markdown(&entity_id) {
+        Ok(md) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+            md,
+        )
+            .into_response(),
+        Err(e) => err_resp(StatusCode::NOT_FOUND, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct CsvExportQuery {
+    entity_id: Option<String>,
+    predicate_id: Option<String>,
+}
+
+async fn web_export_csv_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<CsvExportQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.export_facts_csv(q.entity_id.as_deref(), q.predicate_id.as_deref()) {
+        Ok(csv) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+            csv,
+        )
+            .into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn web_archive_order_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<archive::ArchiveOrderRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    if req.html_content.trim().is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "htmlContent darf nicht leer sein");
+    }
+
+    let parsed = archive::parse_order_input(&req.html_content, req.page_url.as_deref());
+    let (images, warnings) = if req.download_images {
+        archive::download_order_images(&parsed.image_urls).await
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let result = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        archive::save_order_to_seshat(&view, &parsed, &images, warnings)
+    };
+
+    match result {
+        Ok(resp) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                tracing::error!("flush_web_ops_to_store after archive failed: {e}");
+            }
+            (StatusCode::OK, Json(resp)).into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn web_parcels_orders_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match parcels::list_order_index(&view) {
+        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn web_parcels_list_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match parcels::list_parcels(&view) {
+        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn web_parcels_item_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<parcels::UpsertMailItemRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let result = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        parcels::upsert_mail_item(&view, &req)
+    };
+    match result {
+        Ok(resp) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                tracing::error!("flush_web_ops_to_store after mail item failed: {e}");
+            }
+            (StatusCode::OK, Json(resp)).into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn web_parcels_upsert_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<parcels::UpsertParcelRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let result = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        parcels::upsert_parcel(&view, &req)
+    };
+    match result {
+        Ok(resp) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                tracing::error!("flush_web_ops_to_store after parcel upsert failed: {e}");
+            }
+            (StatusCode::OK, Json(resp)).into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct JournalCheckboxesQuery {
+    year: Option<i32>,
+    month: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct JournalNotesQuery {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+async fn web_journal_notes_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<JournalNotesQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.list_journal_notes(q.from.as_deref().unwrap_or(""), q.to.as_deref().unwrap_or("")) {
+        Ok(notes) => (StatusCode::OK, Json(notes)).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn web_journal_checkboxes_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<JournalCheckboxesQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let now = chrono::Local::now().date_naive();
+    let year = q.year.unwrap_or_else(|| chrono::Datelike::year(&now));
+    let month = q
+        .month
+        .unwrap_or_else(|| chrono::Datelike::month(&now))
+        .clamp(1, 12);
+
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match journal_sync::scan_journal_checkboxes(&view, year, month) {
+        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn web_journal_checkoff_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<journal_sync::JournalCheckoffRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let result = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        journal_sync::checkoff_journal_items(&view, &req)
+    };
+    match result {
+        Ok(resp) => {
+            if resp.checked_items > 0 {
+                if let Err(e) = state.flush_web_ops_to_store() {
+                    tracing::error!("flush_web_ops_to_store after journal checkoff failed: {e}");
+                }
+            }
+            (StatusCode::OK, Json(resp)).into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn web_journal_sync_nextcloud_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let Some(cfg) = nextcloud_caldav::NextcloudCaldavConfig::resolve_from_state(&state) else {
+        return err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "CalDAV-Kalender ist noch nicht konfiguriert (Einstellungen → Kalender & Aufgaben).",
+        );
+    };
+    match nextcloud_caldav::run_bidirectional_journal_tasks_sync(&state, &cfg).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_nextcloud_tasks_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let cfg = nextcloud_caldav::NextcloudCaldavConfig::resolve_from_state(&state);
+    match nextcloud_caldav::list_nextcloud_tasks_overview(&state, cfg.as_ref()).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_nextcloud_toggle_task_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<nextcloud_caldav::ToggleNextcloudTaskRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let Some(cfg) = nextcloud_caldav::NextcloudCaldavConfig::resolve_from_state(&state) else {
+        return err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "CalDAV-Kalender ist noch nicht konfiguriert.",
+        );
+    };
+    match nextcloud_caldav::toggle_nextcloud_task(&state, &cfg, &req).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_nextcloud_batch_toggle_tasks_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<nextcloud_caldav::BatchToggleNextcloudTasksRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let Some(cfg) = nextcloud_caldav::NextcloudCaldavConfig::resolve_from_state(&state) else {
+        return err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "CalDAV-Kalender ist noch nicht konfiguriert.",
+        );
+    };
+    match nextcloud_caldav::batch_toggle_nextcloud_tasks(&state, &cfg, &req).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_nextcloud_reschedule_tasks_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<nextcloud_caldav::RescheduleNextcloudTasksRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let Some(cfg) = nextcloud_caldav::NextcloudCaldavConfig::resolve_from_state(&state) else {
+        return err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "CalDAV-Kalender ist noch nicht konfiguriert.",
+        );
+    };
+    match nextcloud_caldav::reschedule_nextcloud_tasks(&state, &cfg, &req).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_assistant_status_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let cfg = assistant::AssistantConfig::resolve_from_state(&state);
+    (StatusCode::OK, Json(assistant::get_status(cfg.as_ref()))).into_response()
+}
+
+async fn web_assistant_chat_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<assistant::AssistantChatRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let Some(cfg) = assistant::AssistantConfig::resolve_from_state(&state) else {
+        return err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "KI-Assistent ist noch nicht konfiguriert (Einstellungen → KI-Assistent).",
+        );
+    };
+    match assistant::run_chat(&state, &cfg, &req).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_get_settings_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let stored = match state.settings.lock() {
+        Ok(g) => g.clone(),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let pub_settings = settings::PublicServerSettings {
+        ai: assistant::public_ai_settings(&stored),
+        caldav: nextcloud_caldav::public_caldav_settings(&stored),
+    };
+    (StatusCode::OK, Json(pub_settings)).into_response()
+}
+
+async fn web_update_settings_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<settings::UpdateServerSettingsInput>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let updated = {
+        let mut guard = match state.settings.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        settings::apply_update(&mut guard, input);
+        if let Some(ref path) = state.settings_path {
+            if let Err(e) = settings::save_settings(path, &guard) {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+        }
+        guard.clone()
+    };
+    let pub_settings = settings::PublicServerSettings {
+        ai: assistant::public_ai_settings(&updated),
+        caldav: nextcloud_caldav::public_caldav_settings(&updated),
+    };
+    (StatusCode::OK, Json(pub_settings)).into_response()
+}
+
+async fn web_test_ai_settings_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let Some(cfg) = assistant::AssistantConfig::resolve_from_state(&state) else {
+        return (
+            StatusCode::OK,
+            Json(settings::IntegrationTestResult {
+                ok: false,
+                message: "KI-Assistent ist nicht vollständig konfiguriert (API-Key / URL fehlt).".to_string(),
+            }),
+        )
+            .into_response();
+    };
+    let res = assistant::test_connection(&cfg).await;
+    (StatusCode::OK, Json(res)).into_response()
+}
+
+async fn web_test_caldav_settings_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let Some(cfg) = nextcloud_caldav::NextcloudCaldavConfig::resolve_from_state(&state) else {
+        return (
+            StatusCode::OK,
+            Json(settings::IntegrationTestResult {
+                ok: false,
+                message: "CalDAV ist nicht vollständig konfiguriert (URL / Benutzer / Passwort fehlt).".to_string(),
+            }),
+        )
+            .into_response();
+    };
+    let res = nextcloud_caldav::test_connection(&cfg).await;
+    (StatusCode::OK, Json(res)).into_response()
+}
+
+async fn web_get_nextcloud_birthday_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(entity_id): Path<String>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let cfg = nextcloud_caldav::NextcloudCaldavConfig::resolve_from_state(&state);
+    match nextcloud_caldav::get_birthday_status(cfg.as_ref(), &entity_id).await {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_upsert_nextcloud_birthday_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(entity_id): Path<String>,
+    body: Option<Json<nextcloud_caldav::SyncBirthdayRequest>>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let Some(cfg) = nextcloud_caldav::NextcloudCaldavConfig::resolve_from_state(&state) else {
+        return err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "CalDAV-Kalender ist noch nicht konfiguriert (Einstellungen → Kalender & Aufgaben).",
+        );
+    };
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let resolved = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        nextcloud_caldav::resolve_entity_birthday(&view, &entity_id, &req)
+    };
+    let (title, birth_date, type_names) = match resolved {
+        Ok(v) => v,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, e),
+    };
+    match nextcloud_caldav::upsert_birthday_event(&cfg, &entity_id, &title, birth_date, &type_names)
+        .await
+    {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_delete_nextcloud_birthday_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(entity_id): Path<String>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let Some(cfg) = nextcloud_caldav::NextcloudCaldavConfig::resolve_from_state(&state) else {
+        return err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "CalDAV-Kalender ist noch nicht konfiguriert.",
+        );
+    };
+    match nextcloud_caldav::delete_birthday_event(&cfg, &entity_id).await {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct RawQuery {
+    raw: Option<String>,
+}
+
+async fn web_quick_preview_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<RawQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.preview_quick_capture(q.raw.as_deref().unwrap_or("")) {
+        Ok(preview) => Json(preview).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct RawBody {
+    raw: String,
+}
+
+async fn web_quick_commit_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(body): Json<RawBody>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let committed = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.commit_quick_capture(&body.raw)
+    };
+    match committed {
+        Ok(entry) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(entry).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use seshat_core::models::WorkspaceOverview;
+    use seshat_core::seed::seed_demo_data;
+    use seshat_core::sync::{PullResponse, PushResponse};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn fail_closed_when_token_missing() {
+        let store = ServerOpStore::open_in_memory().unwrap();
+        let view = SeshatDb::open_in_memory().unwrap();
+        let app = build_router(ServerState::new(store, view, None, None));
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/sync/pull?after_seq=0")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn unauthorized_with_wrong_token() {
+        let store = ServerOpStore::open_in_memory().unwrap();
+        let view = SeshatDb::open_in_memory().unwrap();
+        let app = build_router(ServerState::new(store, view, Some("secret123".into()), None));
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/web/overview")
+                    .header("Authorization", "Bearer wrong")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn end_to_end_push_web_write_and_pull_convergence() {
+        let store = ServerOpStore::open_in_memory().unwrap();
+        let view = SeshatDb::open_in_memory().unwrap();
+        let app = build_router(ServerState::new(store, view, Some("topsecret".into()), None));
+
+        // 1. Desktop pushes seeded demo data
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        seed_demo_data(&dev_a).unwrap();
+        let ops = dev_a.pending_sync_ops(500).unwrap();
+
+        let push_body = serde_json::to_string(&PushRequest {
+            device_id: dev_a.device_id().unwrap(),
+            ops,
+        })
+        .unwrap();
+
+        let push_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sync/push")
+                    .header("Authorization", "Bearer topsecret")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(push_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(push_resp.status(), StatusCode::OK);
+        let push_bytes = push_resp.into_body().collect().await.unwrap().to_bytes();
+        let pushed: PushResponse = serde_json::from_slice(&push_bytes).unwrap();
+        dev_a.mark_ops_acked(&pushed.acked).unwrap();
+
+        // 2. Web UI reads overview and sees Luna immediately
+        let ov_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/web/overview")
+                    .header("Authorization", "Bearer topsecret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ov_resp.status(), StatusCode::OK);
+        let ov_bytes = ov_resp.into_body().collect().await.unwrap().to_bytes();
+        let overview: WorkspaceOverview = serde_json::from_slice(&ov_bytes).unwrap();
+        assert!(overview.entities.iter().any(|e| e.title == "Luna"));
+
+        // 3. Web UI records a new weight measurement for Luna via quick-capture
+        let web_commit = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/web/quick-capture/commit")
+                    .header("Authorization", "Bearer topsecret")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"raw":"Luna gewicht 11,32 WebUI"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(web_commit.status(), StatusCode::OK);
+
+        // 4. Desktop pulls from server and receives the Web UI measurement!
+        let pull_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/sync/pull?after_seq={}&limit=500", pushed.latest_seq))
+                    .header("Authorization", "Bearer topsecret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pull_resp.status(), StatusCode::OK);
+        let pull_bytes = pull_resp.into_body().collect().await.unwrap().to_bytes();
+        let pulled: PullResponse = serde_json::from_slice(&pull_bytes).unwrap();
+        assert_eq!(pulled.ops.len(), 1);
+        dev_a.apply_remote_ops(&pulled.ops).unwrap();
+
+        let demo_id = dev_a
+            .workspace_overview()
+            .unwrap()
+            .entities
+            .into_iter()
+            .find(|e| e.title == "Luna")
+            .unwrap()
+            .id;
+        let detail = dev_a.get_entity_detail(&demo_id).unwrap();
+        let weight = detail
+            .properties
+            .iter()
+            .find(|p| p.predicate.slug == "gewicht")
+            .unwrap();
+        assert_eq!(weight.total_count, 13);
+    }
+
+    #[tokio::test]
+    async fn milestone4_web_api_search_attachments_export_and_archive() {
+        let store = ServerOpStore::open_in_memory().unwrap();
+        let view = SeshatDb::open_in_memory().unwrap();
+        let app = build_router(ServerState::new(store, view, Some("tok42".into()), None));
+
+        // Push seeded workspace
+        let dev = SeshatDb::open_in_memory().unwrap();
+        seed_demo_data(&dev).unwrap();
+        let ops = dev.pending_sync_ops(500).unwrap();
+        let push_body = serde_json::to_string(&PushRequest {
+            device_id: dev.device_id().unwrap(),
+            ops,
+        })
+        .unwrap();
+        let push_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sync/push")
+                    .header("Authorization", "Bearer tok42")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(push_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(push_resp.status(), StatusCode::OK);
+
+        // Fetch overview to get Luna ID
+        let ov_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/web/overview")
+                    .header("Authorization", "Bearer tok42")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let ov: WorkspaceOverview =
+            serde_json::from_slice(&ov_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let demo_id = ov.entities.iter().find(|e| e.title == "Luna").unwrap().id.clone();
+
+        // Upload attachment via Web API
+        let att_body = serde_json::to_string(&json!({
+            "entityId": demo_id,
+            "filename": "befund.txt",
+            "mimeType": "text/plain",
+            "dataBase64": seshat_core::util::base64_encode(b"Alles gesund"),
+            "note": "Checkup"
+        }))
+        .unwrap();
+        let att_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/web/entities/{demo_id}/attachments"))
+                    .header("Authorization", "Bearer tok42")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(att_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(att_resp.status(), StatusCode::OK);
+        let att_meta: seshat_core::models::AttachmentMeta =
+            serde_json::from_slice(&att_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+
+        // Fetch raw attachment via query token (used by <img src>)
+        let raw_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/web/attachments/{}?token=tok42", att_meta.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(raw_resp.status(), StatusCode::OK);
+        assert_eq!(
+            raw_resp.into_body().collect().await.unwrap().to_bytes().as_ref(),
+            b"Alles gesund"
+        );
+
+        // Search finds the attachment
+        let search_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/web/search?q=befund")
+                    .header("Authorization", "Bearer tok42")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(search_resp.status(), StatusCode::OK);
+        let hits: Vec<seshat_core::models::SearchHit> =
+            serde_json::from_slice(&search_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert!(!hits.is_empty());
+
+        // Export JSON & CSV
+        let json_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/web/export/json")
+                    .header("Authorization", "Bearer tok42")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(json_resp.status(), StatusCode::OK);
+
+        let csv_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/web/export/csv?entity_id={demo_id}"))
+                    .header("Authorization", "Bearer tok42")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(csv_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn pwa_version_and_cache_headers() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "seshat-pwa-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(tmp_dir.join("assets")).unwrap();
+        std::fs::write(
+            tmp_dir.join("index.html"),
+            r#"<!doctype html><html><head><script type="module" crossorigin src="/assets/index-TEST123.js"></script></head><body></body></html>"#,
+        )
+        .unwrap();
+        std::fs::write(tmp_dir.join("manifest.webmanifest"), r#"{"name":"Seshat"}"#).unwrap();
+        std::fs::write(tmp_dir.join("assets/index-TEST123.js"), "console.log('ok');").unwrap();
+
+        let store = ServerOpStore::open_in_memory().unwrap();
+        let view = SeshatDb::open_in_memory().unwrap();
+        let state = ServerState::new(store, view, Some("tok".into()), Some(tmp_dir.clone()));
+        let app = build_router(state);
+
+        // /api/v1/web/version returns version + entryScript with no-store
+        let ver_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/web/version")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ver_resp.status(), StatusCode::OK);
+        assert_eq!(
+            ver_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        let ver_json: serde_json::Value =
+            serde_json::from_slice(&ver_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(ver_json["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(ver_json["entryScript"], "/assets/index-TEST123.js");
+
+        // index.html & manifest get strict no-cache/no-store for iOS Standalone PWA
+        let idx_resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(idx_resp.status(), StatusCode::OK);
+        assert_eq!(
+            idx_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache, no-store, must-revalidate"
+        );
+        assert!(idx_resp.headers().get(header::ETAG).is_none());
+        assert!(idx_resp.headers().get(header::LAST_MODIFIED).is_none());
+
+        // When index.html embeds <meta name="seshat-version">, /api/v1/web/version reports that exact web bundle version
+        std::fs::write(
+            tmp_dir.join("index.html"),
+            r#"<!doctype html><html><head><meta name="seshat-version" content="9.9.9" /><script type="module" src="/assets/index-META999.js"></script></head><body></body></html>"#,
+        )
+        .unwrap();
+        let meta_state = ServerState::new(
+            ServerOpStore::open_in_memory().unwrap(),
+            SeshatDb::open_in_memory().unwrap(),
+            Some("tok".into()),
+            Some(tmp_dir.clone()),
+        );
+        let meta_app = build_router(meta_state);
+        let meta_ver_resp = meta_app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/web/version")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let meta_ver_json: serde_json::Value =
+            serde_json::from_slice(&meta_ver_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(meta_ver_json["version"], "9.9.9");
+        assert_eq!(meta_ver_json["entryScript"], "/assets/index-META999.js");
+
+        let manifest_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/manifest.webmanifest")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(manifest_resp.status(), StatusCode::OK);
+        assert_eq!(
+            manifest_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache, no-store, must-revalidate"
+        );
+
+        // Hashed Vite assets get immutable caching
+        let asset_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/index-TEST123.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(asset_resp.status(), StatusCode::OK);
+        assert_eq!(
+            asset_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000, immutable"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn web_archive_order_endpoint_archives_and_syncs() {
+        let store = ServerOpStore::open_in_memory().unwrap();
+        let view = SeshatDb::open_in_memory().unwrap();
+        let state = ServerState::new(store, view, Some("tok42".into()), None);
+        let app = build_router(state);
+
+        let ebay_html = r#"
+        <html><body><main>
+          <div><span>Bestellt am</span> 24. Dez 2026</div>
+          <div><span>Bestellnummer:</span> 09-12345-67890</div>
+          <a href="https://www.ebay.de/usr/testshop">testshop</a>
+          <a href="https://www.ebay.de/itm/336906099409">Porzellan Dogge Vintage</a>
+          <dl>
+            <div class="eui-label-value-line"><dt>Artikel</dt><dd>45,00 €</dd></div>
+            <div class="eui-label-value-line"><dt>Versand</dt><dd>4,95 €</dd></div>
+            <div class="eui-label-value-line"><dt>Gesamtbetrag</dt><dd>49,95 €</dd></div>
+          </dl>
+        </main></body></html>
+        "#;
+
+        let body = serde_json::json!({
+            "htmlContent": ebay_html,
+            "pageUrl": "https://www.ebay.de/vod/FetchOrderDetails",
+            "downloadImages": false
+        });
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/web/archive/order")
+                    .header("Authorization", "Bearer tok42")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let first: archive::ArchiveOrderResponse =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(first.title, "Porzellan Dogge Vintage");
+        assert_eq!(first.source, "ebay");
+        assert_eq!(first.seller, "testshop");
+        assert_eq!(first.total, "49.95 EUR");
+        assert_eq!(first.purchase_date.as_deref(), Some("2026-12-24"));
+        assert!(!first.updated);
+
+        // Second archive of the same item number updates in place without duplicating
+        let resp2 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/web/archive/order")
+                    .header("Authorization", "Bearer tok42")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        let second: archive::ArchiveOrderResponse =
+            serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert!(second.updated);
+        assert_eq!(first.entity_id, second.entity_id);
+    }
+}

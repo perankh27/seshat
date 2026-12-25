@@ -1,0 +1,11 @@
+.git
+node_modules
+dist
+target
+docs
+*.md
+.DS_Store
+.env
+seshat.env
+data
+src-tauri/gen/android

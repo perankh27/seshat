@@ -1,0 +1,232 @@
+import { useEffect, useRef } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  CalendarClock,
+  CalendarDays,
+  Clock,
+  History,
+  Plus,
+  SlidersHorizontal,
+  Tags,
+  X,
+} from "lucide-react";
+import { useI18n } from "../i18n";
+import type { EntityListItem } from "../types";
+import type { ActiveNav } from "./Sidebar";
+
+export interface WorkspaceTab {
+  id: string;
+  nav: ActiveNav;
+}
+
+export function getTabId(nav: ActiveNav): string {
+  switch (nav.view) {
+    case "journal":
+      return "journal";
+    case "entity":
+      return `entity:${nav.entityId}`;
+    case "recent":
+      return "recent";
+    case "timeline":
+      return "timeline";
+    case "types":
+      return "types";
+    case "predicates":
+      return "predicates";
+  }
+}
+
+interface TabBarProps {
+  tabs: WorkspaceTab[];
+  activeTabId: string;
+  entities: EntityListItem[];
+  archivedEntities: EntityListItem[];
+  canGoBack: boolean;
+  canGoForward: boolean;
+  onGoBack: () => void;
+  onGoForward: () => void;
+  onOpenHistory: () => void;
+  onSelectTab: (tab: WorkspaceTab) => void;
+  onCloseTab: (tabId: string) => void;
+  onCloseOtherTabs: (keepTabId: string) => void;
+  onNewTab: () => void;
+}
+
+export function TabBar({
+  tabs,
+  activeTabId,
+  entities,
+  archivedEntities,
+  canGoBack,
+  canGoForward,
+  onGoBack,
+  onGoForward,
+  onOpenHistory,
+  onSelectTab,
+  onCloseTab,
+  onCloseOtherTabs,
+  onNewTab,
+}: TabBarProps) {
+  const { tx } = useI18n();
+  const activeElRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    activeElRef.current?.scrollIntoView({
+      behavior: "smooth",
+      inline: "nearest",
+      block: "nearest",
+    });
+  }, [activeTabId]);
+
+  if (tabs.length === 0) return null;
+
+  const resolveTabVisual = (tab: WorkspaceTab): { icon: React.ReactNode; label: string } => {
+    const { nav } = tab;
+    if (nav.view === "journal") {
+      return {
+        icon: <CalendarDays size={13} />,
+        label: tx("Journal", "Journal"),
+      };
+    }
+    if (nav.view === "entity") {
+      const entityId = nav.entityId;
+      const ent =
+        entities.find((e) => e.id === entityId) ??
+        archivedEntities.find((e) => e.id === entityId);
+      return {
+        icon: <span className="workspace-tab-emoji">{ent?.icon ?? "📄"}</span>,
+        label: ent?.title ?? tx("Objekt", "Object"),
+      };
+    }
+    if (nav.view === "recent") {
+      return {
+        icon: <Clock size={13} />,
+        label: tx("Zuletzt geändert", "Recently modified"),
+      };
+    }
+    if (nav.view === "timeline") {
+      return {
+        icon: <CalendarClock size={13} />,
+        label: tx("Tagesprotokoll", "Daily log"),
+      };
+    }
+    if (tab.nav.view === "types") {
+      return {
+        icon: <Tags size={13} />,
+        label: tx("Typen", "Types"),
+      };
+    }
+    return {
+      icon: <SlidersHorizontal size={13} />,
+      label: tx("Eigenschaften", "Properties"),
+    };
+  };
+
+  return (
+    <div className="workspace-tabbar" role="tablist" aria-label={tx("Geöffnete Seiten", "Open pages")}>
+      <div className="workspace-nav-controls">
+        <button
+          type="button"
+          className="icon-btn"
+          disabled={!canGoBack}
+          onClick={onGoBack}
+          title={tx("Zurück (Alt+←)", "Back (Alt+←)")}
+          aria-label={tx("Zurück", "Back")}
+        >
+          <ArrowLeft size={15} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          disabled={!canGoForward}
+          onClick={onGoForward}
+          title={tx("Vor (Alt+→)", "Forward (Alt+→)")}
+          aria-label={tx("Vor", "Forward")}
+        >
+          <ArrowRight size={15} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onOpenHistory}
+          title={tx("Verlauf (zuletzt besuchte Seiten)", "History (recently visited pages)")}
+          aria-label={tx("Verlauf anzeigen", "Show history")}
+        >
+          <History size={15} />
+        </button>
+      </div>
+      <span className="workspace-tabbar-sep" aria-hidden="true" />
+      <div className="workspace-tabbar-scroll">
+        {tabs.map((tab) => {
+          const active = tab.id === activeTabId;
+          const { icon, label } = resolveTabVisual(tab);
+          return (
+            <div
+              key={tab.id}
+              ref={active ? activeElRef : null}
+              className="workspace-tab"
+              data-active={active}
+              role="tab"
+              aria-selected={active}
+              tabIndex={active ? 0 : -1}
+              title={label}
+              onClick={() => onSelectTab(tab)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onSelectTab(tab);
+                }
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1 && tabs.length > 1) {
+                  e.preventDefault();
+                  onCloseTab(tab.id);
+                }
+              }}
+            >
+              {icon}
+              <span className="workspace-tab-label">{label}</span>
+              {tabs.length > 1 && (
+                <button
+                  type="button"
+                  className="workspace-tab-close"
+                  aria-label={tx(`Tab „${label}“ schließen`, `Close tab "${label}"`)}
+                  title={tx("Tab schließen", "Close tab")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseTab(tab.id);
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="workspace-tabbar-actions">
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onNewTab}
+          title={tx("Weitere Seite im Tab öffnen (Suche)", "Open another page in tab (Search)")}
+          aria-label={tx("Weitere Seite öffnen", "Open another page")}
+        >
+          <Plus size={15} />
+        </button>
+        {tabs.length >= 3 && (
+          <button
+            type="button"
+            className="workspace-tab-clean"
+            onClick={() => onCloseOtherTabs(activeTabId)}
+            title={tx("Alle anderen Tabs schließen", "Close all other tabs")}
+          >
+            {tx("Andere ×", "Others ×")}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

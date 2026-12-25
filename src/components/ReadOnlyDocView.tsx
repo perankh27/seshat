@@ -1,0 +1,243 @@
+import type { ReactNode } from "react";
+import { api } from "../api";
+
+interface TipTapMark {
+  type?: string;
+  attrs?: Record<string, unknown>;
+}
+
+interface TipTapNode {
+  type?: string;
+  text?: string;
+  attrs?: Record<string, unknown>;
+  marks?: TipTapMark[];
+  content?: TipTapNode[];
+}
+
+const TEMPLATE_HEADINGS = new Set([
+  "tagesnotizen",
+  "aufgaben",
+  "highlights & reflexion",
+]);
+
+function collectNodeText(node: TipTapNode, parts: string[]): void {
+  if (node.type === "text" && typeof node.text === "string") {
+    parts.push(node.text);
+    return;
+  }
+  if (node.type === "seshatMention") {
+    const label = typeof node.attrs?.label === "string" ? node.attrs.label : "";
+    if (label) parts.push(label);
+    return;
+  }
+  if (Array.isArray(node.content)) {
+    for (const child of node.content) {
+      collectNodeText(child, parts);
+    }
+  }
+}
+
+export function extractDocPlainText(docJson: Record<string, unknown>): string {
+  const parts: string[] = [];
+  collectNodeText(docJson as TipTapNode, parts);
+  return parts.join(" ").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Returns false if the document is completely empty or contains only the untouched
+ * default daily journal template headings ("Tagesnotizen", "Aufgaben", "Highlights & Reflexion").
+ */
+export function hasMeaningfulNoteContent(docJson: Record<string, unknown>): boolean {
+  const doc = docJson as TipTapNode;
+  const children = Array.isArray(doc.content) ? doc.content : [];
+  for (const child of children) {
+    if (child.type === "seshatImage") continue;
+    const parts: string[] = [];
+    collectNodeText(child, parts);
+    const txt = parts.join(" ").trim();
+    if (!txt) continue;
+    if (child.type === "heading" && TEMPLATE_HEADINGS.has(txt.toLowerCase())) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+const GERMAN_DAY_IN_HEADING_RE = /\b(\d{1,2})\.(\d{1,2})\.(\d{2,4})\b/;
+
+function parseHeadingIsoDay(text: string): string | null {
+  const m = GERMAN_DAY_IN_HEADING_RE.exec(text);
+  if (!m) return null;
+  const day = Number(m[1]);
+  const month = Number(m[2]);
+  let year = Number(m[3]);
+  if (year < 100) year += 2000;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+/**
+ * For monthly journals (e.g. "Journal Dezember 2026") that use dated headings like
+ * "## Dienstag, 01.12.26", slices out ONLY the day sections falling inside [fromDay, toDay].
+ * Returns `null` if dated headings exist but none fall in the range.
+ */
+export function sliceMonthlyDocForRange(
+  docJson: Record<string, unknown>,
+  fromDay: string,
+  toDay: string,
+): Record<string, unknown> | null {
+  const doc = docJson as TipTapNode;
+  const children = Array.isArray(doc.content) ? doc.content : [];
+  let sawAnyDatedHeading = false;
+  let currentInRange = false;
+  const kept: TipTapNode[] = [];
+
+  for (const node of children) {
+    if (node.type === "heading") {
+      const parts: string[] = [];
+      collectNodeText(node, parts);
+      const iso = parseHeadingIsoDay(parts.join(" "));
+      if (iso) {
+        sawAnyDatedHeading = true;
+        currentInRange = iso >= fromDay && iso <= toDay;
+        if (currentInRange) {
+          kept.push(node);
+        }
+        continue;
+      }
+    }
+    if (currentInRange) {
+      kept.push(node);
+    }
+  }
+
+  if (!sawAnyDatedHeading) {
+    return docJson;
+  }
+  if (kept.length === 0) {
+    return null;
+  }
+  return { type: "doc", content: kept };
+}
+
+interface ReadOnlyDocViewProps {
+  docJson: Record<string, unknown>;
+  onSelectEntity: (entityId: string) => void;
+}
+
+export function ReadOnlyDocView({ docJson, onSelectEntity }: ReadOnlyDocViewProps) {
+  const renderMarks = (text: string, marks: TipTapMark[] | undefined, key: string): ReactNode => {
+    let el: ReactNode = text;
+    if (!marks || marks.length === 0) return el;
+    for (let i = 0; i < marks.length; i++) {
+      const m = marks[i];
+      const mk = `${key}-m${i}`;
+      if (m.type === "bold") {
+        el = <strong key={mk}>{el}</strong>;
+      } else if (m.type === "italic") {
+        el = <em key={mk}>{el}</em>;
+      } else if (m.type === "strike") {
+        el = <s key={mk}>{el}</s>;
+      } else if (m.type === "code") {
+        el = <code key={mk}>{el}</code>;
+      } else if (m.type === "link" && typeof m.attrs?.href === "string" && m.attrs.href) {
+        const href = m.attrs.href;
+        el = (
+          <a
+            key={mk}
+            href={href}
+            className="seshat-hyperlink"
+            onClick={(e) => {
+              e.preventDefault();
+              api.openExternalUrl(href).catch(() => {});
+            }}
+          >
+            {el}
+          </a>
+        );
+      }
+    }
+    return el;
+  };
+
+  const renderNode = (node: TipTapNode, key: string): ReactNode => {
+    const children = Array.isArray(node.content)
+      ? node.content.map((c, idx) => renderNode(c, `${key}-${idx}`))
+      : null;
+
+    switch (node.type) {
+      case "doc":
+        return <>{children}</>;
+      case "text":
+        return renderMarks(node.text ?? "", node.marks, key);
+      case "hardBreak":
+        return <br key={key} />;
+      case "paragraph":
+        if (!children || children.length === 0) return null;
+        return <p key={key}>{children}</p>;
+      case "heading": {
+        const lvl = Number(node.attrs?.level ?? 2);
+        if (lvl === 1) return <h3 key={key} className="journal-ro-h1">{children}</h3>;
+        if (lvl === 2) return <h4 key={key} className="journal-ro-h2">{children}</h4>;
+        return <h5 key={key} className="journal-ro-h3">{children}</h5>;
+      }
+      case "bulletList":
+        return <ul key={key}>{children}</ul>;
+      case "orderedList":
+        return <ol key={key}>{children}</ol>;
+      case "listItem":
+        return <li key={key}>{children}</li>;
+      case "taskList":
+        return (
+          <ul key={key} className="journal-ro-tasklist">
+            {children}
+          </ul>
+        );
+      case "taskItem": {
+        const checked = Boolean(node.attrs?.checked);
+        return (
+          <li key={key} className="journal-ro-taskitem" data-checked={checked ? "true" : "false"}>
+            <span className="journal-ro-checkbox" aria-hidden="true">
+              {checked ? "✓" : ""}
+            </span>
+            <div className="journal-ro-taskcontent">{children}</div>
+          </li>
+        );
+      }
+      case "blockquote":
+        return <blockquote key={key}>{children}</blockquote>;
+      case "codeBlock":
+        return (
+          <pre key={key}>
+            <code>{children}</code>
+          </pre>
+        );
+      case "horizontalRule":
+        return <hr key={key} />;
+      case "seshatMention": {
+        const id = typeof node.attrs?.id === "string" ? node.attrs.id : "";
+        const label = typeof node.attrs?.label === "string" ? node.attrs.label : "Objekt";
+        const icon = typeof node.attrs?.icon === "string" ? node.attrs.icon : "📄";
+        return (
+          <button
+            key={key}
+            type="button"
+            className="seshat-mention-chip"
+            onClick={() => id && onSelectEntity(id)}
+          >
+            <span>{icon}</span>
+            <span>{label}</span>
+          </button>
+        );
+      }
+      case "seshatImage":
+        // Intentionally omit inline image blobs in the pure notes reading view
+        return null;
+      default:
+        return children ? <div key={key}>{children}</div> : null;
+    }
+  };
+
+  return <div className="journal-ro-doc">{renderNode(docJson as TipTapNode, "root")}</div>;
+}

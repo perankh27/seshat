@@ -1,0 +1,955 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::Utc;
+use futures_util::StreamExt;
+use reqwest::Client;
+use seshat_core::db::SeshatDb;
+use seshat_core::sync::{
+    HealthResponse, PullResponse, PushRequest, PushResponse, SyncConfig, SyncRunResult,
+    WsNotification,
+};
+use tauri::{AppHandle, Emitter};
+use tokio::sync::watch;
+use tokio_tungstenite::tungstenite::Message;
+
+#[derive(Default)]
+pub struct SyncRuntimeState {
+    pub last_error: Option<String>,
+    pub active_endpoint: Option<String>,
+}
+
+pub fn http_client(timeout_secs: u64) -> Result<Client, String> {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| format!("HTTP-Client Fehler: {e}"))
+}
+
+fn normalize_endpoint(raw: &str, default_scheme: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("{default_scheme}://{trimmed}")
+    }
+}
+
+/// Resolves the fastest reachable endpoint: tries optional LAN URL first (600ms timeout),
+/// then falls back to the primary server URL.
+pub async fn resolve_endpoint(cfg: &SyncConfig) -> Result<String, String> {
+    let lan = normalize_endpoint(&cfg.lan_url, "http");
+    let remote = normalize_endpoint(&cfg.server_url, "https");
+
+    if lan.is_empty() && remote.is_empty() {
+        return Err("Keine Sync-Server-URL konfiguriert.".into());
+    }
+
+    if !lan.is_empty() {
+        if let Ok(fast_client) = Client::builder()
+            .connect_timeout(Duration::from_millis(600))
+            .timeout(Duration::from_millis(800))
+            .build()
+        {
+            if let Ok(resp) = fast_client.get(format!("{lan}/health")).send().await {
+                if resp.status().is_success() {
+                    return Ok(lan);
+                }
+            }
+        }
+    }
+
+    if !remote.is_empty() {
+        Ok(remote)
+    } else {
+        Ok(lan)
+    }
+}
+
+pub async fn test_connection(cfg: &SyncConfig) -> Result<HealthResponse, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let client = http_client(8)?;
+
+    let health_resp = client
+        .get(format!("{endpoint}/health"))
+        .send()
+        .await
+        .map_err(|e| format!("Verbindung zu {endpoint} fehlgeschlagen: {e}"))?;
+    if !health_resp.status().is_success() {
+        return Err(format!(
+            "Health-Check fehlgeschlagen: HTTP {}",
+            health_resp.status()
+        ));
+    }
+    let health: HealthResponse = health_resp
+        .json()
+        .await
+        .map_err(|e| format!("Ungültige Health-Antwort: {e}"))?;
+
+    if !health.configured {
+        return Err(
+            "Server erreichbar, aber SESHAT_SYNC_TOKEN ist auf dem Server noch nicht gesetzt (503)."
+                .into(),
+        );
+    }
+
+    // Verify token against pull endpoint (limit=1)
+    let auth_resp = client
+        .get(format!(
+            "{endpoint}/api/v1/sync/pull?after_seq={}&limit=1",
+            health.latest_seq
+        ))
+        .bearer_auth(cfg.token.trim())
+        .send()
+        .await
+        .map_err(|e| format!("Auth-Prüfung fehlgeschlagen: {e}"))?;
+
+    if auth_resp.status().as_u16() == 401 {
+        return Err("Sync-Token wurde vom Server abgelehnt (401 Unauthorized).".into());
+    }
+    if auth_resp.status().as_u16() == 503 {
+        return Err("Server antwortet mit 503 (SESHAT_SYNC_TOKEN fehlt).".into());
+    }
+    if !auth_resp.status().is_success() {
+        return Err(format!(
+            "Server-Fehler beim Testen: HTTP {}",
+            auth_resp.status()
+        ));
+    }
+
+    Ok(health)
+}
+
+pub async fn run_sync(
+    db: Arc<Mutex<SeshatDb>>,
+    runtime: Arc<Mutex<SyncRuntimeState>>,
+    app: Option<AppHandle>,
+) -> Result<SyncRunResult, String> {
+    let (cfg, device_id) = {
+        let guard = db.lock().map_err(|e| format!("DB lock: {e}"))?;
+        (
+            guard.get_sync_config().map_err(|e| e.to_string())?,
+            guard.device_id().map_err(|e| e.to_string())?,
+        )
+    };
+
+    if cfg.server_url.trim().is_empty() && cfg.lan_url.trim().is_empty() {
+        return Err("Keine Sync-Server-URL konfiguriert.".into());
+    }
+    if cfg.token.trim().is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+
+    let endpoint = match resolve_endpoint(&cfg).await {
+        Ok(ep) => ep,
+        Err(e) => {
+            if let Ok(mut rt) = runtime.lock() {
+                rt.last_error = Some(e.clone());
+            }
+            return Err(e);
+        }
+    };
+
+    let client = http_client(15)?;
+    let mut total_pushed = 0usize;
+    let mut total_pulled = 0usize;
+    let mut latest_seq = {
+        let guard = db.lock().map_err(|e| format!("DB lock: {e}"))?;
+        guard.last_pulled_seq().map_err(|e| e.to_string())?
+    };
+
+    // 1. Push pending local ops in batches
+    loop {
+        let batch = {
+            let guard = db.lock().map_err(|e| format!("DB lock: {e}"))?;
+            guard.pending_sync_ops(200).map_err(|e| e.to_string())?
+        };
+        if batch.is_empty() {
+            break;
+        }
+        let batch_len = batch.len();
+        let req_body = PushRequest {
+            device_id: device_id.clone(),
+            ops: batch,
+        };
+
+        let resp = client
+            .post(format!("{endpoint}/api/v1/sync/push"))
+            .bearer_auth(cfg.token.trim())
+            .json(&req_body)
+            .send()
+            .await
+            .map_err(|e| record_err(&runtime, format!("Push fehlgeschlagen: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(record_err(
+                &runtime,
+                format!("Push abgelehnt (HTTP {status}): {text}"),
+            ));
+        }
+
+        let push_res: PushResponse = resp
+            .json()
+            .await
+            .map_err(|e| record_err(&runtime, format!("Push-Antwort ungültig: {e}")))?;
+        latest_seq = latest_seq.max(push_res.latest_seq);
+
+        {
+            let guard = db.lock().map_err(|e| format!("DB lock: {e}"))?;
+            guard
+                .mark_ops_acked(&push_res.acked)
+                .map_err(|e| e.to_string())?;
+        }
+        total_pushed += batch_len;
+        if batch_len < 200 {
+            break;
+        }
+    }
+
+    // 2. Pull remote ops until caught up
+    loop {
+        let after_seq = {
+            let guard = db.lock().map_err(|e| format!("DB lock: {e}"))?;
+            guard.last_pulled_seq().map_err(|e| e.to_string())?
+        };
+
+        let resp = client
+            .get(format!(
+                "{endpoint}/api/v1/sync/pull?after_seq={after_seq}&limit=500"
+            ))
+            .bearer_auth(cfg.token.trim())
+            .send()
+            .await
+            .map_err(|e| record_err(&runtime, format!("Pull fehlgeschlagen: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(record_err(
+                &runtime,
+                format!("Pull abgelehnt (HTTP {status}): {text}"),
+            ));
+        }
+
+        let pull_res: PullResponse = resp
+            .json()
+            .await
+            .map_err(|e| record_err(&runtime, format!("Pull-Antwort ungültig: {e}")))?;
+        latest_seq = latest_seq.max(pull_res.latest_seq);
+
+        if !pull_res.ops.is_empty() {
+            let guard = db.lock().map_err(|e| format!("DB lock: {e}"))?;
+            let applied = guard
+                .apply_remote_ops(&pull_res.ops)
+                .map_err(|e| e.to_string())?;
+            total_pulled += applied;
+        }
+
+        if !pull_res.has_more {
+            break;
+        }
+    }
+
+    let synced_at = Utc::now().to_rfc3339();
+    {
+        let guard = db.lock().map_err(|e| format!("DB lock: {e}"))?;
+        guard
+            .record_sync_success(&synced_at)
+            .map_err(|e| e.to_string())?;
+    }
+    if let Ok(mut rt) = runtime.lock() {
+        rt.last_error = None;
+        rt.active_endpoint = Some(endpoint.clone());
+    }
+
+    let result = SyncRunResult {
+        pushed: total_pushed,
+        pulled: total_pulled,
+        latest_seq,
+        synced_at,
+        endpoint,
+    };
+
+    if let Some(handle) = app {
+        let _ = handle.emit("seshat:synced", &result);
+    }
+
+    Ok(result)
+}
+
+fn record_err(runtime: &Arc<Mutex<SyncRuntimeState>>, msg: String) -> String {
+    if let Ok(mut rt) = runtime.lock() {
+        rt.last_error = Some(msg.clone());
+    }
+    msg
+}
+
+fn to_ws_url(http_url: &str, token: &str) -> Option<String> {
+    let base = if let Some(rest) = http_url.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = http_url.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        return None;
+    };
+    Some(format!("{base}/api/v1/sync/ws?token={token}"))
+}
+
+/// Spawns a resilient background WebSocket listener that triggers live pull whenever another
+/// device pushes new ops to `seshat-server`.
+pub fn spawn_ws_listener(
+    db: Arc<Mutex<SeshatDb>>,
+    runtime: Arc<Mutex<SyncRuntimeState>>,
+    app: AppHandle,
+    mut restart_rx: watch::Receiver<u64>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut backoff_secs = 2u64;
+        loop {
+            let (cfg, device_id) = {
+                match db.lock() {
+                    Ok(g) => (g.get_sync_config().ok(), g.device_id().ok()),
+                    Err(_) => (None, None),
+                }
+            };
+
+            let (Some(cfg), Some(device_id)) = (cfg, device_id) else {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            };
+
+            if !cfg.auto_sync
+                || cfg.token.trim().is_empty()
+                || (cfg.server_url.trim().is_empty() && cfg.lan_url.trim().is_empty())
+            {
+                let _ = restart_rx.changed().await;
+                backoff_secs = 2;
+                continue;
+            }
+
+            // Initial catch-up sync before listening
+            let _ = run_sync(db.clone(), runtime.clone(), Some(app.clone())).await;
+
+            let endpoint = match resolve_endpoint(&cfg).await {
+                Ok(ep) => ep,
+                Err(_) => {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+                        _ = restart_rx.changed() => { backoff_secs = 2; }
+                    }
+                    backoff_secs = (backoff_secs * 2).min(30);
+                    continue;
+                }
+            };
+
+            let Some(ws_url) = to_ws_url(&endpoint, cfg.token.trim()) else {
+                let _ = restart_rx.changed().await;
+                continue;
+            };
+
+            match tokio_tungstenite::connect_async(&ws_url).await {
+                Ok((mut ws_stream, _)) => {
+                    backoff_secs = 2;
+                    loop {
+                        tokio::select! {
+                            _ = restart_rx.changed() => {
+                                break;
+                            }
+                            msg = ws_stream.next() => {
+                                match msg {
+                                    Some(Ok(Message::Text(text))) => {
+                                        if let Ok(notif) = serde_json::from_str::<WsNotification>(&text) {
+                                            if notif.from_device != device_id {
+                                                let _ = run_sync(db.clone(), runtime.clone(), Some(app.clone())).await;
+                                            }
+                                        }
+                                    }
+                                    Some(Ok(Message::Close(_))) | None => break,
+                                    Some(Err(_)) => break,
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+                        _ = restart_rx.changed() => { backoff_secs = 2; }
+                    }
+                    backoff_secs = (backoff_secs * 2).min(30);
+                }
+            }
+        }
+    });
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextcloudBirthdayStatus {
+    pub configured: bool,
+    pub synced: bool,
+    pub calendar: String,
+    pub calendar_label: String,
+    pub event_uid: String,
+    pub date: Option<String>,
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncBirthdayRequest {
+    pub date: Option<String>,
+    pub title: Option<String>,
+    pub type_names: Option<Vec<String>>,
+}
+
+async fn send_birthday_request(
+    cfg: &SyncConfig,
+    method: reqwest::Method,
+    entity_id: &str,
+    body: Option<&SyncBirthdayRequest>,
+) -> Result<NextcloudBirthdayStatus, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+
+    let client = http_client(15)?;
+    let url = format!("{endpoint}/api/v1/web/entities/{entity_id}/nextcloud-birthday");
+    let mut req = client.request(method, &url).bearer_auth(token);
+    if let Some(payload) = body {
+        req = req.json(payload);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
+        return Err(format!("Server-Fehler (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn get_nextcloud_birthday_status(
+    cfg: &SyncConfig,
+    entity_id: &str,
+) -> Result<NextcloudBirthdayStatus, String> {
+    if cfg.token.trim().is_empty()
+        || (cfg.server_url.trim().is_empty() && cfg.lan_url.trim().is_empty())
+    {
+        return Ok(NextcloudBirthdayStatus {
+            configured: false,
+            synced: false,
+            calendar: String::new(),
+            calendar_label: String::new(),
+            event_uid: format!("seshat-birthday-{entity_id}"),
+            date: None,
+            summary: None,
+        });
+    }
+    send_birthday_request(cfg, reqwest::Method::GET, entity_id, None).await
+}
+
+pub async fn sync_nextcloud_birthday(
+    cfg: &SyncConfig,
+    entity_id: &str,
+    req: &SyncBirthdayRequest,
+) -> Result<NextcloudBirthdayStatus, String> {
+    send_birthday_request(cfg, reqwest::Method::POST, entity_id, Some(req)).await
+}
+
+pub async fn delete_nextcloud_birthday(
+    cfg: &SyncConfig,
+    entity_id: &str,
+) -> Result<NextcloudBirthdayStatus, String> {
+    send_birthday_request(cfg, reqwest::Method::DELETE, entity_id, None).await
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct JournalTaskSyncAction {
+    pub summary: String,
+    pub due: Option<String>,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct JournalTaskSyncResult {
+    pub status: String,
+    pub journal_id: String,
+    pub journal_title: String,
+    pub scanned_checkboxes: usize,
+    pub created_in_nextcloud: usize,
+    pub linked_existing: usize,
+    pub completed_in_nextcloud: usize,
+    pub completed_in_anytype: usize,
+    pub completed_in_seshat: usize,
+    pub results: Vec<JournalTaskSyncAction>,
+}
+
+pub async fn sync_journal_nextcloud_tasks(
+    cfg: &SyncConfig,
+) -> Result<JournalTaskSyncResult, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(25)?;
+    let url = format!("{endpoint}/api/v1/web/journal/sync-nextcloud");
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
+        return Err(format!("Server-Fehler (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextcloudTaskItem {
+    pub uid: String,
+    pub href: String,
+    pub summary: String,
+    pub status: String,
+    pub completed: bool,
+    pub due_date: Option<String>,
+    pub completed_at: Option<String>,
+    pub linked_entity_id: Option<String>,
+    pub linked_entity_title: Option<String>,
+    pub linked_entity_icon: Option<String>,
+    pub in_current_month_journal: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JournalCheckboxSyncStatus {
+    pub journal_id: String,
+    pub journal_title: String,
+    pub object_id: String,
+    pub object_title: String,
+    pub object_icon: String,
+    pub checked: bool,
+    pub due_date: Option<String>,
+    pub in_nextcloud: bool,
+    pub nextcloud_completed: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextcloudTasksOverview {
+    pub configured: bool,
+    pub tasks_calendar: String,
+    pub nextcloud_tasks_url: Option<String>,
+    pub nextcloud_calendar_url: Option<String>,
+    pub tasks: Vec<NextcloudTaskItem>,
+    pub journal_checkboxes: Vec<JournalCheckboxSyncStatus>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToggleNextcloudTaskRequest {
+    pub href: String,
+    pub completed: bool,
+    pub linked_entity_id: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToggleNextcloudTaskResult {
+    pub ok: bool,
+    pub href: String,
+    pub completed: bool,
+    pub checked_in_seshat: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RescheduleTaskEntry {
+    pub href: String,
+    pub due_date: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RescheduleNextcloudTasksRequest {
+    pub items: Vec<RescheduleTaskEntry>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RescheduleTaskItemResult {
+    pub href: String,
+    pub due_date: Option<String>,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RescheduleNextcloudTasksResult {
+    pub ok: bool,
+    pub updated: usize,
+    pub failed: usize,
+    pub results: Vec<RescheduleTaskItemResult>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchToggleNextcloudTasksRequest {
+    pub items: Vec<ToggleNextcloudTaskRequest>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchToggleNextcloudTasksResult {
+    pub ok: bool,
+    pub updated: usize,
+    pub failed: usize,
+    pub checked_in_seshat: usize,
+    pub results: Vec<ToggleNextcloudTaskResult>,
+}
+
+pub async fn get_nextcloud_tasks(cfg: &SyncConfig) -> Result<NextcloudTasksOverview, String> {
+    if cfg.token.trim().is_empty()
+        || (cfg.server_url.trim().is_empty() && cfg.lan_url.trim().is_empty())
+    {
+        return Ok(NextcloudTasksOverview {
+            configured: false,
+            tasks_calendar: String::new(),
+            nextcloud_tasks_url: None,
+            nextcloud_calendar_url: None,
+            tasks: Vec::new(),
+            journal_checkboxes: Vec::new(),
+        });
+    }
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    let client = http_client(20)?;
+    let url = format!("{endpoint}/api/v1/web/nextcloud/tasks");
+    let resp = client
+        .get(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
+        return Err(format!("Server-Fehler (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn toggle_nextcloud_task(
+    cfg: &SyncConfig,
+    req: &ToggleNextcloudTaskRequest,
+) -> Result<ToggleNextcloudTaskResult, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(20)?;
+    let url = format!("{endpoint}/api/v1/web/nextcloud/tasks/toggle");
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
+        return Err(format!("Server-Fehler (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn batch_toggle_nextcloud_tasks(
+    cfg: &SyncConfig,
+    req: &BatchToggleNextcloudTasksRequest,
+) -> Result<BatchToggleNextcloudTasksResult, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(30)?;
+    let url = format!("{endpoint}/api/v1/web/nextcloud/tasks/batch-toggle");
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
+        return Err(format!("Server-Fehler (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn reschedule_nextcloud_tasks(
+    cfg: &SyncConfig,
+    req: &RescheduleNextcloudTasksRequest,
+) -> Result<RescheduleNextcloudTasksResult, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(30)?;
+    let url = format!("{endpoint}/api/v1/web/nextcloud/tasks/reschedule");
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
+        return Err(format!("Server-Fehler (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantStatus {
+    pub configured: bool,
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantChatMessage {
+    pub role: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantChatRequest {
+    pub messages: Vec<AssistantChatMessage>,
+    pub locale: Option<String>,
+    pub active_entity_id: Option<String>,
+    pub active_entity_title: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantActionLog {
+    pub tool: String,
+    pub summary: String,
+    pub entity_id: Option<String>,
+    pub entity_title: Option<String>,
+    pub mutated: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantChatResponse {
+    pub reply: String,
+    pub model: String,
+    pub actions: Vec<AssistantActionLog>,
+    pub mutated: bool,
+}
+
+pub async fn get_assistant_status(cfg: &SyncConfig) -> Result<AssistantStatus, String> {
+    if cfg.token.trim().is_empty()
+        || (cfg.server_url.trim().is_empty() && cfg.lan_url.trim().is_empty())
+    {
+        return Ok(AssistantStatus {
+            configured: false,
+            provider: "gemini".to_string(),
+            model: "gemini-3.5-flash-lite".to_string(),
+        });
+    }
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    let client = http_client(10)?;
+    let url = format!("{endpoint}/api/v1/web/assistant/status");
+    let resp = client
+        .get(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Ok(AssistantStatus {
+            configured: false,
+            provider: "gemini".to_string(),
+            model: "gemini-3.5-flash-lite".to_string(),
+        });
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn chat_with_assistant(
+    cfg: &SyncConfig,
+    req: &AssistantChatRequest,
+) -> Result<AssistantChatResponse, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(65)?;
+    let url = format!("{endpoint}/api/v1/web/assistant/chat");
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
+        return Err(format!("Server-Fehler (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn get_server_settings(cfg: &SyncConfig) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert. Bitte zuerst unter Sync-Einstellungen mit dem Server verbinden.".into());
+    }
+    let client = http_client(15)?;
+    let url = format!("{endpoint}/api/v1/web/settings");
+    let resp = client
+        .get(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("Server-Fehler (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn update_server_settings(
+    cfg: &SyncConfig,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(15)?;
+    let url = format!("{endpoint}/api/v1/web/settings");
+    let resp = client
+        .put(&url)
+        .bearer_auth(token)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
+        return Err(format!("Server-Fehler (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn test_server_integration(
+    cfg: &SyncConfig,
+    kind: &str,
+) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let path = if kind == "ai" {
+        "/api/v1/web/settings/test-ai"
+    } else {
+        "/api/v1/web/settings/test-caldav"
+    };
+    let client = http_client(25)?;
+    let url = format!("{endpoint}{path}");
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("Server-Fehler (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}

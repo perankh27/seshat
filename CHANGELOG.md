@@ -1,0 +1,161 @@
+# Changelog
+
+Alle wesentlichen Änderungen an **Seshat** werden in dieser Datei dokumentiert.
+
+Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) und [Semantic Versioning](https://semver.org/).
+
+## [0.1.19] - 2026-12-24
+
+### Hinzugefügt
+- **Eigenschaften direkt beim Anlegen eines neuen Objekts:** Im Dialog **Neues Objekt erstellen** erscheinen nach der Typ-Auswahl direkt die zugehörigen Standard-Eigenschaften (Text, Zahl inkl. Einheit, Datum, Ja/Nein, Objekt-Verweis) sowie ein „+ Weitere Eigenschaft hinzufügen…“-Menü; ausgefüllte Werte werden beim Anlegen sofort als Facts mitgespeichert.
+
+### Behoben
+- **Hover-Kontrast auf roten Löschen-Buttons (`.btn-danger-solid:hover`):** Beim Überfahren mit der Maus bleiben Hintergrund (`var(--danger)`) und weiße Beschriftung jetzt dauerhaft sichtbar statt durch `.btn:hover` auf Hellgrau umzuschalten.
+- **SQLite-FK-Selbstheilung nach Remote-Typ-Löschung:** `apply_remote_ops` (`DeleteEntity`) nullt jetzt `predicate_defs.default_for_type_id`, `target_type_id` und `facts.value_entity_id` sauber mit, und `migrate_schema()` heilt verwaiste Verweise beim Start automatisch.
+
+## [0.1.18] - 2026-12-24
+
+### Hinzugefügt
+- **Typen-Objektliste mit Mehrfachauswahl & Massenlöschen:** Unter **Typen / Traits** lässt sich für jeden Typ per Klick auf den Typ-Titel oder *„Liste & Mehrfachauswahl“* eine dedizierte Tabellenansicht aller zugeordneten Objekte öffnen (mit Suche, Sortierung, Checkboxen, `Umschalt+Klick`-Bereichsauswahl, *Alle auswählen*, *Typ lösen*, *Archivieren* sowie *Auswahl löschen* / *Alle löschen* inkl. Fortschrittsanzeige). Außerdem bietet der Dialog **Typ löschen** jetzt optional das Mitlöschen aller zugeordneten Objekte.
+- **Neues Objekt anlegen — Typ-Filter & automatisches Typ-Icon:** Im Dialog **Neues Objekt erstellen** gibt es jetzt ein Such-/Filterfeld für Typen/Traits, und beim Auswählen eines Typs wird dessen Icon automatisch übernommen (solange kein eigenes Icon manuell gewählt wurde).
+- **Editor-Navigation „Anfang“ & `Pos1`/`Ende`-Shortcuts:** Neuer **Anfang**-Button direkt neben **Ende** in der Editor-Toolbar sowie frei belegbare Tastenkürzel für *An den Anfang / Ans Ende der Notiz springen* (Standard: **`Pos1` (`Home`)** und **`Ende` (`End`)**; `Home`/`End`/`PageUp`/`PageDown` sind jetzt auch direkt ohne `Strg`/`Alt` belegbar).
+
+### Behoben
+- **Falscher Seitenwechsel nach Neuanlegen eines Objekts (Auto-Sync-Race-Condition):** Veraltete `nav`-Closures im 1,2-s-Auto-Sync-Timer sowie überholte `getWorkspaceOverview()`/`getEntityDetail()`-Antworten konnten ein frisch angelegtes Objekt kurz nach dem Öffnen wieder durch die vorherige Seite ersetzen — behoben durch aktuelle `navRef`-/`timelineFilterRef`-Referenzen und Sequenz-Zähler.
+
+## [0.1.17] - 2026-12-24
+
+### Hinzugefügt
+- **Eigener Tab „Verknüpfungen“ im Objekt-Header:** Ausgehende Verweise (*Verweist auf*) und eingehende Backlinks liegen jetzt in einem eigenen Reiter **Verknüpfungen** (mit Zähler) neben *Eigenschaften*, sodass die Notizansicht darunter frei bleibt.
+- **Durchstreichen-Button in der Editor-Toolbar:** Neuer `S̶`-Button (*Durchgestrichen*, `Strg+Umschalt+S`) direkt neben *Fett* und *Kursiv* zum Durchstreichen markierter Stellen sowie zum 1-Klick-Entfernen innerhalb durchgestrichener Textbereiche — inkl. `onMouseDown`-Fokusschutz für WebKitGTK/Safari auf allen Formatierungs-Buttons.
+
+## [0.1.16] - 2026-12-24
+
+### Hinzugefügt
+- **Ergonomische Tabellenansicht für Eigenschaften:** Im Reiter **Eigenschaften** werden Felder jetzt standardmäßig als kompakte, klar gescannte Tabelle (`Eigenschaft | Wert | Stand | Aktionen`) dargestellt — gesetzte Felder stehen oben, leere Felder kompakt darunter (optional per 1-Klick ausblendbar), Werte lassen sich direkt inline per Klick bearbeiten (`Enter`/`Esc`), URLs sind direkt klickbar, Zeitreihen/Tagessummen zeigen Delta & Mini-Sparkline inline, ab 8 Eigenschaften gibt es einen Schnellfilter und über `[Tabelle | Karten]` lässt sich jederzeit zurück auf große Karten wechseln (vollständig responsiv inkl. iPhone-Layout).
+
+### Behoben
+- **iPhone / iOS Standalone-PWA Update-Button & Versionserkennung:**
+  - `applyPwaUpdate()` navigiert jetzt synchron innerhalb des Click-Handlers (ohne blockierendes `await` auf `serviceWorker.getRegistrations()` / `caches.keys()`, die in iOS-Standalone-PWAs nach App-Resume hängen bleiben können), verwendet eine relative Same-Origin-URL (`/?_refresh=…`) mit gestaffelten Fallbacks (`replace` → `assign` → `reload`) sowie sofortigem Lade-/Fehler-Feedback auf allen Update-Buttons.
+  - `vite.config.ts` bettet `<meta name="seshat-version">` in `index.html` ein und `GET /api/v1/web/version` liefert diese exakte Web-Bundle-Version (inkl. entfernter `ETag`/`Last-Modified`-Header für `index.html` und `scope: "/"` im Manifest). Zudem verhindert `checkForPwaUpdate()` Phantom-Update-Schleifen, wenn das aktive Vite-Entry-Bundle bereits identisch mit dem Server ist (behob die `v0.1.13`-vs-`v0.1.15`-Versionsabweichung).
+
+## [0.1.15] - 2026-12-24
+
+### Hinzugefügt
+- **Tastenkürzel für alle Menü- & Block-Menü-Einträge (42 Aktionen):** Das Tastenkürzel-Setup (`Strg+,`) umfasst jetzt zusätzlich sämtliche Einträge aus Datei-/Hilfe-Menü (**Importieren**, **Sync-Einstellungen**, **Über Seshat**), alle **Editor-Aktionen** (**Foto einfügen**, **Objekt verknüpfen `@`**, **Fact im Text**, **Auto-Sprung umschalten**) sowie das komplette **Block-Menü** (**Block kopieren**, **Block ausschneiden**, **Nach oben/unten**, **Duplizieren**, **Löschen** und alle **Block-Formate** von Normaler Text bis Zitat) — inkl. Live-Anzeige der belegten Tastenkürzel direkt im Block-Menü und in der Menüleiste.
+
+## [0.1.14] - 2026-12-24
+
+### Hinzugefügt
+- **Frei konfigurierbare Tastenkürzel (Shortcuts-Setup):** Neuer Einrichtungsdialog unter **Datei → Tastenkürzel einrichten…**, **Hilfe → Tastenkürzel einrichten…** oder `Strg+,` zum individuellen Belegen, Ändern, Löschen und Zurücksetzen von 22 Aktionen (Suche, Quick-Capture, Heute/Morgen-Journal, Neues Objekt/Typ, Ansichten, Verlauf, Sync, Export sowie Editor-Aktionen wie Datum `Alt+D`, Uhrzeit `Alt+T`, Hyperlink `Strg+Umschalt+L`, Ende der Notiz) inkl. Live-Tastenaufnahme, Konflikterkennung sowie automatischer Anzeige der aktiven Kürzel in Menüleiste und Hilfe.
+
+## [0.1.13] - 2026-12-24
+
+### Hinzugefügt
+- **Tagesprotokoll: Wochen-, Monats- & Jahres-Notizansicht:** Neue Direkt-Tabs **Woche**, **Monat** und **Jahr** neben **Facts** im Tagesprotokoll. Zeigt alle Journal-Notizen des gewählten Zeitraums (sowohl tägliche `YYYY-MM-DD`-Journale als auch importierte Monats-/Jahres-Journale wie `Journal Dezember 2026`, in der Wochenansicht automatisch auf die passenden Tagesabschnitte zugeschnitten) sauber untereinander in einer schnellen Leseansicht ohne Anhänge/Eigenschaften — inkl. Zeitraum-Navigation (`◀`/`▶`/`Aktuell`), Textfilter, Sortierung (*Neueste oben* / *Chronologisch*), *Nur mit Inhalt*-Filter, Monats-Sprungleiste in der Jahresansicht sowie neuem Endpunkt `GET /api/v1/web/journal/notes` + Tauri-Befehl `list_journal_notes`.
+
+## [0.1.12] - 2026-12-24
+
+### Hinzugefügt
+- **Vollständiges ZIP-Backup inkl. aller Bilder & Dateien im UI:** Neuer Export-Eintrag ganz oben im **Exportieren**-Dialog (`seshat-vollbackup-YYYY-MM-DD.zip`) mit `workspace.json` (inkl. `zipPath`-Zuordnung), `README.txt` und sämtlichen originalen Binäranhängen unter `attachments/` — auf Linux Desktop direkt & speicherschonend per Streaming auf die Festplatte (`~/Downloads/` oder eigener Zielpfad), in der Web-UI/PWA über den neuen Endpunkt `GET /api/v1/web/export/zip`.
+
+## [0.1.11] - 2026-12-24
+
+### Behoben
+- **Fokus im Suchdialog & allen Modalen (Linux Desktop / WebKitGTK):** Beim Öffnen von **Workspace durchsuchen** (und anderen Dialogen mit Eingabefeld) erhält das Suchfeld sofort zuverlässig den Eingabefokus (statt des Schließen-Buttons) und markiert ggf. einen vorherigen Suchbegriff zum direkten Überschreiben.
+
+## [0.1.10] - 2026-12-24
+
+### Behoben
+- **Suche (`Facts`- & `Anhänge`-Tabs):** Da `Objekte`, `Facts` und `Anhänge` jetzt sauber in getrennten Tabs angezeigt werden, liefert `search_workspace` im `Facts`- und `Anhänge`-Tab wieder alle passenden Facts und Anhänge eines gefundenen Objekts, während der Standard-Tab **Objekte** weiterhin übersichtlich nur die deduplizierten Objekte zeigt.
+
+## [0.1.9] - 2026-12-24
+
+### Verbessert
+- **Tages-Journal: „An diesem Tag protokolliert“ als eigener Tab:** Auf `YYYY-MM-DD`-Journal-Seiten werden die am jeweiligen Tag erfassten Facts nicht mehr unter der Notiz angezeigt, sondern sauber im eigenen Tab **Protokolliert (N)** neben **Notizen**, **Bilder & Anhänge** und **Eigenschaften**.
+
+## [0.1.8] - 2026-12-24
+
+### Hinzugefügt
+- **Editor: „Block ausschneiden“:** Neuer Menüpunkt **Block ausschneiden** direkt unter **Block kopieren** im Block-Menü (sowie zusätzlich per `Umschalt+Klick` auf „Block kopieren“). Der Block wird sicher erst nach erfolgreichem Kopieren in die Zwischenablage entfernt und zeigt kurz `Ausgeschnitten ✓` an.
+
+## [0.1.7] - 2026-12-24
+
+### Hinzugefügt
+- **Editor: Datum & Uhrzeit einfügen (konfigurierbar):** Neue Toolbar-Buttons (**Datum**, **Uhrzeit**) sowie `/datum` und `/uhrzeit` im Slash-Menü. Standardformate `Donnerstag, 24.12.2026` (`dddd, DD.MM.YYYY`) und `22:14` (`HH:mm`, 24h ohne „Uhr“), frei anpassbar über den Format-Dialog mit Presets, Live-Vorschau und Platzhalter-Legende.
+- **Editor: Hyperlinks (optional klickbar & umwandelbar):** Neue `SeshatLinkMark`-Extension mit Toolbar-Button **URL** (`/link`), aktiver Link-Kontextleiste (Öffnen / Bearbeiten / Link entfernen), Ein-Klick-Konverter **„Alle URLs in Links umwandeln“**, optionalem Direkt-Klick vs. Bearbeiten (`Strg+Klick` öffnet immer), optionalem Auto-Link beim Einfügen, externem Browser-Start in Tauri (`open_external_url`) sowie Markdown-Export als `[Text](URL)`.
+- **Vorausschauendes Tages-Journal:** Neuer **Morgen**-Button und Datums-Wähler direkt neben **Heute** in der Seitenleiste, in der Mobile-Navigation, im **Datei**-Menü sowie im Journal-Header — ideal zum Vorplanen kommender Aufgaben.
+- **Eigener Tab „Bilder & Anhänge“:** Anhänge und Bilder werden in Objekten nicht mehr unter der Notiz angezeigt, sondern sauber im eigenen Tab **Bilder & Anhänge** neben **Notizen** und **Eigenschaften** (inkl. Pfeiltasten-Navigation).
+- **Suche nach Objekten / Facts / Anhängen getrennt:** Der Suchdialog (`Strg+Umschalt+F`) trennt Treffer jetzt in eigene Tabs (**Objekte** als Standard, **Facts**, **Anhänge** inkl. `Alt+1–3`-Wechsel). Außerdem filtert `search_workspace` Rauschen heraus (keine irrelevanten `botversion`/`Jahr`-Facts mehr bei reinen Objekttitel-Treffern) und findet Objekte auch direkt über ihre strukturierten Fact-Werte.
+
+### Verbessert
+- **Skalierbare Typen-Ergonomie (auch bei hunderten Typen):** Doppelte 2. Typliste am Ende der Seitenleiste (und im Mobile-Sheet) entfernt; unter **Objekte** erscheinen kompakt die häufigsten 6 Typen plus ein durchsuchbarer Typ-Picker (`+X Typen…`). Auch `Typen / Traits` und `Zuletzt geändert` erhielten Such-/Klapp-Filter für große Typ-Sammlungen.
+
+## [0.1.6] - 2026-12-24
+
+### Verbessert
+- **1000× schnellere Artikel- & Paket-Abfragen:** Direkte SQL-Lookups (`find_entity_id_by_text_fact`, `list_objects_and_text_facts_for_type`, `latest_fact_values`) statt N+1 `get_entity_detail`-Scans in `archive.rs` & `parcels.rs` — verhindert DB-Lock-Staus beim `--resync` und macht Archiver, Verbindungstest & Paket-Abgleich instant (< 5 ms).
+
+## [0.1.5] - 2026-12-24
+
+### Hinzugefügt
+- **Bidirektionale Journal-`@`-Checkbox-Sync-API (`seshat-server`):** Neue Endpunkte `GET /api/v1/web/journal/checkboxes` und `POST /api/v1/web/journal/checkoff` für den bidirektionalen Nextcloud-Tasks-Abgleich über den TipTap-AST (`taskItem` + `seshatMention`) — unterstützt sowohl Monats-Journale (mit Tagesüberschriften) als auch Tages-Journale (`YYYY-MM-DD`) inkl. Live-Sync auf alle Geräte.
+
+## [0.1.4] - 2026-12-24
+
+### Hinzugefügt
+- **eBay/Etsy-Archiver direkt in `seshat-server`:** Neuer authentifizierter Endpunkt `POST /api/v1/web/archive/order` zum Parsen eingeloggter eBay- und Etsy-Bestellseiten (Titel, Artikelnummer, Bestellnummer, Verkäufer, Kaufdatum, Preise, URL, Produktbilder), automatischer Bild-Download & Anhang als Inline-`seshatImage`, Deduplizierung über die Artikelnummer, Speicherung am Typ **🛒 Artikel** inkl. aller strukturierten Facts und sofortigem Live-Sync.
+- **Vivaldi/Chrome Browser-Extension (`browser-extension/seshat-archiver/`):** Manifest-V3-Nachfolger des `anytype-archiver`-Plugins mit Seshat-Icons (`16`/`48`/`128` px), Sofort-Ergebniskarte, Verlauf der letzten Archivierungen, Verbindungstest und direktem Deep-Link **In Seshat öffnen →** (`/?entity=<id>`).
+- **Web-UI Deep-Linking (`?entity=<uuid>`):** Öffnet verlinkte Objekte direkt beim Aufruf.
+- **Paket- & Mail-Abgleich-API in `seshat-server`:** Neue Endpunkte `GET /api/v1/web/parcels/orders`, `GET /api/v1/web/parcels/list`, `POST /api/v1/web/parcels/item` und `POST /api/v1/web/parcels/upsert` für die E-Mail-Überwachung (inkl. `Bestellung`-Verknüpfung `Paket → Artikel`, Auto-Migration alter Anytype-IDs ohne Duplikate und Live-Sync).
+
+## [0.1.3] - 2026-12-23
+
+### Hinzugefügt
+- **Live-Fortschrittsanzeige beim Anytype-Import:** Echtzeit-Fortschrittsbalken inkl. Prozentanzeige, aktuellem Schritt und Objektnamen sowohl beim Analysieren der Vorschau als auch beim Import von Typen, Objekten, Medien und Facts (`anytype-import-progress`).
+- **Menü „Datei → Importieren (Anytype)…“:** Immer prominent direkt vor „Exportieren…“ im Datei-Menü sichtbar.
+- **Android-APK (`v0.1.3`):** Aktualisierte Universal-Release-APK inkl. aller Neuerungen seit `v0.1.0`.
+
+## [0.1.2] - 2026-12-23
+
+### Hinzugefügt
+- **Sofort-Update für iPhone / Standalone-PWA:**
+  - `seshat-server` liefert `index.html`, `/manifest.webmanifest` und SPA-Routen mit striktem `Cache-Control: no-cache, no-store, must-revalidate` aus, während gehashte `/assets/*`-Bundles `immutable` gecacht werden.
+  - Neuer Endpunkt `GET /api/v1/web/version` (`Cache-Control: no-store`) mit Server-Version und aktuellem `entryScript`-Asset-Hash.
+  - Automatischer Update-Check beim Öffnen / Zurückkehren in die iPhone-PWA (`visibilitychange`, `pageshow`, `online`) mit 1-Tap-Update-Banner sowie **„Nach Updates suchen“ / „App neu laden“** direkt in **Über Seshat** und in der mobilen Navigation.
+
+## [0.1.1] - 2026-12-23
+
+### Hinzugefügt
+- **Ansicht „Zuletzt geändert“:** Neue Hauptansicht (Sidebar, Tab-Leiste, Ansicht-Menü und Mobile-Navigation), die alle Objekte nach letzter Änderung gruppiert nach Tag anzeigt — inkl. Live-Filter, Typ-Chips, Favoriten-Button und optionalem Archiv-Toggle.
+- **Auf Seite suchen in Notizen (`Strg+F`):** Inline-Suchleiste direkt im Rich-Text-Editor mit Live-Hervorhebung aller Treffer (ProseMirror-Decorations), Trefferzähler, Vor-/Zurück-Sprung (`Enter` / `Umschalt+Enter`), Groß-/Kleinschreibung (`Aa`) und automatischem Scrollen zum aktiven Treffer.
+- **Anwendungs-Menüleiste (`Datei`, `Ansicht`, `Hilfe`):** Obere Desktop- und Web-Menüleiste mit Tastaturnavigation (`role="menubar"`), direktem Zugriff auf Aktionen, `F1`-Shortcut für Hilfe und Versionsanzeige (`v0.1.1`).
+- **Hilfe- & Über-Dialoge:** Neuer **Hilfe & Tastenkürzel**-Dialog sowie **Über Seshat**-Dialog mit aktueller Versionsnummer, Laufzeit-Info, Workspace-Statistiken und Sync-Status (auch auf Mobile im Navigations-Sheet erreichbar).
+
+### Behoben
+- **Linux / KDE Wayland Fenster-Icon:** `g_set_prgname("local.seshat.app")` vor dem GTK/Tauri-Start + explizites `window.set_icon(...)` sowie `kbuildsycoca6`-Refresh in `scripts/install-desktop.sh`, damit KDE Plasma das Seshat-Icon statt des generischen Wayland-„W“-Icons anzeigt.
+
+## [0.1.0] - 2026-12-23
+
+Erstes vollständiges Release von Seshat (Desktop, Android, Web-UI/PWA, Self-Hosted Sync-Server und MCP-Server).
+
+### Kern & Datenmodell (`seshat-core`)
+- **Alles ist eine Entity:** Objekte, Typen/Traits und Eigenschaften/Prädikate in einem einheitlichen SQLite-Modell inkl. Archivieren, Wiederherstellen und endgültigem Löschen.
+- **Bitemporale, Append-Only Facts:** Protokollierung mit `observed_at`, `recorded_at`, Notiz, Metadaten und Soft-Retract.
+- **Adaptive Temporal- & Wert-Modi:** `timeseries` (Sparkline, Chart, Delta), `cumulative` (Tagessummen), `snapshot`, `event`, `fixed` sowie `entity_ref` mit optionalem `targetTypeId`.
+- **M:N-Standardeigenschaften pro Typ:** Prädikate können mehreren Standard-Typen zugeordnet werden (inkl. Migration und Sync).
+- **Anytype v1 JSON-Importer:** Selektiver Import nach Typen inkl. Eigenschaften, Checkboxes, Blöcken und Dateianhängen.
+- **Suche, Backlinks, Anhänge & Export:** Volltextsuche, eingehende/ausgehende Verknüpfungen, Dateianhänge bis 10 MB sowie Export als Workspace-JSON, Objekt-Markdown und Fact-CSV.
+
+### Frontend, Desktop & Mobile (`src`, `src-tauri`)
+- **Tauri 2 Desktop (Linux) & Android-App:** Release-Builds für Fedora Linux und Android (Universal-APK) sowie PWA-Manifest für iOS/Mobile.
+- **Rich-Text-Editor (TipTap):** Checklisten, Anytype-kompatible Checkboxen, Slash-Menü (`/checkbox`, `/foto`), klickbare `@`-Mentions & `[[Objekt]]`-Links, Inline-Fotos, Block-Drag-&-Reorder, Block-Kopie/Formatierung und Sticky-Toolbar.
+- **Navigation & Produktivität:** Workspace-Tabs, Vor-/Zurück-History, Favoriten, filterbare Sidebar, dedizierte `TypesView` mit archivierten Typen & durchsuchbarem Emoji-Picker, Read-only Typ-Badges mit Bearbeitungsdialog, **Heute** Daily Journal mit Auto-Eigenschaften sowie Quick-Capture (`Ctrl+K`).
+- **Desktop-Installationsskript:** `scripts/install-desktop.sh` für lokale Benutzerinstallation (`~/.local/bin/seshat`, Icons und `.desktop`-Starter).
+
+### Sync-Server & Betrieb (`seshat-server`, `deployment`)
+- **Self-Hosted Axum-Server:** Local-first Op-Log-Sync (HTTP Push/Pull + Live-WebSocket), Web-UI REST-API und statische PWA-Auslieferung.
+- **Container-Build & Automatisierte Backups:** Multi-Stage-`Dockerfile` sowie täglicher WAL-sicherer SQLite-Online-Backup-Timer (`deployment/backup.sh`, `seshat-backup.timer`).
+
+### AI-Integration (`tools/seshat-mcp`)
+- **Seshat MCP-Server:** Lokaler stdio-MCP-Server (JSON-RPC 2.0, reine Python-3-Standardbibliothek) mit 8 Lese-/Schreib-Tools, Markdown-zu-TipTap-Konverter und automatischer Konfigurationsauflösung ohne Secrets im Repository.

@@ -1,0 +1,1400 @@
+use std::collections::HashSet;
+use std::time::Duration;
+
+use chrono::{Datelike, Local, NaiveDate};
+use regex::Regex;
+use scraper::{ElementRef, Html, Selector};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value as JsonValue};
+use seshat_core::db::{SeshatDb, MAX_ATTACHMENT_BYTES};
+use seshat_core::models::{
+    AddAttachmentInput, CreateEntityInput, CreatePredicateInput, EntityKind, PredicateDef,
+    RecordFactInput, TemporalMode, UpdateEntityInput, ValueType,
+};
+use seshat_core::util::{base64_encode, sha256_hex};
+
+const ARCHIVER_BOT_VERSION: &str = "seshat-archiver v1";
+const MAX_IMAGES_PER_ORDER: usize = 8;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveOrderRequest {
+    #[serde(alias = "html")]
+    pub html_content: String,
+    #[serde(default)]
+    pub page_url: Option<String>,
+    #[serde(default = "default_true")]
+    pub download_images: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveOrderResponse {
+    pub entity_id: String,
+    pub title: String,
+    pub source: String,
+    pub updated: bool,
+    pub seller: String,
+    pub total: String,
+    pub purchase_date: Option<String>,
+    pub item_number: String,
+    pub order_number: String,
+    pub url: String,
+    pub attachments_created: usize,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ParsedOrder {
+    pub source: String, // "ebay" | "etsy"
+    pub title: String,
+    pub description: String,
+    pub item_number: String,
+    pub order_number: String,
+    pub seller: String,
+    pub url: String,
+    pub image_urls: Vec<String>,
+    pub raw_date: String,
+    pub iso_date: Option<String>, // YYYY-MM-DD
+    pub year: String,
+    pub price: String,
+    pub shipping: String,
+    pub tax: String,
+    pub discount: String,
+    pub total: String,
+    pub total_numeric: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadedImage {
+    pub filename: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+    pub sha256: String,
+}
+
+// ==================== Entry Point: Parse + Download + Persist ====================
+
+pub fn parse_order_input(raw_input: &str, page_url: Option<&str>) -> ParsedOrder {
+    let trimmed = raw_input.trim();
+    let lower_url = page_url.unwrap_or("").to_lowercase();
+    let lower_sample = trimmed
+        .chars()
+        .take(32_000)
+        .collect::<String>()
+        .to_lowercase();
+
+    let is_etsy = lower_url.contains("etsy.")
+        || (!lower_url.contains("ebay.")
+            && (lower_sample.contains("etsy.context.data")
+                || lower_sample.contains("etsystatic.com")
+                || lower_sample.contains("receipt_transactions")
+                || (lower_sample.contains("etsy") && !lower_sample.contains("ebay"))));
+
+    let mut parsed = if is_etsy {
+        parse_etsy_input(trimmed)
+    } else {
+        parse_ebay_html(trimmed)
+    };
+
+    if parsed.url.is_empty() {
+        if let Some(u) = page_url.map(str::trim).filter(|s| !s.is_empty()) {
+            parsed.url = u.to_string();
+        }
+    }
+    if parsed.title.trim().is_empty() {
+        let label = if parsed.source == "etsy" { "Etsy" } else { "eBay" };
+        if !parsed.item_number.is_empty() {
+            parsed.title = format!("{label} Artikel {}", parsed.item_number);
+        } else if !parsed.order_number.is_empty() {
+            parsed.title = format!("{label} Bestellung {}", parsed.order_number);
+        } else {
+            parsed.title = format!("{label} Artikel");
+        }
+    }
+    if parsed.iso_date.is_none() && !parsed.raw_date.is_empty() {
+        parsed.iso_date = parse_german_date_to_ymd(&parsed.raw_date);
+    }
+    if parsed.year.is_empty() || parsed.year == "unknown" {
+        if let Some(ref iso) = parsed.iso_date {
+            if iso.len() >= 4 {
+                parsed.year = iso[..4].to_string();
+            }
+        }
+    }
+    if parsed.total_numeric.is_none() {
+        parsed.total_numeric = parse_euro_amount(&parsed.total)
+            .or_else(|| parse_euro_amount(&parsed.price));
+    }
+
+    parsed
+}
+
+pub async fn download_order_images(urls: &[String]) -> (Vec<DownloadedImage>, Vec<String>) {
+    let mut downloaded = Vec::new();
+    let mut warnings = Vec::new();
+    if urls.is_empty() {
+        return (downloaded, warnings);
+    }
+
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            warnings.push(format!("HTTP-Client für Bilder fehlgeschlagen: {e}"));
+            return (downloaded, warnings);
+        }
+    };
+
+    let mut seen_hashes = HashSet::new();
+    for (idx, url) in urls.iter().take(MAX_IMAGES_PER_ORDER).enumerate() {
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            continue;
+        }
+        match client.get(url).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let ct = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.split(';').next().unwrap_or("").trim().to_lowercase())
+                    .unwrap_or_default();
+                match resp.bytes().await {
+                    Ok(bytes) => {
+                        if bytes.is_empty() {
+                            continue;
+                        }
+                        if bytes.len() > MAX_ATTACHMENT_BYTES {
+                            warnings.push(format!("Bild {} übersprungen (>10 MB)", idx + 1));
+                            continue;
+                        }
+                        let (mime_type, ext) = detect_image_mime(&ct, url, &bytes);
+                        if !mime_type.starts_with("image/") {
+                            warnings.push(format!(
+                                "Bild-URL lieferte kein Bild ({mime_type}): {url}"
+                            ));
+                            continue;
+                        }
+                        let hash = sha256_hex(&bytes);
+                        if !seen_hashes.insert(hash.clone()) {
+                            continue;
+                        }
+                        let filename = format!("artikel-bild-{}.{}", idx + 1, ext);
+                        downloaded.push(DownloadedImage {
+                            filename,
+                            mime_type,
+                            bytes: bytes.to_vec(),
+                            sha256: hash,
+                        });
+                    }
+                    Err(e) => warnings.push(format!("Bild-Download fehlgeschlagen: {e}")),
+                }
+            }
+            Ok(resp) => {
+                warnings.push(format!(
+                    "Bild-Download HTTP {}: {}",
+                    resp.status().as_u16(),
+                    url
+                ));
+            }
+            Err(e) => warnings.push(format!("Bild nicht erreichbar ({url}): {e}")),
+        }
+    }
+
+    (downloaded, warnings)
+}
+
+fn detect_image_mime(content_type: &str, url: &str, bytes: &[u8]) -> (String, &'static str) {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return ("image/jpeg".into(), "jpg");
+    }
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        return ("image/png".into(), "png");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return ("image/webp".into(), "webp");
+    }
+    if bytes.starts_with(b"GIF8") {
+        return ("image/gif".into(), "gif");
+    }
+    if content_type.starts_with("image/") {
+        let ext = match content_type {
+            "image/png" => "png",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            _ => "jpg",
+        };
+        return (content_type.to_string(), ext);
+    }
+    let lower = url.to_lowercase();
+    if lower.ends_with(".png") {
+        ("image/png".into(), "png")
+    } else if lower.ends_with(".webp") {
+        ("image/webp".into(), "webp")
+    } else if lower.ends_with(".gif") {
+        ("image/gif".into(), "gif")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        ("image/jpeg".into(), "jpg")
+    } else {
+        (content_type.to_string(), "bin")
+    }
+}
+
+// ==================== eBay HTML Parser ====================
+
+pub fn parse_ebay_html(html: &str) -> ParsedOrder {
+    let doc = Html::parse_document(html);
+    let main_sel = Selector::parse("main, [role='main'], #mainContent").unwrap();
+    let main_el = doc.select(&main_sel).next();
+
+    let mut order = ParsedOrder {
+        source: "ebay".into(),
+        ..Default::default()
+    };
+
+    // 1. Purchase date
+    let date_label_re =
+        Regex::new(r"(?i)(Bestellt am|Gekauft am|Kaufdatum|Bestelldatum)").unwrap();
+    let date_strip_re =
+        Regex::new(r"(?i)(Bestellt am|Gekauft am|Kaufdatum|Bestelldatum):?").unwrap();
+    let year_re = Regex::new(r"\b(20\d{2})\b").unwrap();
+
+    let mut datum = String::new();
+    let all_sel = Selector::parse("*").unwrap();
+    let nodes: Vec<ElementRef<'_>> = match main_el {
+        Some(m) => m.select(&all_sel).collect(),
+        None => doc.select(&all_sel).collect(),
+    };
+
+    for el in &nodes {
+        let own = own_text(*el);
+        if own.is_empty() || !date_label_re.is_match(&own) {
+            continue;
+        }
+        let container_text = el
+            .parent()
+            .and_then(ElementRef::wrap)
+            .map(clean_element_text)
+            .unwrap_or_else(|| clean_element_text(*el));
+        if date_label_re.is_match(&container_text) {
+            let candidate = date_strip_re
+                .replace_all(&container_text, "")
+                .trim()
+                .to_string();
+            if !candidate.is_empty() {
+                datum = candidate.clone();
+                if year_re.is_match(&datum) {
+                    break;
+                }
+            }
+        }
+    }
+
+    if datum.is_empty() {
+        let subtext_sel = Selector::parse(".payment-instrument-subtext").unwrap();
+        let subtext = match main_el {
+            Some(m) => m.select(&subtext_sel).next(),
+            None => doc.select(&subtext_sel).next(),
+        };
+        if let Some(el) = subtext {
+            datum = clean_element_text(el);
+        }
+    }
+
+    order.raw_date = datum.clone();
+    order.iso_date = parse_german_date_to_ymd(&datum);
+    if let Some(cap) = year_re.captures(&datum) {
+        order.year = cap[1].to_string();
+    } else if let Some(ref iso) = order.iso_date {
+        order.year = iso[..4].to_string();
+    } else {
+        order.year = "unknown".into();
+    }
+
+    // 2. Seller
+    let seller_sel = Selector::parse("a[href*='/usr/']").unwrap();
+    let seller_el = match main_el {
+        Some(m) => m.select(&seller_sel).next(),
+        None => doc.select(&seller_sel).next(),
+    };
+    if let Some(el) = seller_el {
+        order.seller = clean_element_text(el);
+    }
+
+    // 3. Title, item URL & item number
+    let itm_sel = Selector::parse("a[href*='/itm/']").unwrap();
+    let itm_num_re = Regex::new(r"/itm/(?:[^/?#]*/)?(\d{11,14})").unwrap();
+    let itm_links: Vec<ElementRef<'_>> = match main_el {
+        Some(m) => m.select(&itm_sel).collect(),
+        None => doc.select(&itm_sel).collect(),
+    };
+    for a in itm_links {
+        let text = clean_element_text(a);
+        let lower = text.to_lowercase();
+        if text.is_empty() || lower.contains("erinnerung") || lower.contains("ähnliche") {
+            continue;
+        }
+        order.title = text;
+        let href = a.value().attr("href").unwrap_or("").trim();
+        let clean_link = href.split('?').next().unwrap_or(href).to_string();
+        order.url = clean_link.clone();
+        if let Some(cap) = itm_num_re.captures(&clean_link) {
+            order.item_number = cap[1].to_string();
+        }
+        break;
+    }
+
+    // 4. Product images (upgrade s-lNNN.(jpg|webp) -> s-l1600.jpg)
+    let img_upgrade_re = Regex::new(r"s-l\d+\.(jpg|webp)").unwrap();
+    let carousel_sel = Selector::parse(".ux-image-carousel-item img").unwrap();
+    let carousel_imgs: Vec<ElementRef<'_>> = match main_el {
+        Some(m) => m.select(&carousel_sel).collect(),
+        None => doc.select(&carousel_sel).collect(),
+    };
+
+    if carousel_imgs.is_empty() {
+        let fallback_sel = Selector::parse(
+            "a[href*='/itm/'] img, .app-item-card__image img, .item-title__image img, .order-item-image img",
+        )
+        .unwrap();
+        let generic_sel = Selector::parse("img[src*='s-l']").unwrap();
+        let found = match main_el {
+            Some(m) => m
+                .select(&fallback_sel)
+                .next()
+                .or_else(|| m.select(&generic_sel).next()),
+            None => doc
+                .select(&fallback_sel)
+                .next()
+                .or_else(|| doc.select(&generic_sel).next()),
+        };
+        if let Some(img) = found {
+            if let Some(raw_url) = img
+                .value()
+                .attr("data-src")
+                .or_else(|| img.value().attr("src"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let upgraded = img_upgrade_re.replace_all(raw_url, "s-l1600.jpg").to_string();
+                order.image_urls.push(upgraded);
+            }
+        }
+    } else {
+        for img in carousel_imgs {
+            let raw_url = img
+                .value()
+                .attr("data-zoom-src")
+                .or_else(|| img.value().attr("data-src"))
+                .or_else(|| img.value().attr("src"))
+                .map(str::trim)
+                .unwrap_or("");
+            if !raw_url.is_empty() {
+                let upgraded = img_upgrade_re.replace_all(raw_url, "s-l1600.jpg").to_string();
+                if !order.image_urls.contains(&upgraded) {
+                    order.image_urls.push(upgraded);
+                }
+            }
+        }
+    }
+
+    // 5. Prices from summary (.eui-label-value-line)
+    order.price = extract_ebay_summary_price(&doc, r"artikel|zwischensumme|subtotal");
+    order.shipping = extract_ebay_summary_price(&doc, r"versand|verpackung");
+    order.tax = extract_ebay_summary_price(&doc, r"mwst\.?|umsatzsteuer|steuer|vat");
+    order.total = extract_ebay_summary_price(&doc, r"gesamtbetrag|gesamtsumme|summe|total");
+
+    // 6. Order number
+    let order_label_re = Regex::new(r"(?i)(Bestellnummer|Bestell-?Nr|Order\s*number)").unwrap();
+    let order_num_re =
+        Regex::new(r"(?i)(?:Bestellnummer|Bestell-?Nr\.?|Order\s*number)[:\s]+([A-Za-z0-9\-_#]{5,25})")
+            .unwrap();
+    for el in &nodes {
+        let own = own_text(*el);
+        if own.is_empty() || !order_label_re.is_match(&own) {
+            continue;
+        }
+        let txt = el
+            .parent()
+            .and_then(ElementRef::wrap)
+            .map(clean_element_text)
+            .unwrap_or_else(|| clean_element_text(*el));
+        if let Some(cap) = order_num_re.captures(&txt) {
+            order.order_number = cap[1].trim().to_string();
+            break;
+        }
+    }
+    if order.order_number.is_empty() {
+        if let Some(cap) = order_num_re.captures(html) {
+            order.order_number = cap[1].trim().to_string();
+        }
+    }
+
+    order
+}
+
+fn extract_ebay_summary_price(doc: &Html, label_pattern: &str) -> String {
+    let line_sel = Selector::parse(".eui-label-value-line").unwrap();
+    let dt_sel = Selector::parse("dt").unwrap();
+    let dd_sel = Selector::parse("dd").unwrap();
+    let label_re = Regex::new(&format!(r"(?i)({label_pattern})")).unwrap();
+    let amount_re = Regex::new(r"(\d+[.,]\d{2})").unwrap();
+
+    for line in doc.select(&line_sel) {
+        let (Some(dt), Some(dd)) = (line.select(&dt_sel).next(), line.select(&dd_sel).next()) else {
+            continue;
+        };
+        let label = clean_element_text(dt);
+        if label_re.is_match(&label) {
+            let price_text = clean_element_text(dd);
+            let lower = price_text.to_lowercase();
+            if lower.contains("kostenlos") || lower.contains("free") {
+                return "Kostenlos".into();
+            }
+            if let Some(cap) = amount_re.captures(&price_text) {
+                let amount = cap[1].replace(',', ".");
+                return format!("{amount} EUR");
+            }
+        }
+    }
+    "0.00 EUR".into()
+}
+
+// ==================== Etsy HTML / JSON Parser ====================
+
+pub fn parse_etsy_input(input: &str) -> ParsedOrder {
+    let mut order = ParsedOrder {
+        source: "etsy".into(),
+        ..Default::default()
+    };
+
+    let mut json_data: Option<JsonValue> = None;
+    let mut doc: Option<Html> = None;
+
+    if input.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<JsonValue>(input) {
+            json_data = Some(v);
+        } else {
+            doc = Some(Html::parse_document(input));
+        }
+    } else {
+        doc = Some(Html::parse_document(input));
+    }
+
+    // Extract embedded Etsy.Context.data JSON from <script> tags
+    if json_data.is_none() {
+        if let Some(ref html_doc) = doc {
+            let script_sel = Selector::parse("script").unwrap();
+            for script in html_doc.select(&script_sel) {
+                let content = script.text().collect::<String>();
+                if !content.contains("Etsy.Context.data") {
+                    continue;
+                }
+                if let Some(assign_idx) = content.find("Etsy.Context.data=assign(") {
+                    let after_assign = &content[assign_idx..];
+                    if let Some(rel_start) = after_assign.find("{}, {") {
+                        let json_start = assign_idx + rel_start + 4;
+                        if let Some(json_end) = content.rfind("});") {
+                            if json_end > json_start {
+                                let raw = content[json_start..=json_end]
+                                    .replace("\\\n", "")
+                                    .replace("\\\r", "")
+                                    .replace(['\n', '\r'], "");
+                                if let Ok(v) = serde_json::from_str::<JsonValue>(&raw) {
+                                    json_data = Some(v);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(ref data) = json_data {
+        if let Some(receipt) = data.get("receipt") {
+            if let Some(rid) = receipt.get("receipt_id").and_then(|v| v.as_i64()) {
+                if rid > 0 {
+                    order.item_number = rid.to_string();
+                    order.order_number = rid.to_string();
+                }
+            }
+            if let Some(df) = receipt.get("create_date_formatted").and_then(|v| v.as_str()) {
+                order.raw_date = df.trim().to_string();
+            }
+        }
+        if let Some(shop_name) = data
+            .pointer("/receipt_shop/name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            order.seller = shop_name.to_string();
+        }
+        if let Some(tx) = data
+            .pointer("/receipt_transactions/collection/0")
+            .and_then(|v| v.as_object())
+        {
+            if let Some(t) = tx.get("title").and_then(|v| v.as_str()) {
+                order.title = t.trim().to_string();
+                order.description = order.title.clone();
+            }
+            if let Some(u) = tx.get("listing_url").and_then(|v| v.as_str()) {
+                order.url = u.trim().to_string();
+            }
+            if let Some(img_src) = tx
+                .get("image")
+                .and_then(|img| {
+                    img.get("src_fullxfull")
+                        .or_else(|| img.get("src_794xN"))
+                        .or_else(|| img.get("src_300x300"))
+                })
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                order.image_urls.push(img_src.to_string());
+            }
+        }
+
+        if order.total.is_empty() || order.total == "0.00 EUR" {
+            let ds = data.to_string();
+            let total_re =
+                Regex::new(r#""(?:total|grand_total|amount)":"?(\d+[.,]\d{2})"?"#).unwrap();
+            if let Some(cap) = total_re.captures(&ds) {
+                order.total = format!("{} EUR", cap[1].replace(',', "."));
+            }
+        }
+    }
+
+    // DOM fallbacks
+    if let Some(ref html_doc) = doc {
+        if order.seller.is_empty() {
+            let sel = Selector::parse(
+                ".wt-text-title-large a, a[href*='/shop/'], .shop-name a, .shop-info a, .wt-text-link-no-underline[href*='/shop/']",
+            )
+            .unwrap();
+            for el in html_doc.select(&sel) {
+                let txt = clean_element_text(el);
+                if !txt.is_empty() {
+                    order.seller = txt;
+                    break;
+                }
+            }
+        }
+
+        if order.title.is_empty() {
+            let sel = Selector::parse(
+                ".receipt-text-title a, .order-item-description h3, .item-title, .listing-title",
+            )
+            .unwrap();
+            for el in html_doc.select(&sel) {
+                let txt = clean_element_text(el);
+                let lower = txt.to_lowercase();
+                if txt.len() > 10 && !lower.contains("bewert") && !lower.contains("hilf") {
+                    order.title = txt.clone();
+                    order.description = txt;
+                    if let Some(href) = el.value().attr("href").map(str::trim).filter(|s| !s.is_empty()) {
+                        order.url = if href.starts_with('/') {
+                            format!("https://www.etsy.com{href}")
+                        } else {
+                            href.to_string()
+                        };
+                    }
+                    break;
+                }
+            }
+        }
+
+        if order.image_urls.is_empty() {
+            let sel = Selector::parse(
+                ".receipt-product-image, img[src*='etsystatic.com/il/'], .listing-image img, .wt-list-inline img",
+            )
+            .unwrap();
+            for img in html_doc.select(&sel) {
+                let src = img
+                    .value()
+                    .attr("src")
+                    .or_else(|| img.value().attr("data-src"))
+                    .map(str::trim)
+                    .unwrap_or("");
+                let lower = src.to_lowercase();
+                if !src.is_empty() && !lower.contains("avatar") && !lower.contains("profile") {
+                    order.image_urls.push(src.to_string());
+                    break;
+                }
+            }
+        }
+
+        order.price = extract_etsy_dom_price(
+            html_doc,
+            &["artikel insgesamt", "item total", "artikel-summe"],
+        );
+        if order.price == "0.00 EUR" {
+            order.price = extract_etsy_dom_price(html_doc, &["zwischensumme", "subtotal"]);
+        }
+        order.shipping = extract_etsy_dom_price(html_doc, &["versand", "shipping"]);
+        let rabatt = extract_etsy_dom_price(html_doc, &["rabatt", "discount"]);
+        order.discount = if rabatt != "0.00 EUR" && !rabatt.starts_with('-') {
+            format!("-{rabatt}")
+        } else {
+            rabatt
+        };
+        order.tax = extract_etsy_dom_price(html_doc, &["ust", "tax", "vat"]);
+
+        let total_sel =
+            Selector::parse(".receipt-order-summary .receipt-price-row, .receipt-shop-total, li.total")
+                .unwrap();
+        let val_sel = Selector::parse(".currency-value, .value, span:last-child").unwrap();
+        for el in html_doc.select(&total_sel) {
+            let full = clean_element_text(el).to_lowercase();
+            let is_shop_total = el
+                .value()
+                .attr("class")
+                .unwrap_or("")
+                .contains("receipt-shop-total");
+            if full.contains("gesamtsumme") || is_shop_total {
+                if let Some(val) = el.select(&val_sel).next() {
+                    order.total = parse_etsy_price_text(&clean_element_text(val));
+                    break;
+                }
+            }
+        }
+        if order.total.is_empty() || order.total == "0.00 EUR" {
+            order.total = extract_etsy_dom_price(html_doc, &["gesamtsumme", "total", "summe"]);
+        }
+    }
+
+    order.iso_date = parse_german_date_to_ymd(&order.raw_date);
+    let year_re = Regex::new(r"\b(20\d{2})\b").unwrap();
+    if let Some(cap) = year_re.captures(&order.raw_date) {
+        order.year = cap[1].to_string();
+    } else if let Some(ref iso) = order.iso_date {
+        order.year = iso[..4].to_string();
+    } else {
+        order.year = Local::now().year().to_string();
+    }
+
+    order
+}
+
+fn extract_etsy_dom_price(doc: &Html, keywords: &[&str]) -> String {
+    let row_sel = Selector::parse(
+        "li.clearfix, tr, .wt-display-flex-xs, .receipt-price-row, .wt-justify-content-space-between",
+    )
+    .unwrap();
+    let label_sel = Selector::parse(".label, td:first-child, .wt-text-caption, span:first-child").unwrap();
+    let val_sel = Selector::parse(
+        ".value, td:last-child, .wt-text-title-01, .wt-text-title-02, .currency-value, span:last-child",
+    )
+    .unwrap();
+
+    for row in doc.select(&row_sel) {
+        let (Some(label_el), Some(val_el)) = (row.select(&label_sel).next(), row.select(&val_sel).next())
+        else {
+            continue;
+        };
+        if label_el.id() == val_el.id() {
+            continue;
+        }
+        let label = clean_element_text(label_el).to_lowercase();
+        for kw in keywords {
+            if label.contains(&kw.to_lowercase()) {
+                let parsed = parse_etsy_price_text(&clean_element_text(val_el));
+                if parsed.chars().any(|c| c.is_ascii_digit()) {
+                    return parsed;
+                }
+            }
+        }
+    }
+    "0.00 EUR".into()
+}
+
+fn parse_etsy_price_text(raw: &str) -> String {
+    let cleaned = raw.replace('€', "EUR").replace(',', ".").trim().to_string();
+    if cleaned.is_empty() {
+        return "0.00 EUR".into();
+    }
+    let dec_re = Regex::new(r"(\d+\.\d{2})").unwrap();
+    if let Some(cap) = dec_re.captures(&cleaned) {
+        return format!("{} EUR", &cap[1]);
+    }
+    let int_re = Regex::new(r"(\d+)").unwrap();
+    if let Some(cap) = int_re.captures(&cleaned) {
+        return format!("{}.00 EUR", &cap[1]);
+    }
+    "0.00 EUR".into()
+}
+
+// ==================== Date & Number Helpers ====================
+
+pub fn parse_german_date_to_ymd(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Already ISO YYYY-MM-DD
+    let iso_re = Regex::new(r"\b(20\d{2})-(\d{2})-(\d{2})\b").unwrap();
+    if let Some(cap) = iso_re.captures(trimmed) {
+        return Some(format!("{}-{}-{}", &cap[1], &cap[2], &cap[3]));
+    }
+
+    // Numeric German DD.MM.YYYY
+    let dmy_re = Regex::new(r"\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b").unwrap();
+    if let Some(cap) = dmy_re.captures(trimmed) {
+        let d: u32 = cap[1].parse().ok()?;
+        let m: u32 = cap[2].parse().ok()?;
+        let y: i32 = cap[3].parse().ok()?;
+        let nd = NaiveDate::from_ymd_opt(y, m, d)?;
+        return Some(nd.format("%Y-%m-%d").to_string());
+    }
+
+    let lower = trimmed.to_lowercase();
+    if lower.contains("heute") {
+        return Some(Local::now().date_naive().format("%Y-%m-%d").to_string());
+    }
+    if lower.contains("gestern") {
+        let yest = Local::now().date_naive().pred_opt()?;
+        return Some(yest.format("%Y-%m-%d").to_string());
+    }
+
+    let clean = trimmed
+        .replace(['\u{00A0}', '.', ','], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let parts: Vec<&str> = clean.split_whitespace().collect();
+
+    let year_re = Regex::new(r"^20\d{2}$").unwrap();
+    let day_re = Regex::new(r"^\d{1,2}$").unwrap();
+
+    let mut year: Option<i32> = None;
+    let mut month: Option<u32> = None;
+    let mut day: Option<u32> = None;
+
+    for p in &parts {
+        if year.is_none() && year_re.is_match(p) {
+            year = p.parse().ok();
+        }
+    }
+    for p in &parts {
+        if month.is_none() {
+            if let Some(m) = parse_month_name(p) {
+                month = Some(m);
+            }
+        }
+    }
+    for p in &parts {
+        if day.is_none() && day_re.is_match(p) {
+            if let Ok(d) = p.parse::<u32>() {
+                if (1..=31).contains(&d) {
+                    day = Some(d);
+                }
+            }
+        }
+    }
+
+    if month.is_none() && year.is_none() {
+        return None;
+    }
+
+    let now = Local::now().date_naive();
+    let y = year.unwrap_or_else(|| now.year());
+    let m = month.unwrap_or_else(|| now.month());
+    let d = day.unwrap_or(1);
+    let nd = NaiveDate::from_ymd_opt(y, m, d).or_else(|| NaiveDate::from_ymd_opt(y, m, 1))?;
+    Some(nd.format("%Y-%m-%d").to_string())
+}
+
+fn parse_month_name(token: &str) -> Option<u32> {
+    let m = token.to_lowercase();
+    if m.starts_with("jan") {
+        Some(1)
+    } else if m.starts_with("feb") {
+        Some(2)
+    } else if m.starts_with("mär") || m.starts_with("maer") || m.starts_with("mar") {
+        Some(3)
+    } else if m.starts_with("apr") {
+        Some(4)
+    } else if m.starts_with("mai") || m.starts_with("may") {
+        Some(5)
+    } else if m.starts_with("jun") {
+        Some(6)
+    } else if m.starts_with("jul") {
+        Some(7)
+    } else if m.starts_with("aug") {
+        Some(8)
+    } else if m.starts_with("sep") {
+        Some(9)
+    } else if m.starts_with("okt") || m.starts_with("oct") {
+        Some(10)
+    } else if m.starts_with("nov") {
+        Some(11)
+    } else if m.starts_with("dez") || m.starts_with("dec") {
+        Some(12)
+    } else {
+        None
+    }
+}
+
+fn parse_euro_amount(s: &str) -> Option<f64> {
+    let re = Regex::new(r"(\d+[.,]\d{2})").unwrap();
+    let cap = re.captures(s)?;
+    let n: f64 = cap[1].replace(',', ".").parse().ok()?;
+    if n > 0.0 {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+fn clean_element_text(el: ElementRef<'_>) -> String {
+    el.text()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('\u{00A0}', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn own_text(el: ElementRef<'_>) -> String {
+    el.children()
+        .filter_map(|child| child.value().as_text().map(|t| t.text.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('\u{00A0}', " ")
+        .trim()
+        .to_string()
+}
+
+// ==================== Persist to SeshatDb ====================
+
+pub fn save_order_to_seshat(
+    db: &SeshatDb,
+    order: &ParsedOrder,
+    images: &[DownloadedImage],
+    mut warnings: Vec<String>,
+) -> Result<ArchiveOrderResponse, String> {
+    // 1. Find or create type "Artikel" (🛒)
+    let artikel_type_id = find_or_create_artikel_type(db)?;
+
+    // 2. Resolve or create standard predicates on "Artikel"
+    let pred_item_nr = find_or_create_pred(
+        db,
+        &["artikelnummer"],
+        "Artikelnummer",
+        "🏷️",
+        ValueType::Text,
+        None,
+        &artikel_type_id,
+    )?;
+    let pred_date = find_or_create_pred(
+        db,
+        &["kaufdatum"],
+        "Kaufdatum",
+        "📅",
+        ValueType::Date,
+        None,
+        &artikel_type_id,
+    )?;
+    let pred_preis = find_or_create_pred(
+        db,
+        &["preis"],
+        "Preis",
+        "💶",
+        ValueType::Number,
+        Some("€"),
+        &artikel_type_id,
+    )?;
+    let pred_platform = find_or_create_pred(
+        db,
+        &["platform", "plattform"],
+        "Platform",
+        "🏷️",
+        ValueType::Text,
+        None,
+        &artikel_type_id,
+    )?;
+    let pred_seller = find_or_create_pred(
+        db,
+        &["verkäufer", "verkaufer", "verkaeufer"],
+        "Verkäufer",
+        "🏪",
+        ValueType::Text,
+        None,
+        &artikel_type_id,
+    )?;
+    let pred_url = find_or_create_pred(
+        db,
+        &["url"],
+        "URL",
+        "🔗",
+        ValueType::Text,
+        None,
+        &artikel_type_id,
+    )?;
+    let pred_year = find_or_create_pred(
+        db,
+        &["jahr"],
+        "Jahr",
+        "📅",
+        ValueType::Text,
+        None,
+        &artikel_type_id,
+    )?;
+    let pred_bot = find_or_create_pred(
+        db,
+        &["botversion"],
+        "botversion",
+        "🏷️",
+        ValueType::Text,
+        None,
+        &artikel_type_id,
+    )?;
+
+    // 3. Deduplicate: look for an existing active "Artikel" with matching Artikelnummer or URL
+    let existing_id = find_existing_article(
+        db,
+        &artikel_type_id,
+        &pred_item_nr.id,
+        &pred_url.id,
+        &order.item_number,
+        &order.url,
+    )?;
+
+    let (entity_id, updated) = if let Some(eid) = existing_id {
+        (eid, true)
+    } else {
+        let created = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: order.title.clone(),
+                icon: Some("🛒".into()),
+                color: None,
+                type_ids: Some(vec![artikel_type_id.clone()]),
+                doc_json: None,
+            })
+            .map_err(|e| e.to_string())?;
+        (created.id, false)
+    };
+
+    // 4. Upload images as Seshat attachments (deduplicated against existing attachments on update)
+    let mut existing_att_hashes: HashSet<String> = HashSet::new();
+    let mut attached_images: Vec<(String, String)> = Vec::new(); // (att_id, filename)
+    if updated {
+        if let Ok(detail) = db.get_entity_detail(&entity_id) {
+            for att in &detail.attachments {
+                if let Ok(data) = db.get_attachment_data(&att.id) {
+                    if let Ok(raw) = seshat_core::util::base64_decode(&data.data_base64) {
+                        existing_att_hashes.insert(sha256_hex(&raw));
+                    }
+                }
+                if att.mime_type.starts_with("image/") {
+                    attached_images.push((att.id.clone(), att.filename.clone()));
+                }
+            }
+        }
+    }
+
+    let mut attachments_created = 0usize;
+    for img in images {
+        if existing_att_hashes.contains(&img.sha256) {
+            continue;
+        }
+        match db.add_attachment(AddAttachmentInput {
+            entity_id: entity_id.clone(),
+            fact_id: None,
+            filename: img.filename.clone(),
+            mime_type: img.mime_type.clone(),
+            data_base64: base64_encode(&img.bytes),
+            note: None,
+        }) {
+            Ok(meta) => {
+                attachments_created += 1;
+                attached_images.push((meta.id, meta.filename));
+            }
+            Err(e) => warnings.push(format!("Anhang fehlgeschlagen ({}): {e}", img.filename)),
+        }
+    }
+
+    // 5. Build clean TipTap document with order details + inline synced images
+    let doc_json = build_order_tiptap_doc(order, &attached_images);
+    db.update_entity(UpdateEntityInput {
+        id: entity_id.clone(),
+        title: Some(order.title.clone()),
+        icon: None,
+        color: None,
+        doc_json: Some(doc_json),
+        archived: None,
+    })
+    .map_err(|e| e.to_string())?;
+
+    // 6. Record structured Facts (all in Fixed mode so updates cleanly supersede old values)
+    let observed_at = order
+        .iso_date
+        .as_ref()
+        .map(|d| format!("{d}T12:00:00Z"));
+
+    if !order.item_number.is_empty() {
+        record_text_fact(db, &entity_id, &pred_item_nr.id, &order.item_number, observed_at.as_deref());
+    }
+    if let Some(ref iso) = order.iso_date {
+        record_text_fact(db, &entity_id, &pred_date.id, iso, observed_at.as_deref());
+    }
+    if let Some(num) = order.total_numeric {
+        let non_eur_note = if !order.total.is_empty()
+            && !order.total.to_uppercase().contains("EUR")
+            && !order.total.contains('€')
+        {
+            Some(format!("Original: {}", order.total))
+        } else {
+            None
+        };
+        let _ = db.record_fact(RecordFactInput {
+            subject_id: entity_id.clone(),
+            predicate_id: pred_preis.id.clone(),
+            value_number: Some(num),
+            value_text: None,
+            value_bool: None,
+            value_entity_id: None,
+            observed_at: observed_at.clone(),
+            note: non_eur_note,
+            meta_json: None,
+            supersedes_fact_id: None,
+        });
+    }
+    let platform = if order.source == "etsy" { "Etsy" } else { "eBay" };
+    record_text_fact(db, &entity_id, &pred_platform.id, platform, observed_at.as_deref());
+    if !order.seller.is_empty() {
+        record_text_fact(db, &entity_id, &pred_seller.id, &order.seller, observed_at.as_deref());
+    }
+    if !order.url.is_empty() {
+        record_text_fact(db, &entity_id, &pred_url.id, &order.url, observed_at.as_deref());
+    }
+    if !order.year.is_empty() && order.year != "unknown" {
+        record_text_fact(db, &entity_id, &pred_year.id, &order.year, observed_at.as_deref());
+    }
+    record_text_fact(db, &entity_id, &pred_bot.id, ARCHIVER_BOT_VERSION, observed_at.as_deref());
+
+    Ok(ArchiveOrderResponse {
+        entity_id,
+        title: order.title.clone(),
+        source: order.source.clone(),
+        updated,
+        seller: order.seller.clone(),
+        total: order.total.clone(),
+        purchase_date: order.iso_date.clone(),
+        item_number: order.item_number.clone(),
+        order_number: order.order_number.clone(),
+        url: order.url.clone(),
+        attachments_created,
+        warnings,
+    })
+}
+
+fn record_text_fact(
+    db: &SeshatDb,
+    entity_id: &str,
+    predicate_id: &str,
+    value: &str,
+    observed_at: Option<&str>,
+) {
+    let _ = db.record_fact(RecordFactInput {
+        subject_id: entity_id.to_string(),
+        predicate_id: predicate_id.to_string(),
+        value_number: None,
+        value_text: Some(value.to_string()),
+        value_bool: None,
+        value_entity_id: None,
+        observed_at: observed_at.map(str::to_string),
+        note: None,
+        meta_json: None,
+        supersedes_fact_id: None,
+    });
+}
+
+fn find_or_create_artikel_type(db: &SeshatDb) -> Result<String, String> {
+    let types = db.list_type_badges().map_err(|e| e.to_string())?;
+    if let Some(found) = types
+        .iter()
+        .find(|t| t.title.eq_ignore_ascii_case("artikel"))
+    {
+        return Ok(found.id.clone());
+    }
+    let created = db
+        .create_entity(CreateEntityInput {
+            kind: EntityKind::Type,
+            title: "Artikel".into(),
+            icon: Some("🛒".into()),
+            color: None,
+            type_ids: None,
+            doc_json: None,
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(created.id)
+}
+
+fn find_or_create_pred(
+    db: &SeshatDb,
+    aliases: &[&str],
+    title: &str,
+    icon: &str,
+    value_type: ValueType,
+    unit: Option<&str>,
+    artikel_type_id: &str,
+) -> Result<PredicateDef, String> {
+    let preds = db.list_predicates().map_err(|e| e.to_string())?;
+    for p in preds {
+        let t_low = p.title.trim().to_lowercase();
+        let s_low = p.slug.trim().to_lowercase();
+        if aliases.iter().any(|a| t_low == *a || s_low == *a) {
+            return Ok(p);
+        }
+    }
+    let slug = aliases
+        .first()
+        .copied()
+        .unwrap_or("feld")
+        .replace('ä', "ae")
+        .replace('ö', "oe")
+        .replace('ü', "ue");
+    db.create_predicate(CreatePredicateInput {
+        title: title.into(),
+        slug: Some(slug),
+        icon: Some(icon.into()),
+        color: None,
+        value_type,
+        temporal_mode: TemporalMode::Fixed,
+        unit: unit.map(str::to_string),
+        default_for_type_id: Some(artikel_type_id.to_string()),
+        default_for_type_ids: Some(vec![artikel_type_id.to_string()]),
+        target_type_id: None,
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn find_existing_article(
+    db: &SeshatDb,
+    artikel_type_id: &str,
+    pred_item_nr_id: &str,
+    pred_url_id: &str,
+    item_number: &str,
+    url: &str,
+) -> Result<Option<String>, String> {
+    let item_nr = item_number.trim();
+    if !item_nr.is_empty() {
+        return db
+            .find_entity_id_by_text_fact(artikel_type_id, pred_item_nr_id, item_nr)
+            .map_err(|e| e.to_string());
+    }
+    let url_trimmed = url.trim();
+    if !url_trimmed.is_empty() {
+        return db
+            .find_entity_id_by_text_fact(artikel_type_id, pred_url_id, url_trimmed)
+            .map_err(|e| e.to_string());
+    }
+    Ok(None)
+}
+
+fn build_order_tiptap_doc(order: &ParsedOrder, attached_images: &[(String, String)]) -> JsonValue {
+    let mut blocks: Vec<JsonValue> = Vec::new();
+
+    let display_date = order
+        .iso_date
+        .as_deref()
+        .and_then(|iso| NaiveDate::parse_from_str(iso, "%Y-%m-%d").ok())
+        .map(|d| d.format("%d.%m.%Y").to_string())
+        .unwrap_or_else(|| {
+            if order.raw_date.is_empty() {
+                "Unbekannt".into()
+            } else {
+                order.raw_date.clone()
+            }
+        });
+
+    let platform_label = if order.source == "etsy" { "Etsy" } else { "eBay" };
+
+    blocks.push(json!({
+        "type": "heading",
+        "attrs": { "level": 2 },
+        "content": [{ "type": "text", "text": format!("Bestelldetails ({platform_label})") }]
+    }));
+
+    let mut rows: Vec<(&str, String)> = vec![
+        ("Datum", display_date),
+        ("Plattform", platform_label.to_string()),
+    ];
+    if !order.seller.is_empty() {
+        rows.push(("Verkäufer", order.seller.clone()));
+    }
+    rows.push(("Artikel", order.title.clone()));
+    if !order.item_number.is_empty() {
+        rows.push(("Artikelnummer", order.item_number.clone()));
+    }
+    if !order.order_number.is_empty() {
+        rows.push(("Bestellnummer", order.order_number.clone()));
+    }
+    if !order.price.is_empty() {
+        rows.push(("Preis", order.price.clone()));
+    }
+    if !order.shipping.is_empty() {
+        rows.push(("Versand", order.shipping.clone()));
+    }
+    if !order.tax.is_empty() && order.tax != "0.00 EUR" {
+        rows.push(("MwSt.", order.tax.clone()));
+    }
+    if !order.discount.is_empty() && order.discount != "0.00 EUR" {
+        rows.push(("Rabatt", order.discount.clone()));
+    }
+    if !order.total.is_empty() {
+        rows.push(("GESAMT", order.total.clone()));
+    }
+    if !order.url.is_empty() {
+        rows.push(("Link", order.url.clone()));
+    }
+
+    let list_items: Vec<JsonValue> = rows
+        .into_iter()
+        .map(|(k, v)| {
+            json!({
+                "type": "listItem",
+                "content": [{
+                    "type": "paragraph",
+                    "content": [
+                        { "type": "text", "text": format!("{k}: "), "marks": [{ "type": "bold" }] },
+                        { "type": "text", "text": v }
+                    ]
+                }]
+            })
+        })
+        .collect();
+
+    blocks.push(json!({
+        "type": "bulletList",
+        "content": list_items
+    }));
+
+    if !attached_images.is_empty() {
+        blocks.push(json!({
+            "type": "heading",
+            "attrs": { "level": 3 },
+            "content": [{ "type": "text", "text": "Bilder" }]
+        }));
+        for (att_id, filename) in attached_images {
+            blocks.push(json!({
+                "type": "seshatImage",
+                "attrs": {
+                    "attachmentId": att_id,
+                    "filename": filename,
+                    "caption": ""
+                }
+            }));
+        }
+    }
+
+    if !order.description.is_empty() && order.description != order.title {
+        blocks.push(json!({
+            "type": "heading",
+            "attrs": { "level": 3 },
+            "content": [{ "type": "text", "text": "Beschreibung" }]
+        }));
+        blocks.push(json!({
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": order.description }]
+        }));
+    }
+
+    blocks.push(json!({ "type": "paragraph" }));
+
+    json!({
+        "type": "doc",
+        "content": blocks
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_ebay_order_html_extracts_all_fields() {
+        let html = r#"
+        <html><body><main>
+          <div><span>Bestellt am</span> 19. Nov 2026</div>
+          <div><span>Bestellnummer:</span> 23-15428-14475</div>
+          <a href="https://www.ebay.de/usr/jidasek">jidasek</a>
+          <a href="https://www.ebay.de/itm/336906099409?hash=abc">Deutsche Dogge Zinn-Guss</a>
+          <div class="ux-image-carousel-item">
+            <img data-src="https://i.ebayimg.com/images/g/abc/s-l500.webp" />
+          </div>
+          <dl>
+            <div class="eui-label-value-line"><dt>Artikel (1)</dt><dd>23,00 €</dd></div>
+            <div class="eui-label-value-line"><dt>Versand</dt><dd>3,90 €</dd></div>
+            <div class="eui-label-value-line"><dt>Gesamtbetrag</dt><dd>26,90 €</dd></div>
+          </dl>
+        </main></body></html>
+        "#;
+
+        let order = parse_order_input(html, Some("https://www.ebay.de/vod/FetchOrderDetails"));
+        assert_eq!(order.source, "ebay");
+        assert_eq!(order.title, "Deutsche Dogge Zinn-Guss");
+        assert_eq!(order.seller, "jidasek");
+        assert_eq!(order.item_number, "336906099409");
+        assert_eq!(order.order_number, "23-15428-14475");
+        assert_eq!(order.iso_date.as_deref(), Some("2026-11-19"));
+        assert_eq!(order.year, "2026");
+        assert_eq!(order.price, "23.00 EUR");
+        assert_eq!(order.shipping, "3.90 EUR");
+        assert_eq!(order.total, "26.90 EUR");
+        assert_eq!(order.total_numeric, Some(26.9));
+        assert_eq!(
+            order.image_urls,
+            vec!["https://i.ebayimg.com/images/g/abc/s-l1600.jpg"]
+        );
+    }
+
+    #[test]
+    fn parse_etsy_order_json_and_deduplicate_in_seshat() {
+        let etsy_json = r#"{
+          "receipt": { "receipt_id": 4168873183, "create_date_formatted": "16. Apr 2026" },
+          "receipt_shop": { "name": "Moniquebijoux1960" },
+          "receipt_transactions": {
+            "collection": [{
+              "title": "Miniaturhund aus 800er Silber",
+              "listing_url": "https://www.etsy.com/listing/123456789/silber-dogge",
+              "image": { "src_300x300": "https://i.etsystatic.com/il/abc.jpg" }
+            }]
+          },
+          "grand_total": "75.45"
+        }"#;
+
+        let order = parse_order_input(etsy_json, Some("https://www.etsy.com/your/purchases/4168873183"));
+        assert_eq!(order.source, "etsy");
+        assert_eq!(order.title, "Miniaturhund aus 800er Silber");
+        assert_eq!(order.seller, "Moniquebijoux1960");
+        assert_eq!(order.item_number, "4168873183");
+        assert_eq!(order.iso_date.as_deref(), Some("2026-04-16"));
+        assert_eq!(order.total, "75.45 EUR");
+
+        let db = SeshatDb::open_in_memory().unwrap();
+        let first = save_order_to_seshat(&db, &order, &[], vec![]).unwrap();
+        assert!(!first.updated);
+
+        // Archiving the same order again updates the existing Artikel instead of creating a duplicate
+        let second = save_order_to_seshat(&db, &order, &[], vec![]).unwrap();
+        assert!(second.updated);
+        assert_eq!(first.entity_id, second.entity_id);
+    }
+}

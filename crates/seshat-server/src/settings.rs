@@ -1,0 +1,251 @@
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredAiSettings {
+    #[serde(default)]
+    pub provider: String, // "", "gemini", "openai", "openrouter", "ollama", "anthropic", "custom"
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub base_url: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredCaldavSettings {
+    #[serde(default)]
+    pub mode: String, // "", "nextcloud", "custom"
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub public_url: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub calendar: String,
+    #[serde(default)]
+    pub calendar_label: String,
+    #[serde(default)]
+    pub tasks_calendar: String,
+    #[serde(default)]
+    pub events_calendar_url: String,
+    #[serde(default)]
+    pub tasks_calendar_url: String,
+    #[serde(default)]
+    pub web_tasks_url: String,
+    #[serde(default)]
+    pub web_calendar_url: String,
+    #[serde(default)]
+    pub seshat_public_url: String,
+    #[serde(default)]
+    pub sync_interval_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredServerSettings {
+    #[serde(default)]
+    pub ai: StoredAiSettings,
+    #[serde(default)]
+    pub caldav: StoredCaldavSettings,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAiSettingsInput {
+    pub provider: Option<String>,
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCaldavSettingsInput {
+    pub mode: Option<String>,
+    pub base_url: Option<String>,
+    pub public_url: Option<String>,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    #[serde(default)]
+    pub clear_password: bool,
+    pub calendar: Option<String>,
+    pub calendar_label: Option<String>,
+    pub tasks_calendar: Option<String>,
+    pub events_calendar_url: Option<String>,
+    pub tasks_calendar_url: Option<String>,
+    pub web_tasks_url: Option<String>,
+    pub web_calendar_url: Option<String>,
+    pub seshat_public_url: Option<String>,
+    pub sync_interval_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateServerSettingsInput {
+    pub ai: Option<UpdateAiSettingsInput>,
+    pub caldav: Option<UpdateCaldavSettingsInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicAiSettings {
+    pub provider: String,
+    pub model: String,
+    pub base_url: String,
+    pub has_api_key: bool,
+    pub configured: bool,
+    pub source: String, // "ui" | "env" | "none"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicCaldavSettings {
+    pub mode: String, // "nextcloud" | "custom"
+    pub base_url: String,
+    pub public_url: String,
+    pub username: String,
+    pub has_password: bool,
+    pub calendar: String,
+    pub calendar_label: String,
+    pub tasks_calendar: String,
+    pub events_calendar_url: String,
+    pub tasks_calendar_url: String,
+    pub web_tasks_url: String,
+    pub web_calendar_url: String,
+    pub seshat_public_url: String,
+    pub sync_interval_secs: u64,
+    pub configured: bool,
+    pub source: String, // "ui" | "env" | "none"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicServerSettings {
+    pub ai: PublicAiSettings,
+    pub caldav: PublicCaldavSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationTestResult {
+    pub ok: bool,
+    pub message: String,
+}
+
+pub fn load_settings(path: &Path) -> StoredServerSettings {
+    if !path.is_file() {
+        return StoredServerSettings::default();
+    }
+    match std::fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str(&raw).unwrap_or_else(|e| {
+            tracing::warn!("Could not parse {}: {e}", path.display());
+            StoredServerSettings::default()
+        }),
+        Err(e) => {
+            tracing::warn!("Could not read {}: {e}", path.display());
+            StoredServerSettings::default()
+        }
+    }
+}
+
+pub fn save_settings(path: &Path, settings: &StoredServerSettings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Konnte Einstellungs-Ordner nicht anlegen: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|e| format!("Serialisierungsfehler: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json.as_bytes())
+        .map_err(|e| format!("Konnte Einstellungen nicht schreiben: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, path)
+        .map_err(|e| format!("Konnte Einstellungsdatei nicht speichern: {e}"))?;
+    Ok(())
+}
+
+pub fn apply_update(current: &mut StoredServerSettings, input: UpdateServerSettingsInput) {
+    if let Some(ai) = input.ai {
+        if let Some(p) = ai.provider {
+            current.ai.provider = p.trim().to_lowercase();
+        }
+        if ai.clear_api_key {
+            current.ai.api_key.clear();
+        } else if let Some(key) = ai.api_key {
+            let trimmed = key.trim();
+            if !trimmed.is_empty() {
+                current.ai.api_key = trimmed.to_string();
+            }
+        }
+        if let Some(m) = ai.model {
+            current.ai.model = m.trim().to_string();
+        }
+        if let Some(u) = ai.base_url {
+            current.ai.base_url = u.trim().trim_end_matches('/').to_string();
+        }
+    }
+
+    if let Some(cal) = input.caldav {
+        if let Some(m) = cal.mode {
+            current.caldav.mode = m.trim().to_lowercase();
+        }
+        if let Some(u) = cal.base_url {
+            current.caldav.base_url = u.trim().trim_end_matches('/').to_string();
+        }
+        if let Some(u) = cal.public_url {
+            current.caldav.public_url = u.trim().trim_end_matches('/').to_string();
+        }
+        if let Some(u) = cal.username {
+            current.caldav.username = u.trim().to_string();
+        }
+        if cal.clear_password {
+            current.caldav.password.clear();
+        } else if let Some(pw) = cal.password {
+            let trimmed = pw.trim();
+            if !trimmed.is_empty() {
+                current.caldav.password = trimmed.to_string();
+            }
+        }
+        if let Some(c) = cal.calendar {
+            current.caldav.calendar = c.trim().trim_matches('/').to_string();
+        }
+        if let Some(l) = cal.calendar_label {
+            current.caldav.calendar_label = l.trim().to_string();
+        }
+        if let Some(tc) = cal.tasks_calendar {
+            current.caldav.tasks_calendar = tc.trim().trim_matches('/').to_string();
+        }
+        if let Some(u) = cal.events_calendar_url {
+            current.caldav.events_calendar_url = u.trim().to_string();
+        }
+        if let Some(u) = cal.tasks_calendar_url {
+            current.caldav.tasks_calendar_url = u.trim().to_string();
+        }
+        if let Some(u) = cal.web_tasks_url {
+            current.caldav.web_tasks_url = u.trim().to_string();
+        }
+        if let Some(u) = cal.web_calendar_url {
+            current.caldav.web_calendar_url = u.trim().to_string();
+        }
+        if let Some(u) = cal.seshat_public_url {
+            current.caldav.seshat_public_url = u.trim().trim_end_matches('/').to_string();
+        }
+        if let Some(secs) = cal.sync_interval_secs {
+            current.caldav.sync_interval_secs = Some(secs.max(30));
+        }
+    }
+}

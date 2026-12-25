@@ -1,0 +1,256 @@
+import { useEffect, useState } from "react";
+import {
+  mergeAttributes,
+  Node,
+  NodeViewWrapper,
+  ReactNodeViewRenderer,
+  type NodeViewProps,
+} from "@tiptap/react";
+import { Image as ImageIcon, Maximize2, Trash2 } from "lucide-react";
+import { api, isTauriRuntime } from "../api";
+import type { EntityListItem } from "../types";
+
+// In-memory cache for Tauri base64 data URLs so inline images don't flicker on re-render
+const imageSrcCache = new Map<string, string>();
+
+export function primeInlineImageCache(attachmentId: string, dataUrl: string): void {
+  imageSrcCache.set(attachmentId, dataUrl);
+}
+
+// ==================== Clickable @-Mention Node ====================
+
+export interface SeshatMentionOptions {
+  onSelectEntity?: (entityId: string) => void;
+  getEntities?: () => EntityListItem[];
+}
+
+function hasDecorationSpec(
+  decorations: NodeViewProps["decorations"],
+  key: "noteSearchMatch" | "noteSearchActive",
+): boolean {
+  if (!Array.isArray(decorations)) return false;
+  return decorations.some((d) => Boolean((d as { spec?: Record<string, unknown> })?.spec?.[key]));
+}
+
+function MentionNodeView({ node, extension, decorations }: NodeViewProps) {
+  const opts = extension.options as SeshatMentionOptions;
+  const id = String(node.attrs.id ?? "");
+  const fallbackLabel = String(node.attrs.label ?? "Objekt");
+  const fallbackIcon = String(node.attrs.icon ?? "📄");
+
+  const live = opts.getEntities?.().find((e) => e.id === id);
+  const label = live?.title ?? fallbackLabel;
+  const icon = live?.icon ?? fallbackIcon;
+  const isSearchMatch = hasDecorationSpec(decorations, "noteSearchMatch");
+  const isSearchActive = hasDecorationSpec(decorations, "noteSearchActive");
+  const chipClass = isSearchActive
+    ? "editor-mention-chip note-find-match note-find-match-active"
+    : isSearchMatch
+      ? "editor-mention-chip note-find-match"
+      : "editor-mention-chip";
+
+  return (
+    <NodeViewWrapper as="span" className="editor-mention-wrap" contentEditable={false}>
+      <button
+        type="button"
+        className={chipClass}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (id) opts.onSelectEntity?.(id);
+        }}
+        title={`Zu „${label}“ springen`}
+      >
+        <span className="editor-mention-icon">{icon}</span>
+        <span>{label}</span>
+      </button>
+    </NodeViewWrapper>
+  );
+}
+
+export const SeshatMentionNode = Node.create<SeshatMentionOptions>({
+  name: "seshatMention",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+
+  addOptions() {
+    return {
+      onSelectEntity: undefined,
+      getEntities: undefined,
+    };
+  },
+
+  addAttributes() {
+    return {
+      id: { default: "" },
+      label: { default: "" },
+      icon: { default: "📄" },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: 'span[data-type="seshat-mention"]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      "span",
+      mergeAttributes(HTMLAttributes, { "data-type": "seshat-mention" }),
+      `${HTMLAttributes.icon ?? "📄"} ${HTMLAttributes.label ?? ""}`,
+    ];
+  },
+
+  renderText({ node }) {
+    return `@${node.attrs.label ?? ""}`;
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(MentionNodeView);
+  },
+});
+
+// ==================== Inline Photo / Image Block Node ====================
+
+export interface SeshatImageOptions {
+  onPreviewImage?: (src: string, filename: string, caption: string) => void;
+}
+
+function ImageNodeView({ node, updateAttributes, deleteNode, extension, decorations }: NodeViewProps) {
+  const opts = extension.options as SeshatImageOptions;
+  const attachmentId = String(node.attrs.attachmentId ?? "");
+  const filename = String(node.attrs.filename ?? "Foto");
+  const caption = String(node.attrs.caption ?? "");
+  const isSearchMatch = hasDecorationSpec(decorations, "noteSearchMatch");
+  const isSearchActive = hasDecorationSpec(decorations, "noteSearchActive");
+  const blockClass = isSearchActive
+    ? "editor-image-block note-find-match note-find-match-active"
+    : isSearchMatch
+      ? "editor-image-block note-find-match"
+      : "editor-image-block";
+
+  const isDesktop = isTauriRuntime();
+  const [src, setSrc] = useState<string | null>(() => {
+    if (!attachmentId) return null;
+    if (!isDesktop) return api.getWebAttachmentUrl(attachmentId);
+    return imageSrcCache.get(attachmentId) ?? null;
+  });
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!attachmentId) return;
+    if (!isDesktop) {
+      setSrc(api.getWebAttachmentUrl(attachmentId));
+      return;
+    }
+    const cached = imageSrcCache.get(attachmentId);
+    if (cached) {
+      setSrc(cached);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getAttachmentData(attachmentId)
+      .then((data) => {
+        if (cancelled) return;
+        const url = `data:${data.meta.mimeType};base64,${data.dataBase64}`;
+        imageSrcCache.set(attachmentId, url);
+        setSrc(url);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [attachmentId, isDesktop]);
+
+  return (
+    <NodeViewWrapper className={blockClass} contentEditable={false}>
+      <div className="editor-image-frame">
+        {src && !failed ? (
+          <img
+            src={src}
+            alt={caption || filename}
+            className="editor-image-el"
+            onClick={() => opts.onPreviewImage?.(src, filename, caption)}
+          />
+        ) : (
+          <div className="editor-image-loading">
+            <ImageIcon size={22} />
+            <span>{failed ? `Bild „${filename}“ nicht gefunden` : `Lade ${filename}…`}</span>
+          </div>
+        )}
+        <div className="editor-image-overlay">
+          {src && !failed && (
+            <button
+              type="button"
+              className="editor-image-action"
+              title="Groß anzeigen"
+              aria-label="Groß anzeigen"
+              onClick={() => opts.onPreviewImage?.(src, filename, caption)}
+            >
+              <Maximize2 size={14} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="editor-image-action editor-image-action-danger"
+            title="Bildblock aus Dokument entfernen"
+            aria-label="Bildblock entfernen"
+            onClick={() => deleteNode()}
+          >
+            <Trash2 size={14} />
+          </button>
+        </div>
+      </div>
+      <input
+        className="editor-image-caption"
+        value={caption}
+        placeholder={`${filename} — Bildunterschrift hinzufügen…`}
+        onChange={(e) => updateAttributes({ caption: e.target.value })}
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+      />
+    </NodeViewWrapper>
+  );
+}
+
+export const SeshatImageNode = Node.create<SeshatImageOptions>({
+  name: "seshatImage",
+  group: "block",
+  atom: true,
+  draggable: true,
+  selectable: true,
+
+  addOptions() {
+    return {
+      onPreviewImage: undefined,
+    };
+  },
+
+  addAttributes() {
+    return {
+      attachmentId: { default: "" },
+      filename: { default: "" },
+      caption: { default: "" },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: 'figure[data-type="seshat-image"]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ["figure", mergeAttributes(HTMLAttributes, { "data-type": "seshat-image" })];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(ImageNodeView);
+  },
+});

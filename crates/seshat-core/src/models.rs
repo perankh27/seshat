@@ -1,0 +1,436 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityKind {
+    Object,
+    Type,
+    Predicate,
+}
+
+impl EntityKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Object => "object",
+            Self::Type => "type",
+            Self::Predicate => "predicate",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "type" => Self::Type,
+            "predicate" => Self::Predicate,
+            _ => Self::Object,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ValueType {
+    Number,
+    Text,
+    Boolean,
+    EntityRef,
+    Date,
+}
+
+impl ValueType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Number => "number",
+            Self::Text => "text",
+            Self::Boolean => "boolean",
+            Self::EntityRef => "entity_ref",
+            Self::Date => "date",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "number" => Self::Number,
+            "boolean" => Self::Boolean,
+            "entity_ref" => Self::EntityRef,
+            "date" => Self::Date,
+            _ => Self::Text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TemporalMode {
+    Snapshot,
+    Fixed,
+    Timeseries,
+    Cumulative,
+    Event,
+}
+
+impl TemporalMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Snapshot => "snapshot",
+            Self::Fixed => "fixed",
+            Self::Timeseries => "timeseries",
+            Self::Cumulative => "cumulative",
+            Self::Event => "event",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "fixed" => Self::Fixed,
+            "timeseries" => Self::Timeseries,
+            "cumulative" => Self::Cumulative,
+            "event" => Self::Event,
+            _ => Self::Snapshot,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entity {
+    pub id: String,
+    pub kind: EntityKind,
+    pub title: String,
+    pub icon: String,
+    pub color: Option<String>,
+    pub doc_json: JsonValue,
+    pub created_at: String,
+    pub updated_at: String,
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityRefBadge {
+    pub id: String,
+    pub title: String,
+    pub icon: String,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityListItem {
+    pub id: String,
+    pub kind: EntityKind,
+    pub title: String,
+    pub icon: String,
+    pub color: Option<String>,
+    pub types: Vec<EntityRefBadge>,
+    pub fact_count: i64,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PredicateDef {
+    pub id: String,
+    pub title: String,
+    pub icon: String,
+    pub color: Option<String>,
+    pub slug: String,
+    pub value_type: ValueType,
+    pub temporal_mode: TemporalMode,
+    pub unit: Option<String>,
+    pub default_for_type_id: Option<String>,
+    #[serde(default)]
+    pub default_for_type_ids: Vec<String>,
+    #[serde(default)]
+    pub target_type_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fact {
+    pub id: String,
+    pub subject_id: String,
+    pub predicate_id: String,
+    pub value_number: Option<f64>,
+    pub value_text: Option<String>,
+    pub value_bool: Option<bool>,
+    pub value_entity_id: Option<String>,
+    pub observed_at: String,
+    pub recorded_at: String,
+    pub note: Option<String>,
+    pub meta_json: JsonValue,
+    pub retracted_at: Option<String>,
+    pub supersedes_fact_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesPoint {
+    pub fact_id: String,
+    pub observed_at: String,
+    pub value: f64,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyBucket {
+    pub date: String,
+    pub sum: f64,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PropertySummary {
+    pub predicate: PredicateDef,
+    pub latest_fact: Option<Fact>,
+    pub previous_fact: Option<Fact>,
+    pub delta: Option<f64>,
+    pub delta_pct: Option<f64>,
+    pub today_sum: Option<f64>,
+    pub min_value: Option<f64>,
+    pub max_value: Option<f64>,
+    pub avg_value: Option<f64>,
+    pub total_count: usize,
+    pub sparkline: Vec<SeriesPoint>,
+    pub daily_buckets: Vec<DailyBucket>,
+    pub recent_facts: Vec<Fact>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityDetail {
+    pub entity: Entity,
+    pub types: Vec<EntityRefBadge>,
+    pub properties: Vec<PropertySummary>,
+    pub recent_events: Vec<TimelineEntry>,
+    #[serde(default)]
+    pub backlinks: Vec<BacklinkItem>,
+    #[serde(default)]
+    pub outgoing_links: Vec<EntityRefBadge>,
+    #[serde(default)]
+    pub attachments: Vec<AttachmentMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineEntry {
+    pub fact: Fact,
+    pub subject: EntityRefBadge,
+    pub predicate: PredicateDef,
+    pub value_entity: Option<EntityRefBadge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateEntityInput {
+    pub kind: EntityKind,
+    pub title: String,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub type_ids: Option<Vec<String>>,
+    pub doc_json: Option<JsonValue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateEntityInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub doc_json: Option<JsonValue>,
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePredicateInput {
+    pub title: String,
+    pub slug: Option<String>,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub value_type: ValueType,
+    pub temporal_mode: TemporalMode,
+    pub unit: Option<String>,
+    pub default_for_type_id: Option<String>,
+    #[serde(default)]
+    pub default_for_type_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub target_type_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatePredicateInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub slug: Option<String>,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub value_type: Option<ValueType>,
+    pub temporal_mode: Option<TemporalMode>,
+    /// Empty string clears the unit; None keeps the current value.
+    pub unit: Option<String>,
+    /// Empty string clears default_for_type_id; None keeps the current value.
+    pub default_for_type_id: Option<String>,
+    /// When set, replaces the full list of default types for this predicate.
+    #[serde(default)]
+    pub default_for_type_ids: Option<Vec<String>>,
+    /// Empty string clears target_type_id; None keeps the current value.
+    #[serde(default)]
+    pub target_type_id: Option<String>,
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordFactInput {
+    pub subject_id: String,
+    pub predicate_id: String,
+    pub value_number: Option<f64>,
+    pub value_text: Option<String>,
+    pub value_bool: Option<bool>,
+    pub value_entity_id: Option<String>,
+    pub observed_at: Option<String>,
+    pub note: Option<String>,
+    pub meta_json: Option<JsonValue>,
+    pub supersedes_fact_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickCapturePreview {
+    pub raw: String,
+    pub subject: Option<EntityRefBadge>,
+    pub predicate: Option<PredicateDef>,
+    pub value_number: Option<f64>,
+    pub value_text: Option<String>,
+    pub observed_at: String,
+    pub note: Option<String>,
+    pub ready: bool,
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceOverview {
+    pub entities: Vec<EntityListItem>,
+    pub types: Vec<EntityRefBadge>,
+    pub predicates: Vec<PredicateDef>,
+    #[serde(default)]
+    pub archived_entities: Vec<EntityListItem>,
+    #[serde(default)]
+    pub archived_types: Vec<EntityRefBadge>,
+    #[serde(default)]
+    pub archived_predicates: Vec<PredicateDef>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineFilter {
+    pub entity_id: Option<String>,
+    pub predicate_id: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub query: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchHitKind {
+    Entity,
+    Fact,
+    Attachment,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub kind: SearchHitKind,
+    pub entity_id: String,
+    pub entity_title: String,
+    pub entity_icon: String,
+    pub fact_id: Option<String>,
+    pub predicate_title: Option<String>,
+    pub predicate_icon: Option<String>,
+    pub snippet: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BacklinkSourceKind {
+    Doc,
+    Fact,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BacklinkItem {
+    pub source_entity: EntityRefBadge,
+    pub source_kind: BacklinkSourceKind,
+    pub fact_id: Option<String>,
+    pub predicate: Option<PredicateDef>,
+    pub snippet: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentMeta {
+    pub id: String,
+    pub entity_id: String,
+    pub fact_id: Option<String>,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub sha256: String,
+    pub note: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentData {
+    pub meta: AttachmentMeta,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddAttachmentInput {
+    pub entity_id: String,
+    pub fact_id: Option<String>,
+    pub filename: String,
+    pub mime_type: String,
+    pub data_base64: String,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZipExportResult {
+    pub path: String,
+    pub size_bytes: u64,
+    pub entity_count: usize,
+    pub archived_entity_count: usize,
+    pub fact_count: usize,
+    pub attachment_count: usize,
+    pub attachment_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JournalNoteEntry {
+    pub entity_id: String,
+    pub title: String,
+    pub icon: String,
+    pub day_key: String,
+    pub scope: String,
+    pub doc_json: JsonValue,
+    pub attachment_count: i64,
+    pub updated_at: String,
+}

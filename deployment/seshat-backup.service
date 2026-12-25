@@ -1,0 +1,6 @@
+[Unit]
+Description=Seshat SQLite Online Backup
+
+[Service]
+Type=oneshot
+ExecStart=%h/seshat/deployment/backup.sh

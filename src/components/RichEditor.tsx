@@ -1,0 +1,2493 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { EditorContent, useEditor, type Editor } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
+import Placeholder from "@tiptap/extension-placeholder";
+import TaskList from "@tiptap/extension-task-list";
+import TaskItem from "@tiptap/extension-task-item";
+import {
+  ArrowDown,
+  ArrowDownToLine,
+  ArrowUp,
+  ArrowUpToLine,
+  AtSign,
+  Bold,
+  Calendar,
+  CheckSquare,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCopy,
+  Clock,
+  Code,
+  Copy,
+  ExternalLink,
+  FileCode2,
+  GripVertical,
+  Heading1,
+  Heading2,
+  Heading3,
+  ImagePlus,
+  Italic,
+  Link2,
+  List,
+  ListOrdered,
+  Minus,
+  Pilcrow,
+  Plus,
+  Quote,
+  Scissors,
+  Search,
+  Settings2,
+  Strikethrough,
+  Trash2,
+  Unlink2,
+  Wand2,
+  X,
+  Zap,
+} from "lucide-react";
+import { api } from "../api";
+import { useI18n } from "../i18n";
+import type { AttachmentMeta, Entity, EntityListItem } from "../types";
+import {
+  DATE_PRESETS,
+  DEFAULT_DATETIME_PREFS,
+  formatDateTimePattern,
+  loadDateTimePrefs,
+  saveDateTimePrefs,
+  TIME_PRESETS,
+  type DateTimeInsertPrefs,
+} from "../utils/dateTimeInsert";
+import { readFileAsBase64 } from "../utils/format";
+import {
+  formatShortcutDisplay,
+  loadShortcutMap,
+  SHORTCUTS_CHANGED_EVENT,
+  type EditorShortcutActionId,
+  type ShortcutMap,
+} from "../utils/shortcuts";
+import { ModalDialog } from "./ModalDialog";
+import {
+  applyBlockFormat,
+  BlockMoverExtension,
+  copyFlatUnitText,
+  deleteFlatUnit,
+  duplicateFlatUnit,
+  ensureTrailingParagraphJson,
+  findUnitIndexAtPos,
+  focusFlatUnit,
+  focusWritableEnd,
+  getActiveBlockFormat,
+  getMeasuredUnits,
+  moveCurrentBlock,
+  moveFlatUnit,
+  type BlockFormat,
+  type MeasuredUnit,
+} from "./editorBlockMove";
+import {
+  convertPlainUrlsToLinks,
+  getActiveLinkInfo,
+  looksLikeUrl,
+  normalizeSafeHref,
+  SeshatLinkMark,
+} from "./editorLink";
+import {
+  primeInlineImageCache,
+  SeshatImageNode,
+  SeshatMentionNode,
+} from "./editorNodes";
+import {
+  getNoteSearchState,
+  NoteSearchExtension,
+  updateNoteSearch,
+} from "./editorSearch";
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const AUTO_JUMP_END_KEY = "seshat_editor_auto_jump_end";
+const LINKS_CLICKABLE_KEY = "seshat_editor_links_clickable";
+const AUTOLINK_PASTE_KEY = "seshat_editor_autolink_paste";
+
+function loadBoolPref(key: string, defaultVal: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw === null ? defaultVal : raw === "true";
+  } catch {
+    return defaultVal;
+  }
+}
+
+function saveBoolPref(key: string, val: boolean): void {
+  try {
+    localStorage.setItem(key, String(val));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+interface RichEditorProps {
+  entityId: string;
+  initialDoc: Record<string, unknown>;
+  allEntities?: EntityListItem[];
+  onSaveDoc: (docJson: Record<string, unknown>) => Promise<void>;
+  onSelectEntity?: (entityId: string) => void;
+  onUploadInlineImage?: (file: File, dataBase64: string) => Promise<AttachmentMeta>;
+  onQuickCreateEntity?: (
+    title: string,
+    opts?: { inTaskItem?: boolean },
+  ) => Promise<Entity | null>;
+  onOpenInlineFact?: () => void;
+  insertFactRef?: React.MutableRefObject<((text: string) => void) | null>;
+  findTriggerTick?: number;
+  isVisible?: boolean;
+  autoFocus?: boolean;
+  className?: string;
+}
+
+interface TriggerState {
+  kind: "slash" | "mention";
+  from: number;
+  to: number;
+  query: string;
+  coords: { top: number; left: number };
+}
+
+interface SlashCommandItem {
+  id: string;
+  label: string;
+  description: string;
+  keywords: string;
+  icon: React.ReactNode;
+  run: (editor: Editor) => void;
+}
+
+interface HoveredHandleState {
+  idx: number;
+  top: number;
+  totalUnits: number;
+  label: string;
+}
+
+interface DragOverlayState {
+  sourceIdx: number;
+  sourceTop: number;
+  sourceHeight: number;
+  label: string;
+  targetSlot: number;
+  indicatorY: number;
+  pointerY: number;
+}
+
+interface BlockMenuState {
+  idx: number;
+  top: number;
+  totalUnits: number;
+}
+
+export function RichEditor({
+  entityId,
+  initialDoc,
+  allEntities = [],
+  onSaveDoc,
+  onSelectEntity,
+  onUploadInlineImage,
+  onQuickCreateEntity,
+  onOpenInlineFact,
+  insertFactRef,
+  findTriggerTick = 0,
+  isVisible = true,
+  autoFocus = false,
+  className,
+}: RichEditorProps) {
+  const [saveState, setSaveState] = useState<"saved" | "saving" | "dirty">("saved");
+  const { locale, tx } = useI18n();
+  const [trigger, setTrigger] = useState<TriggerState | null>(null);
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState<{ src: string; filename: string; caption: string } | null>(
+    null,
+  );
+  const [hoveredHandle, setHoveredHandle] = useState<HoveredHandleState | null>(null);
+  const [dragOverlay, setDragOverlay] = useState<DragOverlayState | null>(null);
+  const [blockMenu, setBlockMenu] = useState<BlockMenuState | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const [autoJumpEnd, setAutoJumpEnd] = useState<boolean>(() =>
+    loadBoolPref(AUTO_JUMP_END_KEY, true),
+  );
+  const [linksClickable, setLinksClickable] = useState<boolean>(() =>
+    loadBoolPref(LINKS_CLICKABLE_KEY, true),
+  );
+  const [autoLinkPaste, setAutoLinkPaste] = useState<boolean>(() =>
+    loadBoolPref(AUTOLINK_PASTE_KEY, true),
+  );
+  const [dateTimePrefs, setDateTimePrefs] = useState<DateTimeInsertPrefs>(loadDateTimePrefs);
+  const [formatModalOpen, setFormatModalOpen] = useState(false);
+  const [datePatternDraft, setDatePatternDraft] = useState(dateTimePrefs.datePattern);
+  const [timePatternDraft, setTimePatternDraft] = useState(dateTimePrefs.timePattern);
+  const [activeLink, setActiveLink] = useState<{
+    href: string;
+    text: string;
+    from: number;
+    to: number;
+  } | null>(null);
+  const [linkDialogOpen, setLinkDialogOpen] = useState(false);
+  const [linkUrlDraft, setLinkUrlDraft] = useState("");
+  const [linkTextDraft, setLinkTextDraft] = useState("");
+  const [linkDialogRange, setLinkDialogRange] = useState<{ from: number; to: number } | null>(null);
+  const [linkConvertFeedback, setLinkConvertFeedback] = useState<string | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findFocusTick, setFindFocusTick] = useState(0);
+  const [findQuery, setFindQuery] = useState("");
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findMatchCount, setFindMatchCount] = useState(0);
+  const [findActiveIndex, setFindActiveIndex] = useState(0);
+  const [shortcutMap, setShortcutMap] = useState<ShortcutMap>(loadShortcutMap);
+
+  useEffect(() => {
+    const onChanged = () => setShortcutMap(loadShortcutMap());
+    window.addEventListener(SHORTCUTS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(SHORTCUTS_CHANGED_EVENT, onChanged);
+  }, []);
+
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const editorEndRef = useRef<HTMLDivElement | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
+  const findOpenRef = useRef(findOpen);
+  findOpenRef.current = findOpen;
+  const lastFindTickRef = useRef(findTriggerTick);
+  const copyTimerRef = useRef<number | null>(null);
+  const autoJumpEndRef = useRef(autoJumpEnd);
+  autoJumpEndRef.current = autoJumpEnd;
+  const linksClickableRef = useRef(linksClickable);
+  linksClickableRef.current = linksClickable;
+  const autoLinkPasteRef = useRef(autoLinkPaste);
+  autoLinkPasteRef.current = autoLinkPaste;
+  const dateTimePrefsRef = useRef(dateTimePrefs);
+  dateTimePrefsRef.current = dateTimePrefs;
+  const handleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const blockMenuRef = useRef<HTMLDivElement | null>(null);
+  const blockMenuOpenRef = useRef(false);
+  blockMenuOpenRef.current = Boolean(blockMenu);
+  const dragSessionRef = useRef<{
+    pointerId: number;
+    startY: number;
+    startX: number;
+    moved: boolean;
+    sourceUnit: MeasuredUnit;
+    units: MeasuredUnit[];
+    wrapRect: DOMRect;
+    targetSlot: number;
+  } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const dirtyDocRef = useRef<Record<string, unknown> | null>(null);
+  const autoFocusRef = useRef(autoFocus);
+  autoFocusRef.current = autoFocus;
+  const onSaveRef = useRef(onSaveDoc);
+  onSaveRef.current = onSaveDoc;
+  const onSelectRef = useRef(onSelectEntity);
+  onSelectRef.current = onSelectEntity;
+  const entitiesRef = useRef(allEntities);
+  entitiesRef.current = allEntities;
+  const onUploadImageRef = useRef(onUploadInlineImage);
+  onUploadImageRef.current = onUploadInlineImage;
+  const onOpenFactRef = useRef(onOpenInlineFact);
+  onOpenFactRef.current = onOpenInlineFact;
+
+  const editorRef = useRef<Editor | null>(null);
+
+  const uploadAndInsertFiles = async (files: FileList | File[]) => {
+    const ed = editorRef.current;
+    const uploader = onUploadImageRef.current;
+    if (!ed || !uploader) return;
+    const list = Array.from(files).filter((f) => f.type.startsWith("image/"));
+    if (list.length === 0) return;
+
+    setUploadError(null);
+    setUploadingImage(true);
+    try {
+      for (const file of list) {
+        if (file.size > MAX_IMAGE_BYTES) {
+          throw new Error(`„${file.name}“ ist größer als 10 MB.`);
+        }
+        const b64 = await readFileAsBase64(file);
+        const meta = await uploader(file, b64);
+        primeInlineImageCache(meta.id, `data:${meta.mimeType};base64,${b64}`);
+        ed.chain()
+          .focus()
+          .insertContent([
+            {
+              type: "seshatImage",
+              attrs: {
+                attachmentId: meta.id,
+                filename: meta.filename,
+                caption: "",
+              },
+            },
+            { type: "paragraph" },
+          ])
+          .run();
+      }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploadingImage(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const computeCoords = (ed: Editor, pos: number): { top: number; left: number } => {
+    try {
+      const caret = ed.view.coordsAtPos(pos);
+      const cardRect = cardRef.current?.getBoundingClientRect();
+      if (!cardRect) return { top: 48, left: 16 };
+      const top = Math.max(44, caret.bottom - cardRect.top + 6);
+      const maxLeft = Math.max(12, cardRect.width - 310);
+      const left = Math.min(Math.max(12, caret.left - cardRect.left), maxLeft);
+      return { top, left };
+    } catch {
+      return { top: 48, left: 16 };
+    }
+  };
+
+  const detectTrigger = (ed: Editor) => {
+    const { from, empty } = ed.state.selection;
+    if (!empty) {
+      setTrigger(null);
+      return;
+    }
+    const textBefore = ed.state.doc.textBetween(Math.max(0, from - 64), from, "\n", "\0");
+
+    // 1. Slash command: `/` at start of line or after whitespace
+    const slashMatch = textBefore.match(/(?:^|\s)\/([a-zA-Z0-9äöüß_-]*)$/);
+    if (slashMatch) {
+      const tokenLen = slashMatch[1].length + 1;
+      setTrigger({
+        kind: "slash",
+        from: from - tokenLen,
+        to: from,
+        query: slashMatch[1],
+        coords: computeCoords(ed, from),
+      });
+      setSelectedIdx(0);
+      return;
+    }
+
+    // 2. Anytype-style `@` mention at start of line or after whitespace / `(`
+    const atMatch = textBefore.match(/(?:^|[\s(])@([^\s@\n]*)$/);
+    if (atMatch) {
+      const tokenLen = atMatch[1].length + 1;
+      setTrigger({
+        kind: "mention",
+        from: from - tokenLen,
+        to: from,
+        query: atMatch[1],
+        coords: computeCoords(ed, from),
+      });
+      setSelectedIdx(0);
+      return;
+    }
+
+    // 3. Also keep `[[` trigger working seamlessly
+    const wikiMatch = textBefore.match(/\[\[([^\]\n]*)$/);
+    if (wikiMatch) {
+      const tokenLen = wikiMatch[1].length + 2;
+      setTrigger({
+        kind: "mention",
+        from: from - tokenLen,
+        to: from,
+        query: wikiMatch[1],
+        coords: computeCoords(ed, from),
+      });
+      setSelectedIdx(0);
+      return;
+    }
+
+    setTrigger(null);
+  };
+
+  const editor = useEditor(
+    {
+      extensions: [
+        StarterKit,
+        TaskList,
+        TaskItem.configure({ nested: true }),
+        Placeholder.configure({
+          placeholder: "Schreibe los… Tippe „/“ für Checkbox, Foto & Blöcke oder „@“ zum Verlinken",
+        }),
+        SeshatMentionNode.configure({
+          onSelectEntity: (id) => onSelectRef.current?.(id),
+          getEntities: () => entitiesRef.current,
+        }),
+        SeshatImageNode.configure({
+          onPreviewImage: (src, filename, caption) => setLightbox({ src, filename, caption }),
+        }),
+        SeshatLinkMark.configure({
+          getClickToOpen: () => linksClickableRef.current,
+          getAutoLinkOnPaste: () => autoLinkPasteRef.current,
+          onOpenHref: (href) => {
+            api.openExternalUrl(href).catch(() => {});
+          },
+        }),
+        BlockMoverExtension,
+        NoteSearchExtension.configure({
+          getEntities: () => entitiesRef.current,
+        }),
+      ],
+      content: ensureTrailingParagraphJson(initialDoc),
+      editorProps: {
+        handlePaste: (_view, event) => {
+          const items = event.clipboardData?.files;
+          if (items && Array.from(items).some((f) => f.type.startsWith("image/"))) {
+            event.preventDefault();
+            uploadAndInsertFiles(items);
+            return true;
+          }
+          return false;
+        },
+        handleDrop: (_view, event) => {
+          const files = event.dataTransfer?.files;
+          if (files && Array.from(files).some((f) => f.type.startsWith("image/"))) {
+            event.preventDefault();
+            uploadAndInsertFiles(files);
+            return true;
+          }
+          return false;
+        },
+      },
+      onSelectionUpdate: ({ editor: ed }) => {
+        detectTrigger(ed);
+        setActiveLink(getActiveLinkInfo(ed));
+        if (!dragSessionRef.current && !blockMenuOpenRef.current) {
+          syncHandleToSelection(ed);
+        }
+      },
+      onUpdate: ({ editor: ed }) => {
+        detectTrigger(ed);
+        setActiveLink(getActiveLinkInfo(ed));
+        setBlockMenu(null);
+        if (findOpenRef.current) {
+          const searchSt = getNoteSearchState(ed);
+          if (searchSt) {
+            setFindMatchCount(searchSt.matches.length);
+            setFindActiveIndex(searchSt.activeIndex);
+          }
+        }
+        if (!dragSessionRef.current) {
+          requestAnimationFrame(() => syncHandleToSelection(ed));
+        }
+
+        const latestJson = ed.getJSON() as Record<string, unknown>;
+        dirtyDocRef.current = latestJson;
+        setSaveState("dirty");
+        if (timerRef.current) window.clearTimeout(timerRef.current);
+        timerRef.current = window.setTimeout(async () => {
+          timerRef.current = null;
+          const payload = dirtyDocRef.current ?? (ed.getJSON() as Record<string, unknown>);
+          dirtyDocRef.current = null;
+          setSaveState("saving");
+          try {
+            await onSaveRef.current(payload);
+            setSaveState("saved");
+          } catch {
+            dirtyDocRef.current = payload;
+            setSaveState("dirty");
+          }
+        }, 450);
+      },
+    },
+    [entityId],
+  );
+
+  editorRef.current = editor;
+
+  const computeHandleTop = (unitRect: DOMRect, wrapRect: DOMRect): number => {
+    const offset = unitRect.height < 28 ? (unitRect.height - 24) / 2 : 1;
+    return Math.max(4, unitRect.top - wrapRect.top + offset);
+  };
+
+  const syncHandleToSelection = (ed: Editor | null) => {
+    if (!ed || !wrapRef.current) return;
+    const units = getMeasuredUnits(ed);
+    if (units.length === 0) {
+      setHoveredHandle(null);
+      return;
+    }
+    const idx = findUnitIndexAtPos(ed.state.doc, ed.state.selection.from);
+    const match = units.find((u) => u.idx === idx);
+    if (!match) return;
+    const wrapRect = wrapRef.current.getBoundingClientRect();
+    const top = computeHandleTop(match.rect, wrapRect);
+    setHoveredHandle((prev) =>
+      prev &&
+      prev.idx === match.idx &&
+      Math.abs(prev.top - top) < 1 &&
+      prev.totalUnits === units.length
+        ? prev
+        : { idx: match.idx, top, totalUnits: units.length, label: match.label },
+    );
+  };
+
+  const jumpToEditorStart = () => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    ed.chain().focus("start").run();
+    const pane = wrapRef.current?.closest(".main-pane");
+    if (pane instanceof HTMLElement) {
+      pane.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      wrapRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
+  const jumpToEditorEnd = (focusCursor: boolean) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    if (focusCursor) {
+      focusWritableEnd(ed, false);
+    } else if (typeof window !== "undefined" && window.matchMedia?.("(pointer: fine)")?.matches) {
+      ed.commands.setTextSelection(ed.state.doc.content.size);
+    }
+    const endEl = editorEndRef.current;
+    if (!endEl) return;
+    const pane = endEl.closest(".main-pane");
+    if (pane instanceof HTMLElement) {
+      const endRect = endEl.getBoundingClientRect();
+      const paneRect = pane.getBoundingClientRect();
+      if (focusCursor || endRect.bottom > paneRect.bottom - 12) {
+        pane.scrollTo({
+          top: Math.max(0, pane.scrollTop + (endRect.bottom - paneRect.bottom) + 56),
+          behavior: focusCursor ? "smooth" : "auto",
+        });
+      }
+    } else if (focusCursor) {
+      endEl.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
+  };
+
+  const toggleAutoJumpEnd = () => {
+    setAutoJumpEnd((prev) => {
+      const next = !prev;
+      saveBoolPref(AUTO_JUMP_END_KEY, next);
+      return next;
+    });
+  };
+
+  const toggleLinksClickable = () => {
+    setLinksClickable((prev) => {
+      const next = !prev;
+      saveBoolPref(LINKS_CLICKABLE_KEY, next);
+      return next;
+    });
+  };
+
+  const toggleAutoLinkPaste = () => {
+    setAutoLinkPaste((prev) => {
+      const next = !prev;
+      saveBoolPref(AUTOLINK_PASTE_KEY, next);
+      return next;
+    });
+  };
+
+  const insertFormattedDate = () => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const text = formatDateTimePattern(new Date(), dateTimePrefsRef.current.datePattern);
+    ed.chain().focus().insertContent(text).run();
+  };
+
+  const insertFormattedTime = () => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const text = formatDateTimePattern(new Date(), dateTimePrefsRef.current.timePattern);
+    ed.chain().focus().insertContent(text).run();
+  };
+
+  const openFormatModal = () => {
+    setDatePatternDraft(dateTimePrefs.datePattern);
+    setTimePatternDraft(dateTimePrefs.timePattern);
+    setFormatModalOpen(true);
+  };
+
+  const openLinkDialog = () => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    setLinkConvertFeedback(null);
+    const existing = getActiveLinkInfo(ed);
+    if (existing) {
+      setLinkUrlDraft(existing.href);
+      setLinkTextDraft(existing.text);
+      setLinkDialogRange({ from: existing.from, to: existing.to });
+      setLinkDialogOpen(true);
+      return;
+    }
+    const { from, to, empty } = ed.state.selection;
+    const selected = empty ? "" : ed.state.doc.textBetween(from, to, " ", " ").trim();
+    if (selected && looksLikeUrl(selected)) {
+      setLinkUrlDraft(normalizeSafeHref(selected) ?? selected);
+      setLinkTextDraft(selected);
+    } else {
+      setLinkUrlDraft("");
+      setLinkTextDraft(selected);
+    }
+    setLinkDialogRange(empty ? null : { from, to });
+    setLinkDialogOpen(true);
+  };
+
+  const applyLinkDialog = (e: React.FormEvent) => {
+    e.preventDefault();
+    const ed = editorRef.current;
+    if (!ed) return;
+    const href = normalizeSafeHref(linkUrlDraft);
+    if (!href) return;
+
+    const label = linkTextDraft.trim() || href;
+    const linkMarkType = ed.state.schema.marks.link;
+    if (!linkMarkType) return;
+
+    const range = linkDialogRange;
+    const tr = ed.state.tr;
+    const mark = linkMarkType.create({ href, target: "_blank", rel: "noopener noreferrer" });
+    if (range) {
+      tr.replaceWith(range.from, range.to, ed.state.schema.text(label, [mark]));
+    } else {
+      const pos = ed.state.selection.from;
+      tr.insert(pos, ed.state.schema.text(label, [mark]));
+    }
+    ed.view.dispatch(tr);
+    ed.commands.focus();
+    setActiveLink(getActiveLinkInfo(ed));
+    setLinkDialogOpen(false);
+  };
+
+  const removeActiveLink = (range?: { from: number; to: number } | null) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const linkMarkType = ed.state.schema.marks.link;
+    if (!linkMarkType) return;
+    const target = range ?? getActiveLinkInfo(ed);
+    if (!target) return;
+    const tr = ed.state.tr.removeMark(target.from, target.to, linkMarkType);
+    ed.view.dispatch(tr);
+    ed.commands.focus();
+    setActiveLink(getActiveLinkInfo(ed));
+  };
+
+  const handleConvertPlainUrls = () => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const count = convertPlainUrlsToLinks(ed);
+    setActiveLink(getActiveLinkInfo(ed));
+    setLinkConvertFeedback(
+      count === 0
+        ? tx("Keine unformatierten URLs in dieser Notiz gefunden.", "No plain URLs found in this note.")
+        : count === 1
+          ? tx("1 URL in einen klickbaren Link umgewandelt ✓", "Converted 1 URL into a clickable link ✓")
+          : tx(`${count} URLs in klickbare Links umgewandelt ✓`, `Converted ${count} URLs into clickable links ✓`),
+    );
+  };
+
+  const triggerCopyFeedback = (label = tx("Kopiert ✓", "Copied ✓")) => {
+    setCopyFeedback(label);
+    if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopyFeedback(null), 1800);
+  };
+
+  const scrollActiveMatchIntoView = () => {
+    requestAnimationFrame(() => {
+      const el = wrapRef.current?.querySelector<HTMLElement>(".note-find-match-active");
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    });
+  };
+
+  const applyFind = (
+    query: string,
+    activeIndex: number,
+    caseSensitive: boolean,
+    shouldScroll: boolean,
+  ) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const state = updateNoteSearch(ed, { query, activeIndex, caseSensitive });
+    setFindMatchCount(state.matches.length);
+    setFindActiveIndex(state.activeIndex);
+    if (shouldScroll && state.matches.length > 0) {
+      scrollActiveMatchIntoView();
+    }
+  };
+
+  const openFindBar = () => {
+    const ed = editorRef.current;
+    let initial = findQuery;
+    if (ed) {
+      const { from, to, empty } = ed.state.selection;
+      if (!empty && to - from <= 120) {
+        const selected = ed.state.doc.textBetween(from, to, " ", " ").trim();
+        if (selected && !selected.includes("\n")) {
+          initial = selected;
+          setFindQuery(selected);
+        }
+      }
+    }
+    setFindOpen(true);
+    setFindFocusTick((t) => t + 1);
+    if (initial) {
+      applyFind(initial, 0, findCaseSensitive, true);
+    }
+  };
+
+  const openFindBarRef = useRef(openFindBar);
+  openFindBarRef.current = openFindBar;
+
+  // Reliably focus & select the find input once it is mounted AND the editor tab is visible
+  useEffect(() => {
+    if (!findOpen || !isVisible) return;
+    const focusInput = () => {
+      const el = findInputRef.current;
+      if (!el) return false;
+      el.focus({ preventScroll: true });
+      el.select();
+      return document.activeElement === el;
+    };
+    if (focusInput()) return;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      if (!focusInput()) {
+        raf2 = requestAnimationFrame(() => {
+          focusInput();
+        });
+      }
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [findOpen, findFocusTick, isVisible]);
+
+  const closeFindBar = () => {
+    setFindOpen(false);
+    const ed = editorRef.current;
+    if (ed) {
+      updateNoteSearch(ed, { query: "", activeIndex: 0 });
+      ed.commands.focus();
+    }
+    setFindMatchCount(0);
+    setFindActiveIndex(0);
+  };
+
+  const stepFind = (delta: number) => {
+    if (!findQuery || findMatchCount === 0) return;
+    const nextIdx = (findActiveIndex + delta + findMatchCount) % findMatchCount;
+    applyFind(findQuery, nextIdx, findCaseSensitive, true);
+  };
+
+  useEffect(() => {
+    setHoveredHandle(null);
+    setBlockMenu(null);
+    setDragOverlay(null);
+    dragSessionRef.current = null;
+    setFindOpen(false);
+    setFindQuery("");
+    setFindMatchCount(0);
+    setFindActiveIndex(0);
+    setActiveLink(null);
+  }, [entityId]);
+
+  useEffect(() => {
+    if (findTriggerTick > 0 && findTriggerTick !== lastFindTickRef.current) {
+      lastFindTickRef.current = findTriggerTick;
+      openFindBarRef.current();
+    }
+  }, [findTriggerTick]);
+
+  // Listen for all configurable editor & block-menu keyboard shortcuts dispatched from App.tsx
+  const editorActionHandlerRef = useRef<(action: EditorShortcutActionId) => void>(() => {});
+  editorActionHandlerRef.current = (action: EditorShortcutActionId) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const currentIdx = () => findUnitIndexAtPos(ed.state.doc, ed.state.selection.from);
+
+    switch (action) {
+      case "insertDate":
+        insertFormattedDate();
+        break;
+      case "insertTime":
+        insertFormattedTime();
+        break;
+      case "insertLink":
+        openLinkDialog();
+        break;
+      case "insertImage":
+        if (onUploadImageRef.current) fileInputRef.current?.click();
+        break;
+      case "insertMention":
+        ed.chain().focus().insertContent("@").run();
+        break;
+      case "insertInlineFact":
+        onOpenFactRef.current?.();
+        break;
+      case "jumpStart":
+        jumpToEditorStart();
+        break;
+      case "jumpEnd":
+        jumpToEditorEnd(true);
+        break;
+      case "toggleAutoJumpEnd":
+        toggleAutoJumpEnd();
+        break;
+      case "blockCopy": {
+        const idx = currentIdx();
+        if (idx >= 0) {
+          copyFlatUnitText(ed, idx).then((ok) => {
+            if (ok) triggerCopyFeedback("Kopiert ✓");
+          });
+        }
+        break;
+      }
+      case "blockCut": {
+        const idx = currentIdx();
+        if (idx >= 0) {
+          copyFlatUnitText(ed, idx).then((ok) => {
+            if (ok) {
+              deleteFlatUnit(ed, idx);
+              ed.commands.focus();
+              requestAnimationFrame(() => syncHandleToSelection(ed));
+              triggerCopyFeedback("Ausgeschnitten ✓");
+            }
+          });
+        }
+        break;
+      }
+      case "blockMoveUp":
+        moveCurrentBlock(ed, "up");
+        ed.commands.focus();
+        requestAnimationFrame(() => syncHandleToSelection(ed));
+        break;
+      case "blockMoveDown":
+        moveCurrentBlock(ed, "down");
+        ed.commands.focus();
+        requestAnimationFrame(() => syncHandleToSelection(ed));
+        break;
+      case "blockDuplicate": {
+        const idx = currentIdx();
+        if (idx >= 0) {
+          duplicateFlatUnit(ed, idx);
+          ed.commands.focus();
+          requestAnimationFrame(() => syncHandleToSelection(ed));
+        }
+        break;
+      }
+      case "blockDelete": {
+        const idx = currentIdx();
+        if (idx >= 0) {
+          deleteFlatUnit(ed, idx);
+          ed.commands.focus();
+          requestAnimationFrame(() => syncHandleToSelection(ed));
+        }
+        break;
+      }
+      case "blockFormatParagraph":
+        applyBlockFormat(ed, "paragraph");
+        break;
+      case "blockFormatH1":
+        applyBlockFormat(ed, "h1");
+        break;
+      case "blockFormatH2":
+        applyBlockFormat(ed, "h2");
+        break;
+      case "blockFormatH3":
+        applyBlockFormat(ed, "h3");
+        break;
+      case "blockFormatTaskList":
+        applyBlockFormat(ed, "taskList");
+        break;
+      case "blockFormatBulletList":
+        applyBlockFormat(ed, "bulletList");
+        break;
+      case "blockFormatBlockquote":
+        applyBlockFormat(ed, "blockquote");
+        break;
+    }
+  };
+
+  useEffect(() => {
+    const onEditorAction = (e: Event) => {
+      const action = (e as CustomEvent<EditorShortcutActionId>).detail;
+      editorActionHandlerRef.current(action);
+    };
+    window.addEventListener("seshat:editor-action", onEditorAction);
+    return () => window.removeEventListener("seshat:editor-action", onEditorAction);
+  }, []);
+
+  useEffect(() => {
+    if (!editor || !autoJumpEndRef.current) return;
+    const raf = window.requestAnimationFrame(() => {
+      jumpToEditorEnd(false);
+    });
+    const timer = window.setTimeout(() => {
+      jumpToEditorEnd(false);
+    }, 80);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [editor, entityId]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!blockMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        blockMenuRef.current &&
+        !blockMenuRef.current.contains(target) &&
+        !(handleBtnRef.current && handleBtnRef.current.contains(target))
+      ) {
+        setBlockMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setBlockMenu(null);
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [blockMenu]);
+
+  useEffect(() => {
+    if (!dragOverlay) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        dragSessionRef.current = null;
+        setDragOverlay(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [dragOverlay]);
+
+  const handleWrapMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!editor || !wrapRef.current || dragSessionRef.current || blockMenu) return;
+    const units = getMeasuredUnits(editor);
+    if (units.length === 0) return;
+
+    const y = e.clientY;
+    let best: MeasuredUnit | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+
+    for (const u of units) {
+      if (y >= u.rect.top - 2 && y <= u.rect.bottom + 2) {
+        best = u;
+        bestDist = 0;
+        break;
+      }
+      const dist = y < u.rect.top ? u.rect.top - y : y - u.rect.bottom;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = u;
+      }
+    }
+
+    if (!best || bestDist > 22) return;
+    const wrapRect = wrapRef.current.getBoundingClientRect();
+    const top = computeHandleTop(best.rect, wrapRect);
+    setHoveredHandle((prev) =>
+      prev &&
+      prev.idx === best.idx &&
+      Math.abs(prev.top - top) < 1 &&
+      prev.totalUnits === units.length
+        ? prev
+        : { idx: best.idx, top, totalUnits: units.length, label: best.label },
+    );
+  };
+
+  const handleWrapMouseLeave = () => {
+    if (dragSessionRef.current || blockMenu) return;
+    setHoveredHandle(null);
+  };
+
+  const handleGripPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!editor || !wrapRef.current || !hoveredHandle) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const units = getMeasuredUnits(editor);
+    const sourceUnit = units.find((u) => u.idx === hoveredHandle.idx);
+    if (!sourceUnit) return;
+
+    const wrapRect = wrapRef.current.getBoundingClientRect();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture unavailable
+    }
+
+    dragSessionRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startX: e.clientX,
+      moved: false,
+      sourceUnit,
+      units,
+      wrapRect,
+      targetSlot: sourceUnit.idx,
+    };
+  };
+
+  const handleGripPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId || !wrapRef.current) return;
+
+    if (!session.moved) {
+      if (Math.hypot(e.clientY - session.startY, e.clientX - session.startX) < 5) return;
+      session.moved = true;
+      setBlockMenu(null);
+      setTrigger(null);
+    }
+
+    const curWrapRect = wrapRef.current.getBoundingClientRect();
+    const deltaTop = curWrapRect.top - session.wrapRect.top;
+    const { units, sourceUnit } = session;
+
+    let targetSlot = units.length;
+    for (let i = 0; i < units.length; i++) {
+      const midY = (units[i].rect.top + units[i].rect.bottom) / 2 + deltaTop;
+      if (e.clientY < midY) {
+        targetSlot = i;
+        break;
+      }
+    }
+
+    let indicatorY: number;
+    if (targetSlot === 0) {
+      indicatorY = units[0].rect.top - session.wrapRect.top - 2;
+    } else if (targetSlot >= units.length) {
+      indicatorY = units[units.length - 1].rect.bottom - session.wrapRect.top + 2;
+    } else {
+      indicatorY =
+        (units[targetSlot - 1].rect.bottom + units[targetSlot].rect.top) / 2 - session.wrapRect.top;
+    }
+
+    session.targetSlot = targetSlot;
+    setDragOverlay({
+      sourceIdx: sourceUnit.idx,
+      sourceTop: sourceUnit.rect.top - session.wrapRect.top,
+      sourceHeight: sourceUnit.rect.height,
+      label: sourceUnit.label,
+      targetSlot,
+      indicatorY,
+      pointerY: Math.max(4, Math.min(curWrapRect.height - 28, e.clientY - curWrapRect.top - 14)),
+    });
+  };
+
+  const finishGripPointer = (e: React.PointerEvent<HTMLButtonElement>, cancelled: boolean) => {
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    dragSessionRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    setDragOverlay(null);
+
+    if (cancelled || !editor) return;
+
+    if (!session.moved) {
+      const top = hoveredHandle ? hoveredHandle.top + 28 : 36;
+      setBlockMenu((prev) =>
+        prev && prev.idx === session.sourceUnit.idx
+          ? null
+          : { idx: session.sourceUnit.idx, top, totalUnits: session.units.length },
+      );
+      return;
+    }
+
+    const { sourceUnit, targetSlot } = session;
+    if (targetSlot !== sourceUnit.idx && targetSlot !== sourceUnit.idx + 1) {
+      moveFlatUnit(editor, sourceUnit.idx, targetSlot);
+      editor.commands.focus();
+      requestAnimationFrame(() => syncHandleToSelection(editor));
+    }
+  };
+
+  useEffect(() => {
+    if (insertFactRef) {
+      insertFactRef.current = (text: string) => {
+        if (!editor) return;
+        editor
+          .chain()
+          .focus()
+          .insertContent({
+            type: "paragraph",
+            content: [{ type: "text", marks: [{ type: "code" }], text }],
+          })
+          .run();
+      };
+    }
+  }, [editor, insertFactRef]);
+
+  useEffect(() => {
+    if (!editor) return;
+    if (autoFocusRef.current) {
+      const ed = editor;
+      requestAnimationFrame(() => {
+        if (!ed.isDestroyed) ed.commands.focus("end");
+      });
+    }
+    return () => {
+      if (timerRef.current) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (dirtyDocRef.current) {
+        const pending = dirtyDocRef.current;
+        dirtyDocRef.current = null;
+        void onSaveRef.current(pending);
+      }
+    };
+  }, [editor]);
+
+  const slashCommands = useMemo<SlashCommandItem[]>(() => {
+    const items: SlashCommandItem[] = [
+      {
+        id: "checkbox",
+        label: "Checkbox / Checkliste",
+        description: "Aufgabe mit abhakbarer Checkbox einfügen",
+        keywords: "checkbox check todo aufgabe task liste abhaken",
+        icon: <CheckSquare size={15} />,
+        run: (ed) => ed.chain().focus().toggleTaskList().run(),
+      },
+      {
+        id: "photo",
+        label: "Foto / Bild einfügen",
+        description: "Bild hochladen, synchronisieren und inline anzeigen",
+        keywords: "foto bild image photo kamera screenshot anhang",
+        icon: <ImagePlus size={15} />,
+        run: () => fileInputRef.current?.click(),
+      },
+      {
+        id: "mention",
+        label: "Objekt verknüpfen (@)",
+        description: "Klickbaren Link zu einer anderen Notiz / Entity setzen",
+        keywords: "link verknuepfung mention objekt notiz eintrag referenz @",
+        icon: <AtSign size={15} />,
+        run: (ed) => {
+          ed.chain().focus().insertContent("@").run();
+        },
+      },
+      {
+        id: "date",
+        label: "Aktuelles Datum einfügen",
+        description: `Fügt ${formatDateTimePattern(new Date(), dateTimePrefsRef.current.datePattern)} ein`,
+        keywords: "datum date heute wochentag kalender tag",
+        icon: <Calendar size={15} />,
+        run: (ed) => {
+          ed.chain()
+            .focus()
+            .insertContent(formatDateTimePattern(new Date(), dateTimePrefsRef.current.datePattern))
+            .run();
+        },
+      },
+      {
+        id: "time",
+        label: "Aktuelle Uhrzeit einfügen",
+        description: `Fügt ${formatDateTimePattern(new Date(), dateTimePrefsRef.current.timePattern)} ein`,
+        keywords: "uhrzeit zeit time stunde jetzt",
+        icon: <Clock size={15} />,
+        run: (ed) => {
+          ed.chain()
+            .focus()
+            .insertContent(formatDateTimePattern(new Date(), dateTimePrefsRef.current.timePattern))
+            .run();
+        },
+      },
+      {
+        id: "hyperlink",
+        label: "Hyperlink / URL einfügen",
+        description: "Web-Link setzen oder URLs in dieser Notiz umwandeln",
+        keywords: "url hyperlink web link http https umwandeln",
+        icon: <Link2 size={15} />,
+        run: () => openLinkDialog(),
+      },
+      {
+        id: "text",
+        label: "Normaler Text",
+        description: "Überschrift, Liste oder Zitat zurück in normalen Absatz umwandeln",
+        keywords: "text absatz paragraph normal plain standard p",
+        icon: <Pilcrow size={15} />,
+        run: (ed) => applyBlockFormat(ed, "paragraph"),
+      },
+      {
+        id: "h1",
+        label: "Überschrift 1",
+        description: "Große Abschnittsüberschrift",
+        keywords: "h1 ueberschrift titel heading gross",
+        icon: <Heading1 size={15} />,
+        run: (ed) => ed.chain().focus().toggleHeading({ level: 1 }).run(),
+      },
+      {
+        id: "h2",
+        label: "Überschrift 2",
+        description: "Mittlere Überschrift",
+        keywords: "h2 ueberschrift heading mittel",
+        icon: <Heading2 size={15} />,
+        run: (ed) => ed.chain().focus().toggleHeading({ level: 2 }).run(),
+      },
+      {
+        id: "h3",
+        label: "Überschrift 3",
+        description: "Kleine Überschrift",
+        keywords: "h3 ueberschrift heading klein",
+        icon: <Heading3 size={15} />,
+        run: (ed) => ed.chain().focus().toggleHeading({ level: 3 }).run(),
+      },
+      {
+        id: "bullet",
+        label: "Aufzählung",
+        description: "Einfache Punkteliste",
+        keywords: "liste bullet punkte aufzaehlung ul",
+        icon: <List size={15} />,
+        run: (ed) => ed.chain().focus().toggleBulletList().run(),
+      },
+      {
+        id: "ordered",
+        label: "Nummerierte Liste",
+        description: "Geordnete Liste 1, 2, 3",
+        keywords: "nummeriert ordered zahlen liste ol",
+        icon: <ListOrdered size={15} />,
+        run: (ed) => ed.chain().focus().toggleOrderedList().run(),
+      },
+      {
+        id: "quote",
+        label: "Zitat / Hinweis",
+        description: "Hervorgehobener Textblock",
+        keywords: "zitat quote callout hinweis notiz",
+        icon: <Quote size={15} />,
+        run: (ed) => ed.chain().focus().toggleBlockquote().run(),
+      },
+      {
+        id: "code",
+        label: "Codeblock",
+        description: "Formatierter Code-Abschnitt",
+        keywords: "code codeblock snippet terminal",
+        icon: <FileCode2 size={15} />,
+        run: (ed) => ed.chain().focus().toggleCodeBlock().run(),
+      },
+      {
+        id: "divider",
+        label: "Trennlinie",
+        description: "Horizontale Linie zwischen Abschnitten",
+        keywords: "trennlinie linie divider hr strich",
+        icon: <Minus size={15} />,
+        run: (ed) => ed.chain().focus().setHorizontalRule().run(),
+      },
+    ];
+
+    if (onOpenFactRef.current) {
+      items.splice(3, 0, {
+        id: "fact",
+        label: "Fact im Text erfassen",
+        description: "Messwert / Ereignis protokollieren & einfügen",
+        keywords: "fact wert messwert preis gewicht protokoll",
+        icon: <Zap size={15} />,
+        run: () => onOpenFactRef.current?.(),
+      });
+    }
+
+    return items;
+  }, []);
+
+  const filteredSlash = useMemo(() => {
+    if (trigger?.kind !== "slash") return [];
+    const q = trigger.query.trim().toLowerCase();
+    if (!q) return slashCommands;
+    return slashCommands.filter(
+      (cmd) =>
+        cmd.label.toLowerCase().includes(q) ||
+        cmd.keywords.includes(q) ||
+        cmd.description.toLowerCase().includes(q),
+    );
+  }, [trigger, slashCommands]);
+
+  const filteredMentions = useMemo(() => {
+    if (trigger?.kind !== "mention") return [];
+    const q = trigger.query.trim().toLowerCase();
+    const candidates = allEntities.filter((e) => e.id !== entityId);
+    if (!q) return candidates.slice(0, 10);
+    return candidates
+      .filter(
+        (e) =>
+          e.title.toLowerCase().includes(q) ||
+          e.types.some((t) => t.title.toLowerCase().includes(q)),
+      )
+      .slice(0, 10);
+  }, [trigger, allEntities, entityId]);
+
+  const exactMentionMatch =
+    trigger?.kind === "mention" &&
+    trigger.query.trim().length > 0 &&
+    allEntities.some((e) => e.title.toLowerCase() === trigger.query.trim().toLowerCase());
+
+  const canQuickCreate =
+    trigger?.kind === "mention" &&
+    Boolean(onQuickCreateEntity) &&
+    !exactMentionMatch;
+
+  const executeSlash = (cmd: SlashCommandItem) => {
+    if (!editor || !trigger) return;
+    editor.chain().focus().deleteRange({ from: trigger.from, to: trigger.to }).run();
+    setTrigger(null);
+    cmd.run(editor);
+  };
+
+  const insertMention = (
+    target: { id: string; title: string; icon: string },
+    explicitRange?: { from: number; to: number },
+  ) => {
+    const ed = editorRef.current ?? editor;
+    if (!ed) return;
+    const range = explicitRange ?? (trigger ? { from: trigger.from, to: trigger.to } : null);
+    const chain = ed.chain().focus();
+    if (range) {
+      const maxPos = ed.state.doc.content.size;
+      const safeFrom = Math.max(0, Math.min(range.from, maxPos));
+      const safeTo = Math.max(safeFrom, Math.min(range.to, maxPos));
+      chain.deleteRange({ from: safeFrom, to: safeTo });
+    }
+    chain
+      .insertContent([
+        {
+          type: "seshatMention",
+          attrs: { id: target.id, label: target.title, icon: target.icon },
+        },
+        { type: "text", text: " " },
+      ])
+      .run();
+    setTrigger(null);
+  };
+
+  const handleQuickCreateAndMention = async () => {
+    if (!trigger || !onQuickCreateEntity) return;
+    const ed = editorRef.current ?? editor;
+    const savedRange = { from: trigger.from, to: trigger.to };
+    const title = trigger.query.trim();
+    const inTaskItem = ed ? ed.isActive("taskItem") : false;
+    setTrigger(null);
+    const created = await onQuickCreateEntity(title, { inTaskItem });
+    requestAnimationFrame(() => {
+      if (created) {
+        insertMention(
+          { id: created.id, title: created.title, icon: created.icon },
+          savedRange,
+        );
+      } else {
+        (editorRef.current ?? ed)?.commands.focus();
+      }
+    });
+  };
+
+  if (!editor) return null;
+
+  const totalPopoverItems =
+    trigger?.kind === "slash"
+      ? filteredSlash.length
+      : trigger?.kind === "mention"
+        ? filteredMentions.length + (canQuickCreate ? 1 : 0)
+        : 0;
+
+  return (
+    <div
+      ref={cardRef}
+      className={className ? `editor-card ${className}` : "editor-card"}
+      style={{ position: "relative" }}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        style={{ display: "none" }}
+        onChange={(e) => {
+          if (e.target.files) uploadAndInsertFiles(e.target.files);
+        }}
+      />
+
+      <div className="editor-toolbar">
+        <select
+          className="toolbar-select"
+          aria-label={tx("Block-Format", "Block format")}
+          title={tx("Absatz- / Block-Format wählen (z. B. zurück zu normalem Text)", "Choose paragraph / block format")}
+          value={getActiveBlockFormat(editor)}
+          onChange={(e) => applyBlockFormat(editor, e.target.value as BlockFormat)}
+        >
+          <option value="paragraph">{tx("Text", "Text")}</option>
+          <option value="h1">{tx("Überschrift 1", "Heading 1")}</option>
+          <option value="h2">{tx("Überschrift 2", "Heading 2")}</option>
+          <option value="h3">{tx("Überschrift 3", "Heading 3")}</option>
+          <option value="bulletList">{tx("Aufzählung", "Bullet list")}</option>
+          <option value="orderedList">{tx("Nummeriert", "Numbered")}</option>
+          <option value="taskList">{tx("Checkbox", "Checkbox")}</option>
+          <option value="blockquote">{tx("Zitat", "Quote")}</option>
+          <option value="codeBlock">{tx("Codeblock", "Code block")}</option>
+        </select>
+        <span className="toolbar-sep" />
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={editor.isActive("bold")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor.chain().focus().toggleBold().run()}
+          title={tx("Fett", "Bold")}
+        >
+          <Bold size={15} />
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={editor.isActive("italic")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor.chain().focus().toggleItalic().run()}
+          title={tx("Kursiv", "Italic")}
+        >
+          <Italic size={15} />
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={editor.isActive("strike")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            if (editor.isActive("strike") && editor.state.selection.empty) {
+              editor.chain().focus().extendMarkRange("strike").unsetStrike().run();
+            } else {
+              editor.chain().focus().toggleStrike().run();
+            }
+          }}
+          title={tx("Durchgestrichen (Strg+Umschalt+S)", "Strikethrough (Ctrl+Shift+S)")}
+          aria-label={tx("Durchgestrichen", "Strikethrough")}
+        >
+          <Strikethrough size={15} />
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={editor.isActive("code")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor.chain().focus().toggleCode().run()}
+          title={tx("Inline-Code", "Inline code")}
+        >
+          <Code size={15} />
+        </button>
+        <span className="toolbar-sep" />
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={editor.isActive("bulletList")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor.chain().focus().toggleBulletList().run()}
+          title={tx("Aufzählung", "Bullet list")}
+        >
+          <List size={15} />
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={editor.isActive("orderedList")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor.chain().focus().toggleOrderedList().run()}
+          title={tx("Nummerierte Liste", "Numbered list")}
+        >
+          <ListOrdered size={15} />
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={editor.isActive("taskList")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor.chain().focus().toggleTaskList().run()}
+          title="Checkbox (/checkbox)"
+        >
+          <CheckSquare size={15} />
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={editor.isActive("blockquote")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor.chain().focus().toggleBlockquote().run()}
+          title={tx("Zitat", "Quote")}
+        >
+          <Quote size={15} />
+        </button>
+        <span className="toolbar-sep" />
+        <button
+          type="button"
+          className="toolbar-btn"
+          onClick={() => {
+            moveCurrentBlock(editor, "up");
+            editor.commands.focus();
+            requestAnimationFrame(() => syncHandleToSelection(editor));
+          }}
+          title={tx("Zeile / Block nach oben (Alt+↑)", "Move line / block up (Alt+↑)")}
+          aria-label={tx("Zeile nach oben verschieben", "Move line up")}
+        >
+          <ArrowUp size={15} />
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          onClick={() => {
+            moveCurrentBlock(editor, "down");
+            editor.commands.focus();
+            requestAnimationFrame(() => syncHandleToSelection(editor));
+          }}
+          title={tx("Zeile / Block nach unten (Alt+↓)", "Move line / block down (Alt+↓)")}
+          aria-label={tx("Zeile nach unten verschieben", "Move line down")}
+        >
+          <ArrowDown size={15} />
+        </button>
+        <span className="toolbar-sep" />
+        {onUploadInlineImage && (
+          <button
+            type="button"
+            className="toolbar-btn"
+            disabled={uploadingImage}
+            onClick={() => fileInputRef.current?.click()}
+            title={tx("Foto im Text einfügen (/foto)", "Insert inline photo (/foto)")}
+          >
+            <ImagePlus size={14} />
+            <span>{uploadingImage ? tx("Lädt…", "Loading…") : tx("Foto", "Photo")}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={trigger?.kind === "mention"}
+          onClick={() => {
+            editor.chain().focus().insertContent("@").run();
+          }}
+          title={tx("Objekt mit @ verlinken", "Link object with @")}
+        >
+          <AtSign size={14} />
+          <span>{tx("Objekt", "Object")}</span>
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={Boolean(activeLink)}
+          onClick={openLinkDialog}
+          title={tx("Hyperlink einfügen, bearbeiten oder URLs in Links umwandeln", "Insert/edit hyperlink or auto-link URLs")}
+        >
+          <Link2 size={14} />
+          <span>URL</span>
+        </button>
+        {onOpenInlineFact && (
+          <button
+            type="button"
+            className="toolbar-btn"
+            onClick={onOpenInlineFact}
+            title={tx("Fact erfassen & im Dokument vermerken (/fact)", "Record fact & insert inline (/fact)")}
+          >
+            <Zap size={14} />
+            <span>Fact</span>
+          </button>
+        )}
+        <span className="toolbar-sep" />
+        <button
+          type="button"
+          className="toolbar-btn"
+          onClick={insertFormattedDate}
+          title={tx(
+            `Aktuelles Datum einfügen (${formatDateTimePattern(new Date(), dateTimePrefs.datePattern)})`,
+            `Insert current date (${formatDateTimePattern(new Date(), dateTimePrefs.datePattern)})`,
+          )}
+        >
+          <Calendar size={14} />
+          <span>{tx("Datum", "Date")}</span>
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          onClick={insertFormattedTime}
+          title={tx(
+            `Aktuelle Uhrzeit einfügen (${formatDateTimePattern(new Date(), dateTimePrefs.timePattern)})`,
+            `Insert current time (${formatDateTimePattern(new Date(), dateTimePrefs.timePattern)})`,
+          )}
+        >
+          <Clock size={14} />
+          <span>{tx("Uhrzeit", "Time")}</span>
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          onClick={openFormatModal}
+          title={tx("Format für Datum & Uhrzeit anpassen", "Customize date & time format")}
+          aria-label={tx("Format für Datum und Uhrzeit konfigurieren", "Configure date and time format")}
+        >
+          <Settings2 size={13} />
+        </button>
+        <span className="toolbar-sep" />
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={findOpen}
+          onClick={() => (findOpen ? closeFindBar() : openFindBar())}
+          title={
+            shortcutMap.findInNote
+              ? tx(
+                  `Im aktuellen Objekt suchen (${formatShortcutDisplay(shortcutMap.findInNote, locale)})`,
+                  `Find in current object (${formatShortcutDisplay(shortcutMap.findInNote, locale)})`,
+                )
+              : tx("Im aktuellen Objekt suchen", "Find in current object")
+          }
+          aria-label={tx("Im aktuellen Objekt suchen", "Find in current object")}
+        >
+          <Search size={14} />
+          <span>{tx("Suchen", "Find")}</span>
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={jumpToEditorStart}
+          title={
+            shortcutMap.jumpStart
+              ? tx(
+                  `Direkt an den Anfang der Notiz springen (${formatShortcutDisplay(shortcutMap.jumpStart, locale)})`,
+                  `Jump to start of note (${formatShortcutDisplay(shortcutMap.jumpStart, locale)})`,
+                )
+              : tx("Direkt an den Anfang der Notiz springen & Cursor setzen", "Jump to start of note")
+          }
+          aria-label={tx("An den Anfang der Notiz springen", "Jump to start of note")}
+        >
+          <ArrowUpToLine size={14} />
+          <span>{tx("Anfang", "Start")}</span>
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => jumpToEditorEnd(true)}
+          title={
+            shortcutMap.jumpEnd
+              ? tx(
+                  `Direkt ans Ende der Notiz springen (${formatShortcutDisplay(shortcutMap.jumpEnd, locale)})`,
+                  `Jump to end of note (${formatShortcutDisplay(shortcutMap.jumpEnd, locale)})`,
+                )
+              : tx("Direkt ans Ende der Notiz springen & Cursor setzen", "Jump to end of note")
+          }
+          aria-label={tx("Ans Ende der Notiz springen", "Jump to end of note")}
+        >
+          <ArrowDownToLine size={14} />
+          <span>{tx("Ende", "End")}</span>
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={autoJumpEnd}
+          onClick={toggleAutoJumpEnd}
+          title={
+            autoJumpEnd
+              ? tx("Auto-Sprung ans Ende beim Öffnen: EIN (klicken zum Deaktivieren)", "Auto-jump to end on open: ON (click to disable)")
+              : tx("Auto-Sprung ans Ende beim Öffnen: AUS (klicken zum Aktivieren)", "Auto-jump to end on open: OFF (click to enable)")
+          }
+          aria-pressed={autoJumpEnd}
+        >
+          <span>Auto ↓</span>
+        </button>
+        <span className="save-indicator">
+          {copyFeedback
+            ? copyFeedback
+            : saveState === "saving"
+              ? tx("Speichert…", "Saving…")
+              : saveState === "dirty"
+                ? tx("Ungespeichert", "Unsaved")
+                : tx("Gespeichert", "Saved")}
+        </span>
+      </div>
+
+      {findOpen && (
+        <div className="note-find-bar" role="search" aria-label={tx("In dieser Notiz suchen", "Find in this note")}>
+          <Search size={14} className="note-find-icon" />
+          <input
+            ref={findInputRef}
+            className="note-find-input"
+            value={findQuery}
+            placeholder={tx("In diesem Objekt suchen…", "Find in this object…")}
+            aria-label={tx("Suchbegriff in diesem Objekt", "Search term in this object")}
+            onChange={(e) => {
+              const next = e.target.value;
+              setFindQuery(next);
+              applyFind(next, 0, findCaseSensitive, true);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                stepFind(e.shiftKey ? -1 : 1);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                closeFindBar();
+              }
+            }}
+          />
+          <span
+            className="note-find-count"
+            data-empty={Boolean(findQuery && findMatchCount === 0)}
+          >
+            {!findQuery
+              ? ""
+              : findMatchCount === 0
+                ? tx("0 Treffer", "0 matches")
+                : `${findActiveIndex + 1} / ${findMatchCount}`}
+          </span>
+          <button
+            type="button"
+            className="note-find-btn"
+            data-active={findCaseSensitive}
+            title={tx("Groß-/Kleinschreibung beachten", "Match case")}
+            aria-label={tx("Groß-/Kleinschreibung beachten", "Match case")}
+            aria-pressed={findCaseSensitive}
+            onClick={() => {
+              const next = !findCaseSensitive;
+              setFindCaseSensitive(next);
+              applyFind(findQuery, 0, next, true);
+              findInputRef.current?.focus();
+            }}
+          >
+            Aa
+          </button>
+          <button
+            type="button"
+            className="note-find-btn"
+            disabled={findMatchCount === 0}
+            title={tx("Vorheriger Treffer (Umschalt+Enter)", "Previous match (Shift+Enter)")}
+            aria-label={tx("Vorheriger Treffer", "Previous match")}
+            onClick={() => stepFind(-1)}
+          >
+            <ChevronUp size={15} />
+          </button>
+          <button
+            type="button"
+            className="note-find-btn"
+            disabled={findMatchCount === 0}
+            title={tx("Nächster Treffer (Enter)", "Next match (Enter)")}
+            aria-label={tx("Nächster Treffer", "Next match")}
+            onClick={() => stepFind(1)}
+          >
+            <ChevronDown size={15} />
+          </button>
+          <button
+            type="button"
+            className="note-find-btn"
+            title={tx("Suche schließen (Esc)", "Close search (Esc)")}
+            aria-label={tx("Suche schließen", "Close search")}
+            onClick={closeFindBar}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
+      {activeLink && (
+        <div className="note-link-bar" role="region" aria-label={tx("Aktiver Hyperlink", "Active hyperlink")}>
+          <Link2 size={14} className="note-link-bar-icon" />
+          <a
+            href={activeLink.href}
+            className="note-link-bar-url"
+            title={activeLink.href}
+            onClick={(e) => {
+              e.preventDefault();
+              api.openExternalUrl(activeLink.href).catch(() => {});
+            }}
+          >
+            {activeLink.href}
+          </a>
+          <div className="note-link-bar-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                api.openExternalUrl(activeLink.href).catch(() => {});
+              }}
+              title={tx("Link im Browser öffnen", "Open link in browser")}
+            >
+              <ExternalLink size={13} />
+              <span>{tx("Öffnen", "Open")}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={openLinkDialog}
+              title={tx("Link-Adresse bearbeiten", "Edit link URL")}
+            >
+              {tx("Bearbeiten", "Edit")}
+            </button>
+            <button
+              type="button"
+              className="icon-btn btn-danger"
+              onClick={() => removeActiveLink(activeLink)}
+              title={tx("Link entfernen (Text behalten)", "Remove link (keep text)")}
+              aria-label={tx("Link entfernen", "Remove link")}
+            >
+              <Unlink2 size={14} />
+            </button>
+            <button
+              type="button"
+              className={linksClickable ? "pill pill-active" : "pill pill-toggle"}
+              onClick={toggleLinksClickable}
+              title={
+                linksClickable
+                  ? tx("Links öffnen beim Anklicken direkt (klicken zum Umschalten auf Strg+Klick)", "Click opens link directly (click to switch to Ctrl+Click)")
+                  : tx("Links öffnen nur mit Strg+Klick oder über diese Leiste (klicken für Direkt-Klick)", "Click edits link; use Ctrl+Click to open (click to enable direct click)")
+              }
+            >
+              {linksClickable ? tx("Klick: Öffnet", "Click: Open") : tx("Klick: Bearbeiten", "Click: Edit")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {uploadError && (
+        <div className="sync-banner" data-kind="err" style={{ margin: "0.5rem 0.75rem 0" }}>
+          <span>{uploadError}</span>
+        </div>
+      )}
+
+      <div
+        ref={wrapRef}
+        className="tiptap-wrap"
+        data-dragging={dragOverlay ? "true" : "false"}
+        data-links-clickable={linksClickable ? "true" : "false"}
+        onMouseMove={handleWrapMouseMove}
+        onMouseLeave={handleWrapMouseLeave}
+        onKeyDownCapture={(e) => {
+          if (!trigger) return;
+          if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+            setTrigger(null);
+            return;
+          }
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            setTrigger(null);
+            return;
+          }
+          if (totalPopoverItems === 0) return;
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            e.stopPropagation();
+            setSelectedIdx((i) => (i + 1) % totalPopoverItems);
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            e.stopPropagation();
+            setSelectedIdx((i) => (i - 1 + totalPopoverItems) % totalPopoverItems);
+          } else if (e.key === "Enter" || e.key === "Tab") {
+            e.preventDefault();
+            e.stopPropagation();
+            if (trigger.kind === "slash") {
+              const cmd = filteredSlash[selectedIdx] ?? filteredSlash[0];
+              if (cmd) executeSlash(cmd);
+            } else if (trigger.kind === "mention") {
+              if (selectedIdx < filteredMentions.length) {
+                insertMention(filteredMentions[selectedIdx]);
+              } else if (canQuickCreate) {
+                handleQuickCreateAndMention();
+              }
+            }
+          }
+        }}
+      >
+        {/* Anytype-Style Left Gutter Drag Handle */}
+        {hoveredHandle && (
+          <button
+            ref={handleBtnRef}
+            type="button"
+            className="editor-block-handle"
+            data-dragging={dragOverlay ? "true" : "false"}
+            data-menu-open={blockMenu?.idx === hoveredHandle.idx ? "true" : "false"}
+            style={{ top: hoveredHandle.top }}
+            title="Ziehen zum Verschieben · Klick für Aktionen (Alt+↑ / Alt+↓)"
+            aria-label="Block verschieben oder bearbeiten"
+            onPointerDown={handleGripPointerDown}
+            onPointerMove={handleGripPointerMove}
+            onPointerUp={(e) => finishGripPointer(e, false)}
+            onPointerCancel={(e) => finishGripPointer(e, true)}
+          >
+            <GripVertical size={15} />
+          </button>
+        )}
+
+        {/* Drag Source Highlight, Drop Line & Ghost Badge */}
+        {dragOverlay && (
+          <>
+            <div
+              className="editor-drag-source"
+              style={{
+                top: dragOverlay.sourceTop,
+                height: Math.max(22, dragOverlay.sourceHeight),
+              }}
+            />
+            {dragOverlay.targetSlot !== dragOverlay.sourceIdx &&
+              dragOverlay.targetSlot !== dragOverlay.sourceIdx + 1 && (
+                <div className="editor-drop-indicator" style={{ top: dragOverlay.indicatorY }} />
+              )}
+            <div className="editor-drag-ghost" style={{ top: dragOverlay.pointerY }}>
+              <GripVertical size={13} />
+              <span>{dragOverlay.label}</span>
+            </div>
+          </>
+        )}
+
+        {/* Block Action Popover (on handle click) */}
+        {blockMenu && (
+          <div
+            ref={blockMenuRef}
+            className="editor-block-menu"
+            role="menu"
+            style={{ top: blockMenu.top }}
+          >
+            <div className="editor-block-menu-label">{tx("Format ändern", "Change format")}</div>
+            <div className="editor-block-format-row">
+              {(
+                [
+                  { fmt: "paragraph", title: tx("Normaler Text", "Normal text"), icon: <Pilcrow size={13} /> },
+                  { fmt: "h1", title: tx("Überschrift 1", "Heading 1"), icon: <Heading1 size={13} /> },
+                  { fmt: "h2", title: tx("Überschrift 2", "Heading 2"), icon: <Heading2 size={13} /> },
+                  { fmt: "h3", title: tx("Überschrift 3", "Heading 3"), icon: <Heading3 size={13} /> },
+                  { fmt: "taskList", title: "Checkbox", icon: <CheckSquare size={13} /> },
+                  { fmt: "bulletList", title: tx("Liste", "List"), icon: <List size={13} /> },
+                  { fmt: "blockquote", title: tx("Zitat", "Quote"), icon: <Quote size={13} /> },
+                ] as const
+              ).map(({ fmt, title, icon }) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  className="editor-block-fmt-btn"
+                  title={title}
+                  aria-label={title}
+                  onClick={() => {
+                    focusFlatUnit(editor, blockMenu.idx);
+                    applyBlockFormat(editor, fmt);
+                    setBlockMenu(null);
+                    requestAnimationFrame(() => syncHandleToSelection(editor));
+                  }}
+                >
+                  {icon}
+                </button>
+              ))}
+            </div>
+            <div className="editor-block-menu-sep" />
+            <button
+              type="button"
+              role="menuitem"
+              className="editor-block-menu-item"
+              title={tx("Block kopieren (Umschalt+Klick: ausschneiden)", "Copy block (Shift+click: cut)")}
+              onClick={async (e) => {
+                const idx = blockMenu.idx;
+                const shouldCut = e.shiftKey;
+                const ok = await copyFlatUnitText(editor, idx);
+                setBlockMenu(null);
+                if (ok) {
+                  if (shouldCut) {
+                    deleteFlatUnit(editor, idx);
+                    editor.commands.focus();
+                    requestAnimationFrame(() => syncHandleToSelection(editor));
+                    triggerCopyFeedback(tx("Ausgeschnitten ✓", "Cut ✓"));
+                  } else {
+                    triggerCopyFeedback(tx("Kopiert ✓", "Copied ✓"));
+                  }
+                }
+              }}
+            >
+              <ClipboardCopy size={14} />
+              <span>{tx("Block kopieren", "Copy block")}</span>
+              {shortcutMap.blockCopy && (
+                <span className="kbd">{formatShortcutDisplay(shortcutMap.blockCopy, locale)}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="editor-block-menu-item"
+              title={tx("Block in Zwischenablage kopieren und aus der Notiz entfernen", "Copy block to clipboard and remove from note")}
+              onClick={async () => {
+                const idx = blockMenu.idx;
+                const ok = await copyFlatUnitText(editor, idx);
+                setBlockMenu(null);
+                if (ok) {
+                  deleteFlatUnit(editor, idx);
+                  editor.commands.focus();
+                  requestAnimationFrame(() => syncHandleToSelection(editor));
+                  triggerCopyFeedback(tx("Ausgeschnitten ✓", "Cut ✓"));
+                }
+              }}
+            >
+              <Scissors size={14} />
+              <span>{tx("Block ausschneiden", "Cut block")}</span>
+              {shortcutMap.blockCut && (
+                <span className="kbd">{formatShortcutDisplay(shortcutMap.blockCut, locale)}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="editor-block-menu-item"
+              disabled={blockMenu.idx <= 0}
+              onClick={() => {
+                moveFlatUnit(editor, blockMenu.idx, blockMenu.idx - 1);
+                setBlockMenu(null);
+                editor.commands.focus();
+                requestAnimationFrame(() => syncHandleToSelection(editor));
+              }}
+            >
+              <ArrowUp size={14} />
+              <span>{tx("Nach oben", "Move up")}</span>
+              {shortcutMap.blockMoveUp && (
+                <span className="kbd">{formatShortcutDisplay(shortcutMap.blockMoveUp, locale)}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="editor-block-menu-item"
+              disabled={blockMenu.idx >= blockMenu.totalUnits - 1}
+              onClick={() => {
+                moveFlatUnit(editor, blockMenu.idx, blockMenu.idx + 2);
+                setBlockMenu(null);
+                editor.commands.focus();
+                requestAnimationFrame(() => syncHandleToSelection(editor));
+              }}
+            >
+              <ArrowDown size={14} />
+              <span>{tx("Nach unten", "Move down")}</span>
+              {shortcutMap.blockMoveDown && (
+                <span className="kbd">{formatShortcutDisplay(shortcutMap.blockMoveDown, locale)}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="editor-block-menu-item"
+              onClick={() => {
+                duplicateFlatUnit(editor, blockMenu.idx);
+                setBlockMenu(null);
+                editor.commands.focus();
+                requestAnimationFrame(() => syncHandleToSelection(editor));
+              }}
+            >
+              <Copy size={14} />
+              <span>{tx("Duplizieren", "Duplicate")}</span>
+              {shortcutMap.blockDuplicate && (
+                <span className="kbd">{formatShortcutDisplay(shortcutMap.blockDuplicate, locale)}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="editor-block-menu-item editor-block-menu-danger"
+              onClick={() => {
+                deleteFlatUnit(editor, blockMenu.idx);
+                setBlockMenu(null);
+                editor.commands.focus();
+                requestAnimationFrame(() => syncHandleToSelection(editor));
+              }}
+            >
+              <Trash2 size={14} />
+              <span>{tx("Löschen", "Delete")}</span>
+              {shortcutMap.blockDelete && (
+                <span className="kbd">{formatShortcutDisplay(shortcutMap.blockDelete, locale)}</span>
+              )}
+            </button>
+          </div>
+        )}
+
+        <EditorContent editor={editor} />
+        <div
+          ref={editorEndRef}
+          className="editor-bottom-spacer"
+          title="Klicken zum Weiterschreiben am Ende"
+          onClick={() => focusWritableEnd(editor, false)}
+        />
+      </div>
+
+      {/* Anytype-Style Floating Slash / @-Mention Popover */}
+      {trigger && (
+        <div
+          className="editor-popover"
+          role="listbox"
+          aria-label={trigger.kind === "slash" ? "Befehle" : "Objekt verlinken"}
+          style={{ top: trigger.coords.top, left: trigger.coords.left }}
+        >
+          <div className="editor-popover-head">
+            {trigger.kind === "slash"
+              ? `Block einfügen${trigger.query ? ` · /${trigger.query}` : ""}`
+              : `Objekt verlinken${trigger.query ? ` · @${trigger.query}` : ""}`}
+          </div>
+
+          {trigger.kind === "slash" ? (
+            filteredSlash.length === 0 ? (
+              <div className="editor-popover-empty">Kein passender Befehl für „/{trigger.query}“</div>
+            ) : (
+              filteredSlash.map((cmd, idx) => (
+                <button
+                  key={cmd.id}
+                  type="button"
+                  className="editor-popover-item"
+                  data-selected={idx === selectedIdx}
+                  onMouseEnter={() => setSelectedIdx(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    executeSlash(cmd);
+                  }}
+                >
+                  <span className="editor-popover-icon">{cmd.icon}</span>
+                  <span className="editor-popover-text">
+                    <strong>{cmd.label}</strong>
+                    <small>{cmd.description}</small>
+                  </span>
+                </button>
+              ))
+            )
+          ) : (
+            <>
+              {filteredMentions.map((ent, idx) => (
+                <button
+                  key={ent.id}
+                  type="button"
+                  className="editor-popover-item"
+                  data-selected={idx === selectedIdx}
+                  onMouseEnter={() => setSelectedIdx(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    insertMention(ent);
+                  }}
+                >
+                  <span className="editor-popover-emoji">{ent.icon}</span>
+                  <span className="editor-popover-text">
+                    <strong>{ent.title}</strong>
+                    {ent.types.length > 0 && (
+                      <small>{ent.types.map((t) => `${t.icon} ${t.title}`).join(" · ")}</small>
+                    )}
+                  </span>
+                </button>
+              ))}
+              {canQuickCreate && (
+                <button
+                  type="button"
+                  className="editor-popover-item"
+                  data-selected={selectedIdx === filteredMentions.length}
+                  onMouseEnter={() => setSelectedIdx(filteredMentions.length)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handleQuickCreateAndMention();
+                  }}
+                >
+                  <span className="editor-popover-icon">
+                    <Plus size={15} />
+                  </span>
+                  <span className="editor-popover-text">
+                    <strong>
+                      {trigger.query.trim()
+                        ? tx(
+                            `„${trigger.query.trim()}“ neu anlegen & verlinken…`,
+                            `Create & link "${trigger.query.trim()}"…`,
+                          )
+                        : tx(
+                            "Neues Objekt anlegen & verlinken…",
+                            "Create & link new object…",
+                          )}
+                    </strong>
+                    <small>
+                      {tx(
+                        "Typ, Icon & Eigenschaften wählen",
+                        "Choose type, icon & properties",
+                      )}
+                    </small>
+                  </span>
+                </button>
+              )}
+              {filteredMentions.length === 0 && !canQuickCreate && (
+                <div className="editor-popover-empty">Keine weiteren Objekte gefunden</div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Inline Image Lightbox */}
+      <ModalDialog
+        open={Boolean(lightbox)}
+        onClose={() => setLightbox(null)}
+        title={lightbox ? lightbox.caption || lightbox.filename : ""}
+      >
+        {lightbox && (
+          <div className="dialog-body">
+            <img src={lightbox.src} alt={lightbox.caption || lightbox.filename} className="lightbox-img" />
+            {lightbox.caption && <div className="timeline-note">{lightbox.caption}</div>}
+          </div>
+        )}
+      </ModalDialog>
+
+      {/* Date & Time Insert Format Configuration Dialog */}
+      <ModalDialog
+        open={formatModalOpen}
+        onClose={() => setFormatModalOpen(false)}
+        title={tx("Datum- & Uhrzeit-Format", "Date & Time Format")}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const next: DateTimeInsertPrefs = {
+              datePattern: datePatternDraft.trim() || DEFAULT_DATETIME_PREFS.datePattern,
+              timePattern: timePatternDraft.trim() || DEFAULT_DATETIME_PREFS.timePattern,
+            };
+            setDateTimePrefs(next);
+            saveDateTimePrefs(next);
+            setFormatModalOpen(false);
+          }}
+        >
+          <div className="dialog-body">
+            <div className="field">
+              <label htmlFor="dt-date-pattern">{tx("Datumsformat", "Date format")}</label>
+              <input
+                id="dt-date-pattern"
+                className="input"
+                value={datePatternDraft}
+                onChange={(e) => setDatePatternDraft(e.target.value)}
+                placeholder={DEFAULT_DATETIME_PREFS.datePattern}
+              />
+              <div className="format-preview-line">
+                {tx("Vorschau", "Preview")}:{" "}
+                <strong>
+                  {formatDateTimePattern(
+                    new Date(),
+                    datePatternDraft.trim() || DEFAULT_DATETIME_PREFS.datePattern,
+                  )}
+                </strong>
+              </div>
+              <div className="type-pills">
+                {DATE_PRESETS.map((p) => (
+                  <button
+                    key={p.pattern}
+                    type="button"
+                    className={
+                      datePatternDraft === p.pattern ? "pill pill-active" : "pill pill-toggle"
+                    }
+                    onClick={() => setDatePatternDraft(p.pattern)}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="dt-time-pattern">{tx("Uhrzeitformat", "Time format")}</label>
+              <input
+                id="dt-time-pattern"
+                className="input"
+                value={timePatternDraft}
+                onChange={(e) => setTimePatternDraft(e.target.value)}
+                placeholder={DEFAULT_DATETIME_PREFS.timePattern}
+              />
+              <div className="format-preview-line">
+                {tx("Vorschau", "Preview")}:{" "}
+                <strong>
+                  {formatDateTimePattern(
+                    new Date(),
+                    timePatternDraft.trim() || DEFAULT_DATETIME_PREFS.timePattern,
+                  )}
+                </strong>
+              </div>
+              <div className="type-pills">
+                {TIME_PRESETS.map((p) => (
+                  <button
+                    key={p.pattern}
+                    type="button"
+                    className={
+                      timePatternDraft === p.pattern ? "pill pill-active" : "pill pill-toggle"
+                    }
+                    onClick={() => setTimePatternDraft(p.pattern)}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="format-tokens-hint">
+              {tx("Platzhalter", "Tokens")}: <code>dddd</code>, <code>ddd</code>,{" "}
+              <code>DD</code>, <code>MM</code>, <code>MMMM</code>, <code>YYYY</code>,{" "}
+              <code>HH</code>, <code>mm</code>, <code>ss</code>.{" "}
+              {tx("Fester Text in [eckigen Klammern].", "Literal text in [square brackets].")}
+            </div>
+          </div>
+          <div className="dialog-footer">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setDatePatternDraft(DEFAULT_DATETIME_PREFS.datePattern);
+                setTimePatternDraft(DEFAULT_DATETIME_PREFS.timePattern);
+              }}
+            >
+              {tx("Standard", "Default")}
+            </button>
+            <button type="button" className="btn" onClick={() => setFormatModalOpen(false)}>
+              {tx("Abbrechen", "Cancel")}
+            </button>
+            <button type="submit" className="btn btn-primary">
+              {tx("Speichern", "Save")}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* Hyperlink Editor, Converter & Options Dialog */}
+      <ModalDialog
+        open={linkDialogOpen}
+        onClose={() => setLinkDialogOpen(false)}
+        title={tx("Hyperlink & URL-Optionen", "Hyperlink & URL Options")}
+      >
+        <form onSubmit={applyLinkDialog}>
+          <div className="dialog-body">
+            <div className="field">
+              <label htmlFor="editor-link-url">{tx("URL / Zieladresse", "URL / Target address")}</label>
+              <input
+                id="editor-link-url"
+                className="input"
+                value={linkUrlDraft}
+                onChange={(e) => setLinkUrlDraft(e.target.value)}
+                placeholder="https://example.com or mailto:name@example.com"
+                autoFocus
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="editor-link-text">{tx("Anzeigetext (optional)", "Display text (optional)")}</label>
+              <input
+                id="editor-link-text"
+                className="input"
+                value={linkTextDraft}
+                onChange={(e) => setLinkTextDraft(e.target.value)}
+                placeholder={tx("Leer lassen, um die URL anzuzeigen", "Leave empty to show the URL")}
+              />
+            </div>
+
+            <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+              <button
+                type="submit"
+                className="btn btn-primary btn-sm"
+                disabled={!normalizeSafeHref(linkUrlDraft)}
+              >
+                <Link2 size={14} />
+                {activeLink ? tx("Link aktualisieren", "Update link") : tx("Link einfügen", "Insert link")}
+              </button>
+              {activeLink && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      api.openExternalUrl(activeLink.href).catch(() => {});
+                    }}
+                  >
+                    <ExternalLink size={14} />
+                    {tx("Öffnen", "Open")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={() => {
+                      removeActiveLink(linkDialogRange);
+                      setLinkDialogOpen(false);
+                    }}
+                  >
+                    <Unlink2 size={14} />
+                    {tx("Link entfernen", "Remove link")}
+                  </button>
+                </>
+              )}
+            </div>
+
+            <hr className="menubar-sep" style={{ margin: "0.25rem 0" }} />
+
+            <div className="field" style={{ gap: "0.5rem" }}>
+              <label>{tx("URLs in dieser Notiz umwandeln", "Convert URLs in this note")}</label>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={handleConvertPlainUrls}
+                >
+                  <Wand2 size={14} />
+                  {tx("Alle URLs in Links umwandeln", "Convert all plain URLs to links")}
+                </button>
+                {linkConvertFeedback && (
+                  <span style={{ fontSize: "0.8rem", color: "var(--accent)" }}>
+                    {linkConvertFeedback}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="link-options-group">
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={linksClickable}
+                  onChange={toggleLinksClickable}
+                />
+                <span>
+                  <strong>{tx("Hyperlinks per Klick direkt öffnen", "Open hyperlinks directly on click")}</strong>
+                  <small style={{ display: "block", color: "var(--text-muted)" }}>
+                    {tx(
+                      "Wenn deaktiviert, kannst du Links normal im Text bearbeiten; Strg+Klick oder die Link-Leiste öffnet sie weiterhin.",
+                      "When disabled, clicking edits the link text; Ctrl+Click or the link bar still opens it.",
+                    )}
+                  </small>
+                </span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={autoLinkPaste}
+                  onChange={toggleAutoLinkPaste}
+                />
+                <span>
+                  <strong>{tx("Eingefügte URLs automatisch in Links umwandeln", "Auto-link pasted URLs")}</strong>
+                  <small style={{ display: "block", color: "var(--text-muted)" }}>
+                    {tx(
+                      "Beim Einfügen (Strg+V) einer Web-Adresse wird diese direkt als klickbarer Link gesetzt.",
+                      "Automatically turns pasted web addresses into clickable links.",
+                    )}
+                  </small>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div className="dialog-footer">
+            <button type="button" className="btn" onClick={() => setLinkDialogOpen(false)}>
+              {tx("Schließen", "Close")}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+    </div>
+  );
+}

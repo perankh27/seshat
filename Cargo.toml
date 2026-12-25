@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/seshat-core", "crates/seshat-server", "src-tauri"]
+resolver = "2"

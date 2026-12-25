@@ -1,0 +1,736 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Calendar, ChevronDown, Plus, RotateCcw, Search, X } from "lucide-react";
+import { useI18n } from "../i18n";
+import type {
+  CreateEntityInput,
+  EntityKind,
+  EntityListItem,
+  EntityRefBadge,
+  PredicateDef,
+} from "../types";
+import { parseLocalizedNumber } from "../utils/format";
+import { getMonthOptions, getSmartPickerKind, getYearOptions } from "../utils/predicatePickers";
+import { EmojiPicker } from "./EmojiPicker";
+import { EntityPicker } from "./EntityPicker";
+import { ModalDialog } from "./ModalDialog";
+
+export interface InitialFactDraft {
+  predicateId: string;
+  valueNumber?: number;
+  valueText?: string;
+  valueBool?: boolean;
+  valueEntityId?: string;
+}
+
+interface NewEntityDialogProps {
+  open: boolean;
+  kind: EntityKind;
+  types: EntityRefBadge[];
+  predicates?: PredicateDef[];
+  entities?: EntityListItem[];
+  initialTypeIds?: string[];
+  initialTitle?: string;
+  prioritizedTypeIds?: string[];
+  submitLabel?: string;
+  onClose: () => void;
+  onCreate: (input: CreateEntityInput, initialFacts?: InitialFactDraft[]) => Promise<void>;
+}
+
+const QUICK_TYPE_LIMIT = 5;
+
+function predTypeIds(p: PredicateDef): string[] {
+  if (p.defaultForTypeIds && p.defaultForTypeIds.length > 0) return p.defaultForTypeIds;
+  return p.defaultForTypeId ? [p.defaultForTypeId] : [];
+}
+
+function toLocalIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function NewEntityDialog({
+  open,
+  kind,
+  types,
+  predicates = [],
+  entities = [],
+  initialTypeIds = [],
+  initialTitle = "",
+  prioritizedTypeIds = [],
+  submitLabel,
+  onClose,
+  onCreate,
+}: NewEntityDialogProps) {
+  const { locale, tx } = useI18n();
+  const monthNames = useMemo(() => getMonthOptions(locale), [locale]);
+  const defaultIcon = kind === "type" ? "🏷️" : "📄";
+  const [title, setTitle] = useState(initialTitle);
+  const [icon, setIcon] = useState(defaultIcon);
+  const [iconManuallyEdited, setIconManuallyEdited] = useState(false);
+  const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const [selectedTypes, setSelectedTypes] = useState<string[]>(initialTypeIds);
+  const [allTypesOpen, setAllTypesOpen] = useState(false);
+  const [typeQuery, setTypeQuery] = useState("");
+  const [extraPredIds, setExtraPredIds] = useState<string[]>([]);
+  const [propDrafts, setPropDrafts] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+
+  const typeSearchRef = useRef<HTMLInputElement>(null);
+
+  const now = useMemo(() => new Date(), [open]);
+  const currentYear = now.getFullYear();
+  const currentMonthIdx = now.getMonth();
+  const yearOptions = useMemo(() => getYearOptions(currentYear), [currentYear]);
+
+  useEffect(() => {
+    if (!open) return;
+    setTitle(initialTitle);
+    setSelectedTypes(initialTypeIds);
+    setTypeQuery("");
+    setAllTypesOpen(false);
+    setIconPickerOpen(false);
+    setExtraPredIds([]);
+    setPropDrafts({});
+    setIconManuallyEdited(false);
+    if (kind === "object" && initialTypeIds.length > 0) {
+      const matched = types.find((t) => t.id === initialTypeIds[0]);
+      setIcon(matched?.icon || "📄");
+    } else {
+      setIcon(kind === "type" ? "🏷️" : "📄");
+    }
+  }, [open, kind, initialTypeIds, initialTitle, types]);
+
+  useEffect(() => {
+    if (allTypesOpen) {
+      requestAnimationFrame(() => typeSearchRef.current?.focus());
+    }
+  }, [allTypesOpen]);
+
+  const typeUsageCount = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const ent of entities) {
+      for (const t of ent.types) {
+        counts.set(t.id, (counts.get(t.id) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [entities]);
+
+  const rankedTypes = useMemo(() => {
+    return [...types].sort((a, b) => {
+      const diff = (typeUsageCount.get(b.id) ?? 0) - (typeUsageCount.get(a.id) ?? 0);
+      if (diff !== 0) return diff;
+      return a.title.localeCompare(b.title, "de");
+    });
+  }, [types, typeUsageCount]);
+
+  // Single compact row: selected types first, then prioritized types (e.g. Task from checkbox), then most used.
+  const quickRowTypes = useMemo(() => {
+    const selectedSet = new Set(selectedTypes);
+    const chosen = selectedTypes
+      .map((id) => types.find((t) => t.id === id))
+      .filter((t): t is EntityRefBadge => Boolean(t));
+    const prio = prioritizedTypeIds
+      .filter((id) => !selectedSet.has(id))
+      .map((id) => types.find((t) => t.id === id))
+      .filter((t): t is EntityRefBadge => Boolean(t));
+    const takenIds = new Set([...selectedTypes, ...prio.map((t) => t.id)]);
+    const remainingSlots = Math.max(0, QUICK_TYPE_LIMIT - chosen.length - prio.length);
+    const topUnselected = rankedTypes
+      .filter((t) => !takenIds.has(t.id))
+      .slice(0, remainingSlots);
+    return [...chosen, ...prio, ...topUnselected];
+  }, [types, rankedTypes, selectedTypes, prioritizedTypeIds]);
+
+  const hasMoreTypes = types.length > quickRowTypes.length;
+
+  const filteredAllTypes = useMemo(() => {
+    const q = typeQuery.trim().toLowerCase();
+    const selectedSet = new Set(selectedTypes);
+    return rankedTypes
+      .filter((t) => !q || t.title.toLowerCase().includes(q))
+      .sort((a, b) => {
+        const aSel = selectedSet.has(a.id) ? 0 : 1;
+        const bSel = selectedSet.has(b.id) ? 0 : 1;
+        if (aSel !== bSel) return aSel - bSel;
+        const diff = (typeUsageCount.get(b.id) ?? 0) - (typeUsageCount.get(a.id) ?? 0);
+        if (diff !== 0) return diff;
+        return a.title.localeCompare(b.title, "de");
+      });
+  }, [rankedTypes, typeQuery, selectedTypes, typeUsageCount]);
+
+  const activePredicates = useMemo(() => {
+    if (kind !== "object") return [];
+    const selectedSet = new Set(selectedTypes);
+    const seen = new Set<string>();
+    const out: PredicateDef[] = [];
+    for (const p of predicates) {
+      if (predTypeIds(p).some((tid) => selectedSet.has(tid))) {
+        seen.add(p.id);
+        out.push(p);
+      }
+    }
+    for (const pid of extraPredIds) {
+      if (seen.has(pid)) continue;
+      const found = predicates.find((p) => p.id === pid);
+      if (found) {
+        seen.add(found.id);
+        out.push(found);
+      }
+    }
+    return out;
+  }, [kind, predicates, selectedTypes, extraPredIds]);
+
+  const addablePredicates = useMemo(() => {
+    if (kind !== "object") return [];
+    const activeIds = new Set(activePredicates.map((p) => p.id));
+    return predicates
+      .filter((p) => !activeIds.has(p.id))
+      .sort((a, b) => a.title.localeCompare(b.title, "de"));
+  }, [kind, predicates, activePredicates]);
+
+  const hasFillableDatePredicates = useMemo(() => {
+    return activePredicates.some((p) => {
+      if ((propDrafts[p.id] ?? "").trim() !== "") return false;
+      const picker = getSmartPickerKind(p);
+      return picker === "year" || picker === "month" || p.valueType === "date";
+    });
+  }, [activePredicates, propDrafts]);
+
+  const fillTodayDatePredicates = () => {
+    const todayIso = toLocalIsoDate(new Date());
+    setPropDrafts((prev) => {
+      const next = { ...prev };
+      for (const p of activePredicates) {
+        if ((next[p.id] ?? "").trim() !== "") continue;
+        const picker = getSmartPickerKind(p);
+        if (picker === "year") {
+          next[p.id] = String(currentYear);
+        } else if (picker === "month") {
+          next[p.id] =
+            p.valueType === "number" ? String(currentMonthIdx + 1) : monthNames[currentMonthIdx];
+        } else if (p.valueType === "date") {
+          next[p.id] = todayIso;
+        }
+      }
+      return next;
+    });
+  };
+
+  const toggleType = (id: string) => {
+    setSelectedTypes((prev) => {
+      const removing = prev.includes(id);
+      const next = removing ? prev.filter((x) => x !== id) : [...prev, id];
+
+      if (kind === "object" && !iconManuallyEdited) {
+        if (!removing) {
+          const added = types.find((t) => t.id === id);
+          if (added?.icon) setIcon(added.icon);
+        } else if (next.length > 0) {
+          const fallback = types.find((t) => t.id === next[0]);
+          setIcon(fallback?.icon || "📄");
+        } else {
+          setIcon("📄");
+        }
+      }
+
+      return next;
+    });
+  };
+
+  const resetIconToType = () => {
+    setIconManuallyEdited(false);
+    if (kind === "object" && selectedTypes.length > 0) {
+      const fallback = types.find((t) => t.id === selectedTypes[0]);
+      setIcon(fallback?.icon || "📄");
+    } else {
+      setIcon(defaultIcon);
+    }
+    setIconPickerOpen(false);
+  };
+
+  const setDraftValue = (predId: string, val: string) => {
+    setPropDrafts((prev) => ({ ...prev, [predId]: val }));
+  };
+
+  const handlePanelEscape = (closePanel: () => void) => (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closePanel();
+    }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || saving) return;
+    setSaving(true);
+    try {
+      const initialFacts: InitialFactDraft[] = [];
+      if (kind === "object") {
+        for (const p of activePredicates) {
+          const raw = (propDrafts[p.id] ?? "").trim();
+          if (!raw) continue;
+          if (p.valueType === "number") {
+            const num = parseLocalizedNumber(raw);
+            if (num !== null) {
+              initialFacts.push({ predicateId: p.id, valueNumber: num });
+            }
+          } else if (p.valueType === "boolean") {
+            if (raw === "true" || raw === "false") {
+              initialFacts.push({ predicateId: p.id, valueBool: raw === "true" });
+            }
+          } else if (p.valueType === "entity_ref") {
+            initialFacts.push({ predicateId: p.id, valueEntityId: raw });
+          } else {
+            initialFacts.push({ predicateId: p.id, valueText: raw });
+          }
+        }
+      }
+
+      await onCreate(
+        {
+          kind,
+          title: title.trim(),
+          icon: icon.trim() || defaultIcon,
+          typeIds: kind === "object" ? selectedTypes : undefined,
+        },
+        initialFacts.length > 0 ? initialFacts : undefined,
+      );
+      setTitle("");
+      setSelectedTypes([]);
+      setTypeQuery("");
+      setAllTypesOpen(false);
+      setIconPickerOpen(false);
+      setExtraPredIds([]);
+      setPropDrafts({});
+      setIconManuallyEdited(false);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const iconInheritedFromType =
+    kind === "object" && !iconManuallyEdited && selectedTypes.length > 0;
+  const filledPropCount = activePredicates.filter(
+    (p) => (propDrafts[p.id] ?? "").trim() !== "",
+  ).length;
+
+  return (
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      title={kind === "type" ? tx("Neuen Typ / Trait erstellen", "Create new type / trait") : tx("Neues Objekt erstellen", "Create new object")}
+      className="new-entity-dialog"
+    >
+      <form onSubmit={handleSubmit}>
+        <div className="dialog-body new-ent-body">
+          {/* Hero Row: Icon Picker Trigger + Name */}
+          <div className="new-ent-section">
+            <div className="new-ent-section-head">
+              <label htmlFor="new-ent-title" className="new-ent-label">
+                Name &amp; Icon
+              </label>
+              {iconInheritedFromType && (
+                <span className="new-ent-hint">{tx("Icon automatisch vom Typ", "Icon inherited from type")}</span>
+              )}
+            </div>
+            <div className="new-ent-hero-row">
+              <button
+                type="button"
+                className="new-ent-icon-trigger"
+                data-open={iconPickerOpen}
+                onClick={() => {
+                  setIconPickerOpen((prev) => !prev);
+                  setAllTypesOpen(false);
+                }}
+                aria-expanded={iconPickerOpen}
+                aria-label={tx("Icon auswählen", "Choose icon")}
+                title={
+                  iconInheritedFromType
+                    ? tx("Icon ändern (aktuell automatisch vom Typ)", "Change icon (currently inherited from type)")
+                    : tx("Icon ändern", "Change icon")
+                }
+              >
+                <span className="new-ent-icon-glyph">{icon || defaultIcon}</span>
+                <ChevronDown size={11} className="new-ent-icon-caret" />
+              </button>
+              <input
+                id="new-ent-title"
+                className="input new-ent-title-input"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={
+                  kind === "type"
+                    ? tx("z. B. Artikel, Verkäufer, Fahrzeug…", "e.g. Product, Vendor, Vehicle…")
+                    : tx("Name eingeben, z. B. Januar 2027, Projekt…", "Enter name, e.g. January 2027, Project…")
+                }
+                required
+                autoFocus
+                data-autofocus
+              />
+            </div>
+
+            {iconPickerOpen && (
+              <div
+                className="new-ent-popover-card"
+                onKeyDown={handlePanelEscape(() => setIconPickerOpen(false))}
+              >
+                <div className="new-ent-popover-head">
+                  <span className="new-ent-popover-title">{tx("Icon wählen", "Choose icon")}</span>
+                  <div className="new-ent-popover-actions">
+                    {kind === "object" && selectedTypes.length > 0 && iconManuallyEdited && (
+                      <button
+                        type="button"
+                        className="new-ent-inline-link"
+                        onClick={resetIconToType}
+                      >
+                        <RotateCcw size={12} />
+                        <span>{tx("Vom Typ", "From type")}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={tx("Icon-Auswahl schließen", "Close icon picker")}
+                      onClick={() => setIconPickerOpen(false)}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </div>
+                <EmojiPicker
+                  id="new-ent-icon"
+                  value={icon}
+                  autoFocusFilter
+                  onChange={(val) => {
+                    setIcon(val);
+                    setIconManuallyEdited(true);
+                  }}
+                  onPick={() => setIconPickerOpen(false)}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Single-Row Most-Used Types + Expandable Search Picker */}
+          {kind === "object" && types.length > 0 && (
+            <div className="new-ent-section">
+              <div className="new-ent-section-head">
+                <span className="new-ent-label">
+                  {tx("Typ", "Type")}
+                  {selectedTypes.length > 0 && (
+                    <span className="new-ent-count-badge">
+                      {tx(`${selectedTypes.length} gewählt`, `${selectedTypes.length} selected`)}
+                    </span>
+                  )}
+                </span>
+                {selectedTypes.length > 1 && (
+                  <button
+                    type="button"
+                    className="new-ent-inline-link"
+                    onClick={() => {
+                      setSelectedTypes([]);
+                      if (!iconManuallyEdited) setIcon("📄");
+                    }}
+                  >
+                    {tx("Auswahl leeren", "Clear selection")}
+                  </button>
+                )}
+              </div>
+
+              <div className="new-ent-type-row">
+                <div className="new-ent-type-strip" role="group" aria-label={tx("Häufigste Typen", "Most used types")}>
+                  {quickRowTypes.map((t) => {
+                    const active = selectedTypes.includes(t.id);
+                    const count = typeUsageCount.get(t.id) ?? 0;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className={active ? "pill pill-active" : "pill pill-toggle"}
+                        title={count > 0 ? `${t.title} (${count} ${tx("Objekte", "objects")})` : t.title}
+                        onClick={() => toggleType(t.id)}
+                      >
+                        <span>{t.icon}</span>
+                        <span>{t.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {(hasMoreTypes || allTypesOpen) && (
+                  <button
+                    type="button"
+                    className="new-ent-type-more-btn"
+                    data-open={allTypesOpen}
+                    aria-expanded={allTypesOpen}
+                    onClick={() => {
+                      setAllTypesOpen((prev) => {
+                        const next = !prev;
+                        if (!next) setTypeQuery("");
+                        return next;
+                      });
+                      setIconPickerOpen(false);
+                    }}
+                  >
+                    {allTypesOpen ? (
+                      <>
+                        <X size={13} />
+                        <span>{tx("Schließen", "Close")}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Search size={13} />
+                        <span>{tx(`Alle (${types.length})`, `All (${types.length})`)}</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {allTypesOpen && (
+                <div
+                  className="new-ent-popover-card"
+                  onKeyDown={handlePanelEscape(() => {
+                    setAllTypesOpen(false);
+                    setTypeQuery("");
+                  })}
+                >
+                  <div className="new-ent-type-search-wrap">
+                    <Search size={14} className="new-ent-search-icon" />
+                    <input
+                      ref={typeSearchRef}
+                      type="search"
+                      className="input new-ent-type-search-input"
+                      value={typeQuery}
+                      onChange={(e) => setTypeQuery(e.target.value)}
+                      placeholder={tx("Typ suchen (Mehrfachauswahl möglich)…", "Search types (multi-select)…")}
+                      aria-label={tx("Alle Typen filtern", "Filter all types")}
+                    />
+                  </div>
+                  <div className="new-ent-all-types-grid">
+                    {filteredAllTypes.length === 0 ? (
+                      <span className="new-ent-empty-hint">{tx("Keine passenden Typen gefunden.", "No matching types found.")}</span>
+                    ) : (
+                      filteredAllTypes.map((t) => {
+                        const active = selectedTypes.includes(t.id);
+                        const count = typeUsageCount.get(t.id) ?? 0;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            className={active ? "pill pill-active" : "pill pill-toggle"}
+                            title={count > 0 ? `${t.title} (${count} ${tx("Objekte", "objects")})` : t.title}
+                            onClick={() => toggleType(t.id)}
+                          >
+                            <span>{t.icon}</span>
+                            <span>{t.title}</span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Properties Grid with Smart Year/Month Pickers */}
+          {kind === "object" && (activePredicates.length > 0 || addablePredicates.length > 0) && (
+            <div className="new-ent-section new-ent-props-section">
+              <div className="new-ent-section-head">
+                <span className="new-ent-label">
+                  {tx("Eigenschaften", "Properties")}
+                  <span className="new-ent-hint-inline">
+                    {filledPropCount > 0
+                      ? tx(`· ${filledPropCount} ausgefüllt`, `· ${filledPropCount} filled`)
+                      : tx("· optional", "· optional")}
+                  </span>
+                </span>
+                {hasFillableDatePredicates && (
+                  <button
+                    type="button"
+                    className="new-ent-inline-link"
+                    onClick={fillTodayDatePredicates}
+                    title={tx("Aktuelles Jahr / Monat / Datum übernehmen", "Fill current year / month / date")}
+                  >
+                    <Calendar size={12} />
+                    <span>{tx("Heute einsetzen", "Fill today")}</span>
+                  </button>
+                )}
+              </div>
+
+              {activePredicates.length > 0 && (
+                <div className="new-ent-props-grid">
+                  {activePredicates.map((p) => {
+                    const val = propDrafts[p.id] ?? "";
+                    const isExtra = extraPredIds.includes(p.id);
+                    const smartPicker = getSmartPickerKind(p);
+                    const targetType = p.targetTypeId
+                      ? types.find((t) => t.id === p.targetTypeId) ?? null
+                      : null;
+                    const selectableEntities =
+                      p.valueType === "entity_ref"
+                        ? entities.filter((ent) =>
+                            p.targetTypeId
+                              ? ent.types.some((t) => t.id === p.targetTypeId)
+                              : true,
+                          )
+                        : [];
+
+                    return (
+                      <div key={p.id} className="new-ent-prop-field">
+                        <div className="new-ent-prop-field-head">
+                          <label
+                            htmlFor={`new-ent-prop-${p.id}`}
+                            className="new-ent-prop-label"
+                            title={p.title}
+                          >
+                            <span>{p.icon}</span>
+                            <span className="new-ent-prop-name">{p.title}</span>
+                            {p.unit && <span className="new-ent-prop-unit">({p.unit})</span>}
+                          </label>
+                          {isExtra && (
+                            <button
+                              type="button"
+                              className="new-ent-prop-remove"
+                              title={tx("Eigenschaft entfernen", "Remove property")}
+                              aria-label={tx(`${p.title} entfernen`, `Remove ${p.title}`)}
+                              onClick={() => {
+                                setExtraPredIds((prev) => prev.filter((id) => id !== p.id));
+                                setPropDrafts((prev) => {
+                                  const copy = { ...prev };
+                                  delete copy[p.id];
+                                  return copy;
+                                });
+                              }}
+                            >
+                              <X size={12} />
+                            </button>
+                          )}
+                        </div>
+
+                        {smartPicker === "year" ? (
+                          <select
+                            id={`new-ent-prop-${p.id}`}
+                            className="select new-ent-prop-input"
+                            value={val}
+                            onChange={(e) => setDraftValue(p.id, e.target.value)}
+                          >
+                            <option value="">{tx("— Jahr —", "— Year —")}</option>
+                            {yearOptions.map((y) => (
+                              <option key={y} value={String(y)}>
+                                {y === currentYear ? `${y} (${tx("aktuell", "current")})` : String(y)}
+                              </option>
+                            ))}
+                          </select>
+                        ) : smartPicker === "month" ? (
+                          <select
+                            id={`new-ent-prop-${p.id}`}
+                            className="select new-ent-prop-input"
+                            value={val}
+                            onChange={(e) => setDraftValue(p.id, e.target.value)}
+                          >
+                            <option value="">{tx("— Monat —", "— Month —")}</option>
+                            {monthNames.map((name, idx) => {
+                              const optVal = p.valueType === "number" ? String(idx + 1) : name;
+                              return (
+                                <option key={name} value={optVal}>
+                                  {idx === currentMonthIdx ? `${name} (${tx("aktuell", "current")})` : name}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        ) : p.valueType === "boolean" ? (
+                          <select
+                            id={`new-ent-prop-${p.id}`}
+                            className="select new-ent-prop-input"
+                            value={val}
+                            onChange={(e) => setDraftValue(p.id, e.target.value)}
+                          >
+                            <option value="">—</option>
+                            <option value="true">{tx("Ja", "Yes")}</option>
+                            <option value="false">{tx("Nein", "No")}</option>
+                          </select>
+                        ) : p.valueType === "entity_ref" ? (
+                          <EntityPicker
+                            id={`new-ent-prop-${p.id}`}
+                            className="new-ent-prop-input"
+                            entities={selectableEntities}
+                            value={val}
+                            onChange={(next) => setDraftValue(p.id, next)}
+                            placeholder={
+                              targetType
+                                ? tx(`— ${targetType.title} wählen —`, `— Choose ${targetType.title} —`)
+                                : tx("— Objekt wählen —", "— Choose object —")
+                            }
+                            emptyLabel={
+                              targetType
+                                ? tx(`Noch kein ${targetType.title} angelegt`, `No ${targetType.title} created yet`)
+                                : undefined
+                            }
+                            ariaLabel={tx(`${p.title} auswählen`, `Select ${p.title}`)}
+                          />
+                        ) : (
+                          <input
+                            id={`new-ent-prop-${p.id}`}
+                            className="input new-ent-prop-input"
+                            type={p.valueType === "date" ? "date" : "text"}
+                            inputMode={p.valueType === "number" ? "decimal" : "text"}
+                            value={val}
+                            onChange={(e) => setDraftValue(p.id, e.target.value)}
+                            placeholder={
+                              p.valueType === "number" && p.unit
+                                ? tx(`z. B. 12,5 ${p.unit}`, `e.g. 12.5 ${p.unit}`)
+                                : "Optional…"
+                            }
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {addablePredicates.length > 0 && (
+                <div className="new-ent-prop-add">
+                  <Plus size={13} className="new-ent-prop-add-icon" />
+                  <select
+                    className="select new-ent-prop-add-select"
+                    value=""
+                    aria-label={tx("Weitere Eigenschaft hinzufügen", "Add another property")}
+                    onChange={(e) => {
+                      const pid = e.target.value;
+                      if (pid) setExtraPredIds((prev) => [...prev, pid]);
+                    }}
+                  >
+                    <option value="">{tx("Weitere Eigenschaft hinzufügen…", "Add another property…")}</option>
+                    {addablePredicates.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.icon} {p.title}
+                        {p.unit ? ` (${p.unit})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="dialog-footer">
+          <button type="button" className="btn" onClick={onClose}>
+            {tx("Abbrechen", "Cancel")}
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={saving || !title.trim()}>
+            {saving ? tx("Lege an…", "Creating…") : submitLabel ?? tx("Anlegen", "Create")}
+          </button>
+        </div>
+      </form>
+    </ModalDialog>
+  );
+}

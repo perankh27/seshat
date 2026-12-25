@@ -1,0 +1,609 @@
+use std::sync::{Arc, Mutex};
+
+use seshat_core::db::SeshatDb;
+use seshat_core::import_anytype::{AnytypeImportInput, AnytypeImportResult, AnytypePreview};
+use seshat_core::models::{
+    AddAttachmentInput, AttachmentData, AttachmentMeta, CreateEntityInput, CreatePredicateInput,
+    Entity, EntityDetail, EntityRefBadge, Fact, JournalNoteEntry, PredicateDef,
+    QuickCapturePreview, RecordFactInput, SearchHit, TimelineEntry, TimelineFilter,
+    UpdateEntityInput, UpdatePredicateInput, WorkspaceOverview, ZipExportResult,
+};
+use seshat_core::sync::{HealthResponse, SyncConfig, SyncRunResult, SyncStatus};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::watch;
+
+use crate::sync_client::{self, SyncRuntimeState};
+
+pub struct AppState {
+    pub db: Arc<Mutex<SeshatDb>>,
+    pub sync_runtime: Arc<Mutex<SyncRuntimeState>>,
+    pub ws_restart_tx: watch::Sender<u64>,
+}
+
+fn lock_db<'a>(
+    state: &'a State<'_, AppState>,
+) -> Result<std::sync::MutexGuard<'a, SeshatDb>, String> {
+    state.db.lock().map_err(|e| format!("DB lock error: {e}"))
+}
+
+#[tauri::command]
+pub fn get_workspace_overview(state: State<'_, AppState>) -> Result<WorkspaceOverview, String> {
+    lock_db(&state)?
+        .workspace_overview()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_entity_detail(
+    state: State<'_, AppState>,
+    entity_id: String,
+) -> Result<EntityDetail, String> {
+    lock_db(&state)?
+        .get_entity_detail(&entity_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn create_entity(
+    state: State<'_, AppState>,
+    input: CreateEntityInput,
+) -> Result<Entity, String> {
+    lock_db(&state)?
+        .create_entity(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_entity(
+    state: State<'_, AppState>,
+    input: UpdateEntityInput,
+) -> Result<Entity, String> {
+    lock_db(&state)?
+        .update_entity(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_entity_archived(
+    state: State<'_, AppState>,
+    entity_id: String,
+    archived: bool,
+) -> Result<Entity, String> {
+    lock_db(&state)?
+        .set_entity_archived(&entity_id, archived)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_entity(state: State<'_, AppState>, entity_id: String) -> Result<(), String> {
+    lock_db(&state)?
+        .delete_entity(&entity_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn toggle_entity_type(
+    state: State<'_, AppState>,
+    entity_id: String,
+    type_id: String,
+) -> Result<Vec<EntityRefBadge>, String> {
+    lock_db(&state)?
+        .toggle_entity_type(&entity_id, &type_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn create_predicate(
+    state: State<'_, AppState>,
+    input: CreatePredicateInput,
+) -> Result<PredicateDef, String> {
+    lock_db(&state)?
+        .create_predicate(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_predicate(
+    state: State<'_, AppState>,
+    input: UpdatePredicateInput,
+) -> Result<PredicateDef, String> {
+    lock_db(&state)?
+        .update_predicate(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn record_fact(state: State<'_, AppState>, input: RecordFactInput) -> Result<Fact, String> {
+    lock_db(&state)?
+        .record_fact(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_fact_note(
+    state: State<'_, AppState>,
+    fact_id: String,
+    note: Option<String>,
+) -> Result<Fact, String> {
+    lock_db(&state)?
+        .update_fact_note(&fact_id, note)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn retract_fact(state: State<'_, AppState>, fact_id: String) -> Result<(), String> {
+    lock_db(&state)?
+        .retract_fact(&fact_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_timeline(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<TimelineEntry>, String> {
+    lock_db(&state)?
+        .list_timeline(limit.unwrap_or(100))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_timeline_filtered(
+    state: State<'_, AppState>,
+    filter: TimelineFilter,
+) -> Result<Vec<TimelineEntry>, String> {
+    lock_db(&state)?
+        .list_timeline_filtered(filter)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_journal_notes(
+    state: State<'_, AppState>,
+    from: String,
+    to: String,
+) -> Result<Vec<JournalNoteEntry>, String> {
+    lock_db(&state)?
+        .list_journal_notes(&from, &to)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn search_workspace(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+    type_id: Option<String>,
+) -> Result<Vec<SearchHit>, String> {
+    lock_db(&state)?
+        .search_workspace_filtered(&query, limit.unwrap_or(40), type_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn add_attachment(
+    state: State<'_, AppState>,
+    input: AddAttachmentInput,
+) -> Result<AttachmentMeta, String> {
+    lock_db(&state)?
+        .add_attachment(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_attachment_data(
+    state: State<'_, AppState>,
+    attachment_id: String,
+) -> Result<AttachmentData, String> {
+    lock_db(&state)?
+        .get_attachment_data(&attachment_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_attachment(
+    state: State<'_, AppState>,
+    attachment_id: String,
+) -> Result<(), String> {
+    lock_db(&state)?
+        .delete_attachment(&attachment_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn export_workspace_json(state: State<'_, AppState>) -> Result<String, String> {
+    lock_db(&state)?
+        .export_workspace_json()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn export_workspace_zip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target_path: Option<String>,
+) -> Result<ZipExportResult, String> {
+    let dest = match target_path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        Some(custom) => {
+            if let Some(rest) = custom.strip_prefix("~/") {
+                if let Ok(home) = std::env::var("HOME") {
+                    std::path::PathBuf::from(home).join(rest)
+                } else {
+                    std::path::PathBuf::from(custom)
+                }
+            } else {
+                std::path::PathBuf::from(custom)
+            }
+        }
+        None => {
+            let base_dir = app
+                .path()
+                .download_dir()
+                .or_else(|_| app.path().app_data_dir())
+                .unwrap_or_else(|_| std::env::temp_dir());
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            let mut candidate = base_dir.join(format!("seshat-vollbackup-{today}.zip"));
+            let mut suffix = 2u32;
+            while candidate.exists() && suffix < 1000 {
+                candidate = base_dir.join(format!("seshat-vollbackup-{today}-{suffix}.zip"));
+                suffix += 1;
+            }
+            candidate
+        }
+    };
+
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        guard
+            .export_workspace_zip_to_path(&dest)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker error: {e}"))?
+}
+
+#[tauri::command]
+pub fn export_entity_markdown(
+    state: State<'_, AppState>,
+    entity_id: String,
+) -> Result<String, String> {
+    lock_db(&state)?
+        .export_entity_markdown(&entity_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn export_facts_csv(
+    state: State<'_, AppState>,
+    entity_id: Option<String>,
+    predicate_id: Option<String>,
+) -> Result<String, String> {
+    lock_db(&state)?
+        .export_facts_csv(entity_id.as_deref(), predicate_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn preview_quick_capture(
+    state: State<'_, AppState>,
+    raw: String,
+) -> Result<QuickCapturePreview, String> {
+    lock_db(&state)?
+        .preview_quick_capture(&raw)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn commit_quick_capture(
+    state: State<'_, AppState>,
+    raw: String,
+) -> Result<TimelineEntry, String> {
+    lock_db(&state)?
+        .commit_quick_capture(&raw)
+        .map_err(|e| e.to_string())
+}
+
+// ==================== Sync Commands ====================
+
+#[tauri::command]
+pub fn get_sync_status(state: State<'_, AppState>) -> Result<SyncStatus, String> {
+    let (last_error, active_endpoint) = state
+        .sync_runtime
+        .lock()
+        .map(|rt| (rt.last_error.clone(), rt.active_endpoint.clone()))
+        .unwrap_or((None, None));
+    lock_db(&state)?
+        .get_sync_status(last_error, active_endpoint)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn save_sync_config(
+    state: State<'_, AppState>,
+    config: SyncConfig,
+) -> Result<SyncStatus, String> {
+    lock_db(&state)?
+        .save_sync_config(&config)
+        .map_err(|e| e.to_string())?;
+    if let Ok(mut rt) = state.sync_runtime.lock() {
+        rt.last_error = None;
+    }
+    let next = *state.ws_restart_tx.borrow() + 1;
+    let _ = state.ws_restart_tx.send(next);
+    get_sync_status(state)
+}
+
+#[tauri::command]
+pub async fn test_sync_connection(
+    state: State<'_, AppState>,
+    config: Option<SyncConfig>,
+) -> Result<HealthResponse, String> {
+    let cfg = match config {
+        Some(mut c) => {
+            if c.token.trim().is_empty() {
+                let stored = lock_db(&state)?
+                    .get_sync_config()
+                    .map_err(|e| e.to_string())?;
+                c.token = stored.token;
+            }
+            c
+        }
+        None => lock_db(&state)?
+            .get_sync_config()
+            .map_err(|e| e.to_string())?,
+    };
+    sync_client::test_connection(&cfg).await
+}
+
+#[tauri::command]
+pub async fn trigger_sync(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SyncRunResult, String> {
+    sync_client::run_sync(
+        state.db.clone(),
+        state.sync_runtime.clone(),
+        Some(app),
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn seed_demo_data(state: State<'_, AppState>, locale: Option<String>) -> Result<(), String> {
+    let guard = lock_db(&state)?;
+    seshat_core::seed::seed_demo_data_for_locale(&guard, locale.as_deref().unwrap_or("de"))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn preview_anytype_export(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<AnytypePreview, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        guard
+            .preview_anytype_export_with_progress(&path, |prog| {
+                let _ = app.emit("anytype-import-progress", &prog);
+            })
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn import_anytype_export(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: AnytypeImportInput,
+) -> Result<AnytypeImportResult, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        guard
+            .import_anytype_export_with_progress(input, |prog| {
+                let _ = app.emit("anytype-import-progress", &prog);
+            })
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker error: {e}"))?
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:"))
+    {
+        return Err("Nur http://, https:// und mailto:-Links sind erlaubt.".into());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Konnte Link nicht öffnen: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Konnte Link nicht öffnen: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|e| format!("Konnte Link nicht öffnen: {e}"))?;
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
+    Err("Externes Öffnen wird auf dieser Plattform im Browser behandelt.".into())
+}
+
+#[tauri::command]
+pub async fn get_nextcloud_birthday_status(
+    state: State<'_, AppState>,
+    entity_id: String,
+) -> Result<sync_client::NextcloudBirthdayStatus, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::get_nextcloud_birthday_status(&cfg, &entity_id).await
+}
+
+#[tauri::command]
+pub async fn sync_nextcloud_birthday(
+    state: State<'_, AppState>,
+    entity_id: String,
+    date: Option<String>,
+    title: Option<String>,
+    type_names: Option<Vec<String>>,
+) -> Result<sync_client::NextcloudBirthdayStatus, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    let req = sync_client::SyncBirthdayRequest {
+        date,
+        title,
+        type_names,
+    };
+    sync_client::sync_nextcloud_birthday(&cfg, &entity_id, &req).await
+}
+
+#[tauri::command]
+pub async fn delete_nextcloud_birthday(
+    state: State<'_, AppState>,
+    entity_id: String,
+) -> Result<sync_client::NextcloudBirthdayStatus, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::delete_nextcloud_birthday(&cfg, &entity_id).await
+}
+
+#[tauri::command]
+pub async fn sync_journal_nextcloud_tasks(
+    state: State<'_, AppState>,
+) -> Result<sync_client::JournalTaskSyncResult, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::sync_journal_nextcloud_tasks(&cfg).await
+}
+
+#[tauri::command]
+pub async fn get_nextcloud_tasks(
+    state: State<'_, AppState>,
+) -> Result<sync_client::NextcloudTasksOverview, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::get_nextcloud_tasks(&cfg).await
+}
+
+#[tauri::command]
+pub async fn toggle_nextcloud_task(
+    state: State<'_, AppState>,
+    href: String,
+    completed: bool,
+    linked_entity_id: Option<String>,
+) -> Result<sync_client::ToggleNextcloudTaskResult, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    let req = sync_client::ToggleNextcloudTaskRequest {
+        href,
+        completed,
+        linked_entity_id,
+    };
+    sync_client::toggle_nextcloud_task(&cfg, &req).await
+}
+
+#[tauri::command]
+pub async fn batch_toggle_nextcloud_tasks(
+    state: State<'_, AppState>,
+    items: Vec<sync_client::ToggleNextcloudTaskRequest>,
+) -> Result<sync_client::BatchToggleNextcloudTasksResult, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    let req = sync_client::BatchToggleNextcloudTasksRequest { items };
+    sync_client::batch_toggle_nextcloud_tasks(&cfg, &req).await
+}
+
+#[tauri::command]
+pub async fn reschedule_nextcloud_tasks(
+    state: State<'_, AppState>,
+    items: Vec<sync_client::RescheduleTaskEntry>,
+) -> Result<sync_client::RescheduleNextcloudTasksResult, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    let req = sync_client::RescheduleNextcloudTasksRequest { items };
+    sync_client::reschedule_nextcloud_tasks(&cfg, &req).await
+}
+
+#[tauri::command]
+pub async fn get_assistant_status(
+    state: State<'_, AppState>,
+) -> Result<sync_client::AssistantStatus, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::get_assistant_status(&cfg).await
+}
+
+#[tauri::command]
+pub async fn chat_with_assistant(
+    state: State<'_, AppState>,
+    req: sync_client::AssistantChatRequest,
+) -> Result<sync_client::AssistantChatResponse, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::chat_with_assistant(&cfg, &req).await
+}
+
+#[tauri::command]
+pub async fn get_server_settings(
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::get_server_settings(&cfg).await
+}
+
+#[tauri::command]
+pub async fn update_server_settings(
+    state: State<'_, AppState>,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::update_server_settings(&cfg, &payload).await
+}
+
+#[tauri::command]
+pub async fn test_server_integration(
+    state: State<'_, AppState>,
+    kind: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::test_server_integration(&cfg, &kind).await
+}

@@ -1,0 +1,651 @@
+import { invoke } from "@tauri-apps/api/core";
+import { getLocale } from "./i18n";
+import type {
+  AddAttachmentInput,
+  AnytypeImportInput,
+  AnytypeImportResult,
+  AnytypePreview,
+  AssistantChatRequest,
+  AssistantChatResponse,
+  AssistantStatus,
+  AttachmentData,
+  AttachmentMeta,
+  CreateEntityInput,
+  CreatePredicateInput,
+  BatchToggleNextcloudTasksResult,
+  Entity,
+  EntityDetail,
+  EntityRefBadge,
+  Fact,
+  HealthResponse,
+  IntegrationTestResult,
+  JournalNoteEntry,
+  JournalTaskSyncResult,
+  NextcloudBirthdayStatus,
+  NextcloudTasksOverview,
+  PredicateDef,
+  PublicServerSettings,
+  QuickCapturePreview,
+  RecordFactInput,
+  RescheduleNextcloudTasksResult,
+  RescheduleTaskEntry,
+  SearchHit,
+  SyncConfig,
+  SyncRunResult,
+  SyncStatus,
+  TimelineEntry,
+  TimelineFilter,
+  ToggleNextcloudTaskResult,
+  UpdateEntityInput,
+  UpdatePredicateInput,
+  UpdateServerSettingsInput,
+  WorkspaceOverview,
+  ZipExportResult,
+} from "./types";
+
+const WEB_TOKEN_KEY = "seshat_web_token";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function getWebToken(): string {
+  try {
+    return localStorage.getItem(WEB_TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setWebToken(token: string): void {
+  try {
+    localStorage.setItem(WEB_TOKEN_KEY, token.trim());
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearWebToken(): void {
+  try {
+    localStorage.removeItem(WEB_TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export class WebAuthError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "WebAuthError";
+    this.status = status;
+  }
+}
+
+async function webFetchRaw(path: string, init: RequestInit = {}, tokenOverride?: string): Promise<Response> {
+  const token = (tokenOverride ?? getWebToken()).trim();
+  const headers = new Headers(init.headers);
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const resp = await fetch(path, { ...init, headers });
+  if (resp.status === 401 || resp.status === 503) {
+    let msg =
+      resp.status === 401
+        ? "Ungültiger oder fehlender Sync-Token."
+        : "Server-Token ist nicht konfiguriert (503).";
+    try {
+      const body = (await resp.json()) as { error?: string };
+      if (body.error) msg = body.error;
+    } catch {
+      // ignore parse error
+    }
+    throw new WebAuthError(resp.status, msg);
+  }
+  if (!resp.ok) {
+    let msg = `HTTP ${resp.status}`;
+    try {
+      const body = (await resp.json()) as { error?: string };
+      if (body.error) msg = body.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return resp;
+}
+
+async function webFetch<T>(path: string, init: RequestInit = {}, tokenOverride?: string): Promise<T> {
+  const resp = await webFetchRaw(path, init, tokenOverride);
+  if (resp.status === 204) {
+    return undefined as T;
+  }
+  return (await resp.json()) as T;
+}
+
+async function webFetchText(path: string, init: RequestInit = {}): Promise<string> {
+  const resp = await webFetchRaw(path, init);
+  return await resp.text();
+}
+
+export function connectWebLiveSocket(onUpdate: () => void): () => void {
+  if (isTauriRuntime()) return () => {};
+  let closed = false;
+  let ws: WebSocket | null = null;
+  let retryTimer: number | null = null;
+  let backoffMs = 2000;
+
+  const connect = () => {
+    if (closed) return;
+    const token = getWebToken().trim();
+    if (!token) return;
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const url = `${proto}//${window.location.host}/api/v1/sync/ws?token=${encodeURIComponent(token)}`;
+    ws = new WebSocket(url);
+    ws.onopen = () => {
+      backoffMs = 2000;
+    };
+    ws.onmessage = () => {
+      onUpdate();
+    };
+    ws.onclose = () => {
+      if (closed) return;
+      retryTimer = window.setTimeout(connect, backoffMs);
+      backoffMs = Math.min(backoffMs * 2, 30_000);
+    };
+    ws.onerror = () => {
+      ws?.close();
+    };
+  };
+
+  connect();
+
+  return () => {
+    closed = true;
+    if (retryTimer) window.clearTimeout(retryTimer);
+    ws?.close();
+  };
+}
+
+export const api = {
+  async verifyWebToken(token: string): Promise<WorkspaceOverview> {
+    return webFetch<WorkspaceOverview>("/api/v1/web/overview", {}, token);
+  },
+
+  getWorkspaceOverview(): Promise<WorkspaceOverview> {
+    if (isTauriRuntime()) return invoke<WorkspaceOverview>("get_workspace_overview");
+    return webFetch<WorkspaceOverview>("/api/v1/web/overview");
+  },
+
+  getEntityDetail(entityId: string): Promise<EntityDetail> {
+    if (isTauriRuntime()) return invoke<EntityDetail>("get_entity_detail", { entityId });
+    return webFetch<EntityDetail>(`/api/v1/web/entities/${encodeURIComponent(entityId)}`);
+  },
+
+  createEntity(input: CreateEntityInput): Promise<Entity> {
+    if (isTauriRuntime()) return invoke<Entity>("create_entity", { input });
+    return webFetch<Entity>("/api/v1/web/entities", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateEntity(input: UpdateEntityInput): Promise<Entity> {
+    if (isTauriRuntime()) return invoke<Entity>("update_entity", { input });
+    return webFetch<Entity>(`/api/v1/web/entities/${encodeURIComponent(input.id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  },
+
+  setEntityArchived(entityId: string, archived: boolean): Promise<Entity> {
+    if (isTauriRuntime()) return invoke<Entity>("set_entity_archived", { entityId, archived });
+    return webFetch<Entity>(`/api/v1/web/entities/${encodeURIComponent(entityId)}/archive`, {
+      method: "POST",
+      body: JSON.stringify({ archived }),
+    });
+  },
+
+  deleteEntity(entityId: string): Promise<void> {
+    if (isTauriRuntime()) return invoke<void>("delete_entity", { entityId });
+    return webFetch<void>(`/api/v1/web/entities/${encodeURIComponent(entityId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  toggleEntityType(entityId: string, typeId: string): Promise<EntityRefBadge[]> {
+    if (isTauriRuntime()) return invoke<EntityRefBadge[]>("toggle_entity_type", { entityId, typeId });
+    return webFetch<EntityRefBadge[]>(
+      `/api/v1/web/entities/${encodeURIComponent(entityId)}/types/${encodeURIComponent(typeId)}`,
+      { method: "POST" },
+    );
+  },
+
+  createPredicate(input: CreatePredicateInput): Promise<PredicateDef> {
+    if (isTauriRuntime()) return invoke<PredicateDef>("create_predicate", { input });
+    return webFetch<PredicateDef>("/api/v1/web/predicates", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  updatePredicate(input: UpdatePredicateInput): Promise<PredicateDef> {
+    if (isTauriRuntime()) return invoke<PredicateDef>("update_predicate", { input });
+    return webFetch<PredicateDef>(`/api/v1/web/predicates/${encodeURIComponent(input.id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  },
+
+  recordFact(input: RecordFactInput): Promise<Fact> {
+    if (isTauriRuntime()) return invoke<Fact>("record_fact", { input });
+    return webFetch<Fact>("/api/v1/web/facts", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateFactNote(factId: string, note: string | null): Promise<Fact> {
+    if (isTauriRuntime()) return invoke<Fact>("update_fact_note", { factId, note });
+    return webFetch<Fact>(`/api/v1/web/facts/${encodeURIComponent(factId)}/note`, {
+      method: "PUT",
+      body: JSON.stringify({ note }),
+    });
+  },
+
+  retractFact(factId: string): Promise<void> {
+    if (isTauriRuntime()) return invoke<void>("retract_fact", { factId });
+    return webFetch<void>(`/api/v1/web/facts/${encodeURIComponent(factId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  listTimeline(limit = 100): Promise<TimelineEntry[]> {
+    if (isTauriRuntime()) return invoke<TimelineEntry[]>("list_timeline", { limit });
+    return webFetch<TimelineEntry[]>(`/api/v1/web/timeline?limit=${limit}`);
+  },
+
+  listTimelineFiltered(filter: TimelineFilter): Promise<TimelineEntry[]> {
+    if (isTauriRuntime()) return invoke<TimelineEntry[]>("list_timeline_filtered", { filter });
+    const params = new URLSearchParams();
+    if (filter.entityId) params.set("entity_id", filter.entityId);
+    if (filter.predicateId) params.set("predicate_id", filter.predicateId);
+    if (filter.from) params.set("from", filter.from);
+    if (filter.to) params.set("to", filter.to);
+    if (filter.query) params.set("q", filter.query);
+    if (filter.limit) params.set("limit", String(filter.limit));
+    return webFetch<TimelineEntry[]>(`/api/v1/web/timeline?${params.toString()}`);
+  },
+
+  listJournalNotes(from: string, to: string): Promise<JournalNoteEntry[]> {
+    if (isTauriRuntime()) {
+      return invoke<JournalNoteEntry[]>("list_journal_notes", { from, to });
+    }
+    const params = new URLSearchParams();
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    return webFetch<JournalNoteEntry[]>(`/api/v1/web/journal/notes?${params.toString()}`);
+  },
+
+  searchWorkspace(query: string, limit = 40, typeId?: string): Promise<SearchHit[]> {
+    const cleanTypeId = typeId?.trim() || undefined;
+    if (isTauriRuntime()) {
+      return invoke<SearchHit[]>("search_workspace", {
+        query,
+        limit,
+        typeId: cleanTypeId ?? null,
+      });
+    }
+    const qs = new URLSearchParams({ q: query, limit: String(limit) });
+    if (cleanTypeId) qs.set("typeId", cleanTypeId);
+    return webFetch<SearchHit[]>(`/api/v1/web/search?${qs.toString()}`);
+  },
+
+  addAttachment(input: AddAttachmentInput): Promise<AttachmentMeta> {
+    if (isTauriRuntime()) return invoke<AttachmentMeta>("add_attachment", { input });
+    return webFetch<AttachmentMeta>(
+      `/api/v1/web/entities/${encodeURIComponent(input.entityId)}/attachments`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  getAttachmentData(attachmentId: string): Promise<AttachmentData> {
+    if (isTauriRuntime()) return invoke<AttachmentData>("get_attachment_data", { attachmentId });
+    return webFetch<AttachmentData>(
+      `/api/v1/web/attachments/${encodeURIComponent(attachmentId)}/data`,
+    );
+  },
+
+  getWebAttachmentUrl(attachmentId: string): string {
+    const token = encodeURIComponent(getWebToken().trim());
+    return `/api/v1/web/attachments/${encodeURIComponent(attachmentId)}?token=${token}`;
+  },
+
+  deleteAttachment(attachmentId: string): Promise<void> {
+    if (isTauriRuntime()) return invoke<void>("delete_attachment", { attachmentId });
+    return webFetch<void>(`/api/v1/web/attachments/${encodeURIComponent(attachmentId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  exportWorkspaceJson(): Promise<string> {
+    if (isTauriRuntime()) return invoke<string>("export_workspace_json");
+    return webFetchText("/api/v1/web/export/json");
+  },
+
+  async exportWorkspaceZip(targetPath?: string): Promise<ZipExportResult> {
+    if (isTauriRuntime()) {
+      return invoke<ZipExportResult>("export_workspace_zip", {
+        targetPath: targetPath?.trim() ? targetPath.trim() : null,
+      });
+    }
+    const token = getWebToken();
+    const res = await fetch("/api/v1/web/export/zip", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (res.status === 401 || res.status === 503) {
+      const txt = await res.text().catch(() => "");
+      throw new WebAuthError(
+        res.status,
+        txt || "Ungültiges Sync-Token oder Server nicht freigegeben.",
+      );
+    }
+    if (!res.ok) {
+      const txt = await res.text().catch(() => res.statusText);
+      throw new Error(txt || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get("content-disposition") ?? "";
+    const match = /filename="([^"]+)"/.exec(disp);
+    const filename = match?.[1] ?? `seshat-vollbackup-${new Date().toISOString().slice(0, 10)}.zip`;
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+    return {
+      path: filename,
+      sizeBytes: blob.size,
+      entityCount: Number(res.headers.get("x-seshat-entities") ?? "0") || 0,
+      archivedEntityCount: 0,
+      factCount: Number(res.headers.get("x-seshat-facts") ?? "0") || 0,
+      attachmentCount: Number(res.headers.get("x-seshat-attachments") ?? "0") || 0,
+      attachmentBytes: 0,
+    };
+  },
+
+  exportEntityMarkdown(entityId: string): Promise<string> {
+    if (isTauriRuntime()) return invoke<string>("export_entity_markdown", { entityId });
+    return webFetchText(`/api/v1/web/export/markdown/${encodeURIComponent(entityId)}`);
+  },
+
+  exportFactsCsv(entityId?: string, predicateId?: string): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>("export_facts_csv", {
+        entityId: entityId ?? null,
+        predicateId: predicateId ?? null,
+      });
+    }
+    const params = new URLSearchParams();
+    if (entityId) params.set("entity_id", entityId);
+    if (predicateId) params.set("predicate_id", predicateId);
+    const qs = params.toString();
+    return webFetchText(`/api/v1/web/export/csv${qs ? `?${qs}` : ""}`);
+  },
+
+  previewQuickCapture(raw: string): Promise<QuickCapturePreview> {
+    if (isTauriRuntime()) return invoke<QuickCapturePreview>("preview_quick_capture", { raw });
+    return webFetch<QuickCapturePreview>(
+      `/api/v1/web/quick-capture/preview?raw=${encodeURIComponent(raw)}`,
+    );
+  },
+
+  commitQuickCapture(raw: string): Promise<TimelineEntry> {
+    if (isTauriRuntime()) return invoke<TimelineEntry>("commit_quick_capture", { raw });
+    return webFetch<TimelineEntry>("/api/v1/web/quick-capture/commit", {
+      method: "POST",
+      body: JSON.stringify({ raw }),
+    });
+  },
+
+  getSyncStatus(): Promise<SyncStatus> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({
+        deviceId: "web-client",
+        serverUrl: window.location.origin,
+        lanUrl: "",
+        hasToken: Boolean(getWebToken()),
+        autoSync: true,
+        pendingOps: 0,
+        lastPulledSeq: 0,
+        lastSyncAt: null,
+        lastError: null,
+        activeEndpoint: window.location.origin,
+      });
+    }
+    return invoke<SyncStatus>("get_sync_status");
+  },
+
+  saveSyncConfig(config: SyncConfig): Promise<SyncStatus> {
+    if (!isTauriRuntime()) {
+      return Promise.reject(new Error("Im Web-Modus direkt mit dem Server verbunden."));
+    }
+    return invoke<SyncStatus>("save_sync_config", { config });
+  },
+
+  testSyncConnection(config?: SyncConfig): Promise<HealthResponse> {
+    if (!isTauriRuntime()) {
+      return webFetch<HealthResponse>("/health");
+    }
+    return invoke<HealthResponse>("test_sync_connection", { config: config ?? null });
+  },
+
+  triggerSync(): Promise<SyncRunResult> {
+    if (!isTauriRuntime()) {
+      return Promise.reject(new Error("Im Web-Modus immer live synchronisiert."));
+    }
+    return invoke<SyncRunResult>("trigger_sync");
+  },
+
+  seedDemoData(locale: string = getLocale()): Promise<void> {
+    if (!isTauriRuntime()) {
+      return Promise.resolve();
+    }
+    return invoke<void>("seed_demo_data", { locale });
+  },
+
+  previewAnytypeExport(path: string): Promise<AnytypePreview> {
+    if (!isTauriRuntime()) {
+      return Promise.reject(
+        new Error("Der Anytype-Import aus lokalen ZIP-/Ordner-Exporten steht in der Desktop-App zur Verfügung."),
+      );
+    }
+    return invoke<AnytypePreview>("preview_anytype_export", { path });
+  },
+
+  importAnytypeExport(input: AnytypeImportInput): Promise<AnytypeImportResult> {
+    if (!isTauriRuntime()) {
+      return Promise.reject(
+        new Error("Der Anytype-Import steht in der Desktop-App zur Verfügung."),
+      );
+    }
+    return invoke<AnytypeImportResult>("import_anytype_export", { input });
+  },
+
+  async openExternalUrl(url: string): Promise<void> {
+    const trimmed = url.trim();
+    if (!/^(?:https?:\/\/|mailto:)/i.test(trimmed)) return;
+    if (isTauriRuntime()) {
+      try {
+        await invoke<void>("open_external_url", { url: trimmed });
+        return;
+      } catch {
+        // Fallback to window.open if command unavailable
+      }
+    }
+    window.open(trimmed, "_blank", "noopener,noreferrer");
+  },
+
+  getNextcloudBirthdayStatus(entityId: string): Promise<NextcloudBirthdayStatus> {
+    if (!isTauriRuntime()) {
+      return webFetch<NextcloudBirthdayStatus>(
+        `/api/v1/web/entities/${encodeURIComponent(entityId)}/nextcloud-birthday`,
+      );
+    }
+    return invoke<NextcloudBirthdayStatus>("get_nextcloud_birthday_status", { entityId });
+  },
+
+  syncNextcloudBirthday(
+    entityId: string,
+    payload?: { date?: string; title?: string; typeNames?: string[] },
+  ): Promise<NextcloudBirthdayStatus> {
+    if (!isTauriRuntime()) {
+      return webFetch<NextcloudBirthdayStatus>(
+        `/api/v1/web/entities/${encodeURIComponent(entityId)}/nextcloud-birthday`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload ?? {}),
+        },
+      );
+    }
+    return invoke<NextcloudBirthdayStatus>("sync_nextcloud_birthday", {
+      entityId,
+      date: payload?.date ?? null,
+      title: payload?.title ?? null,
+      typeNames: payload?.typeNames ?? null,
+    });
+  },
+
+  deleteNextcloudBirthday(entityId: string): Promise<NextcloudBirthdayStatus> {
+    if (!isTauriRuntime()) {
+      return webFetch<NextcloudBirthdayStatus>(
+        `/api/v1/web/entities/${encodeURIComponent(entityId)}/nextcloud-birthday`,
+        { method: "DELETE" },
+      );
+    }
+    return invoke<NextcloudBirthdayStatus>("delete_nextcloud_birthday", { entityId });
+  },
+
+  syncJournalNextcloudTasks(): Promise<JournalTaskSyncResult> {
+    if (!isTauriRuntime()) {
+      return webFetch<JournalTaskSyncResult>("/api/v1/web/journal/sync-nextcloud", {
+        method: "POST",
+      });
+    }
+    return invoke<JournalTaskSyncResult>("sync_journal_nextcloud_tasks");
+  },
+
+  getNextcloudTasks(): Promise<NextcloudTasksOverview> {
+    if (!isTauriRuntime()) {
+      return webFetch<NextcloudTasksOverview>("/api/v1/web/nextcloud/tasks");
+    }
+    return invoke<NextcloudTasksOverview>("get_nextcloud_tasks");
+  },
+
+  toggleNextcloudTask(payload: {
+    href: string;
+    completed: boolean;
+    linkedEntityId?: string | null;
+  }): Promise<ToggleNextcloudTaskResult> {
+    if (!isTauriRuntime()) {
+      return webFetch<ToggleNextcloudTaskResult>("/api/v1/web/nextcloud/tasks/toggle", {
+        method: "POST",
+        body: JSON.stringify({
+          href: payload.href,
+          completed: payload.completed,
+          linkedEntityId: payload.linkedEntityId ?? null,
+        }),
+      });
+    }
+    return invoke<ToggleNextcloudTaskResult>("toggle_nextcloud_task", {
+      href: payload.href,
+      completed: payload.completed,
+      linkedEntityId: payload.linkedEntityId ?? null,
+    });
+  },
+
+  batchToggleNextcloudTasks(
+    items: Array<{ href: string; completed: boolean; linkedEntityId?: string | null }>,
+  ): Promise<BatchToggleNextcloudTasksResult> {
+    const normalized = items.map((item) => ({
+      href: item.href,
+      completed: item.completed,
+      linkedEntityId: item.linkedEntityId ?? null,
+    }));
+    if (!isTauriRuntime()) {
+      return webFetch<BatchToggleNextcloudTasksResult>("/api/v1/web/nextcloud/tasks/batch-toggle", {
+        method: "POST",
+        body: JSON.stringify({ items: normalized }),
+      });
+    }
+    return invoke<BatchToggleNextcloudTasksResult>("batch_toggle_nextcloud_tasks", {
+      items: normalized,
+    });
+  },
+
+  rescheduleNextcloudTasks(items: RescheduleTaskEntry[]): Promise<RescheduleNextcloudTasksResult> {
+    if (!isTauriRuntime()) {
+      return webFetch<RescheduleNextcloudTasksResult>("/api/v1/web/nextcloud/tasks/reschedule", {
+        method: "POST",
+        body: JSON.stringify({ items }),
+      });
+    }
+    return invoke<RescheduleNextcloudTasksResult>("reschedule_nextcloud_tasks", { items });
+  },
+
+  getAssistantStatus(): Promise<AssistantStatus> {
+    if (!isTauriRuntime()) {
+      return webFetch<AssistantStatus>("/api/v1/web/assistant/status");
+    }
+    return invoke<AssistantStatus>("get_assistant_status");
+  },
+
+  chatWithAssistant(req: AssistantChatRequest): Promise<AssistantChatResponse> {
+    if (!isTauriRuntime()) {
+      return webFetch<AssistantChatResponse>("/api/v1/web/assistant/chat", {
+        method: "POST",
+        body: JSON.stringify(req),
+      });
+    }
+    return invoke<AssistantChatResponse>("chat_with_assistant", { req });
+  },
+
+  getServerSettings(): Promise<PublicServerSettings> {
+    if (!isTauriRuntime()) {
+      return webFetch<PublicServerSettings>("/api/v1/web/settings");
+    }
+    return invoke<PublicServerSettings>("get_server_settings");
+  },
+
+  updateServerSettings(payload: UpdateServerSettingsInput): Promise<PublicServerSettings> {
+    if (!isTauriRuntime()) {
+      return webFetch<PublicServerSettings>("/api/v1/web/settings", {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+    }
+    return invoke<PublicServerSettings>("update_server_settings", { payload });
+  },
+
+  testServerIntegration(kind: "ai" | "caldav"): Promise<IntegrationTestResult> {
+    if (!isTauriRuntime()) {
+      return webFetch<IntegrationTestResult>(
+        kind === "ai" ? "/api/v1/web/settings/test-ai" : "/api/v1/web/settings/test-caldav",
+        { method: "POST" },
+      );
+    }
+    return invoke<IntegrationTestResult>("test_server_integration", { kind });
+  },
+};

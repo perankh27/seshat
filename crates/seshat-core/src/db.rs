@@ -1,0 +1,3521 @@
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
+use chrono::{DateTime, Local, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value as JsonValue};
+use uuid::Uuid;
+
+use crate::models::{
+    AddAttachmentInput, AttachmentData, AttachmentMeta, BacklinkItem, BacklinkSourceKind,
+    CreateEntityInput, CreatePredicateInput, DailyBucket, Entity, EntityDetail, EntityKind,
+    EntityListItem, EntityRefBadge, Fact, PredicateDef, PropertySummary, QuickCapturePreview,
+    RecordFactInput, SearchHit, SearchHitKind, SeriesPoint, TemporalMode, TimelineEntry,
+    TimelineFilter, UpdateEntityInput, UpdatePredicateInput, ValueType, WorkspaceOverview,
+};
+use crate::parser::parse_quick_capture;
+use crate::sync::{AckedOp, SyncConfig, SyncOp, SyncOpPayload, SyncStatus};
+use crate::util::{
+    base64_decode, base64_encode, build_snippet, extract_doc_mention_ids, extract_doc_text,
+    extract_wiki_links, sha256_hex,
+};
+use crate::{CoreError, Result};
+
+pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+
+pub struct SeshatDb {
+    conn: Connection,
+}
+
+impl SeshatDb {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        if let Some(parent) = path.as_ref().parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        let db = Self { conn };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        let db = Self { conn };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    fn init_schema(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS entities (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                icon TEXT NOT NULL DEFAULT '📄',
+                color TEXT,
+                doc_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS entity_types (
+                entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                type_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (entity_id, type_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS predicate_defs (
+                predicate_id TEXT PRIMARY KEY REFERENCES entities(id) ON DELETE CASCADE,
+                slug TEXT NOT NULL UNIQUE,
+                value_type TEXT NOT NULL,
+                temporal_mode TEXT NOT NULL,
+                unit TEXT,
+                default_for_type_id TEXT REFERENCES entities(id) ON DELETE SET NULL,
+                target_type_id TEXT REFERENCES entities(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS predicate_default_types (
+                predicate_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                type_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                PRIMARY KEY (predicate_id, type_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS facts (
+                id TEXT PRIMARY KEY,
+                subject_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                predicate_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                value_number REAL,
+                value_text TEXT,
+                value_bool INTEGER,
+                value_entity_id TEXT REFERENCES entities(id) ON DELETE SET NULL,
+                observed_at TEXT NOT NULL,
+                recorded_at TEXT NOT NULL,
+                note TEXT,
+                meta_json TEXT NOT NULL DEFAULT '{}',
+                retracted_at TEXT,
+                supersedes_fact_id TEXT
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_facts_subject_pred_obs
+                ON facts (subject_id, predicate_id, observed_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_facts_obs
+                ON facts (observed_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_entities_kind
+                ON entities (kind, archived);
+
+            CREATE TABLE IF NOT EXISTS sync_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_ops (
+                op_id TEXT PRIMARY KEY,
+                device_id TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                server_seq INTEGER
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sync_ops_pending
+                ON sync_ops (server_seq, created_at ASC);
+
+            CREATE TABLE IF NOT EXISTS attachments (
+                id TEXT PRIMARY KEY,
+                entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                fact_id TEXT REFERENCES facts(id) ON DELETE SET NULL,
+                filename TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                data_blob BLOB NOT NULL,
+                note TEXT,
+                created_at TEXT NOT NULL,
+                deleted_at TEXT
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_attachments_entity
+                ON attachments (entity_id, deleted_at, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS import_map (
+                source TEXT NOT NULL,
+                external_id TEXT NOT NULL,
+                seshat_id TEXT NOT NULL,
+                PRIMARY KEY (source, external_id)
+            );
+            ",
+        )?;
+        self.migrate_schema()?;
+        self.ensure_device_id()?;
+        self.bootstrap_sync_ops_if_needed()?;
+        Ok(())
+    }
+
+    fn migrate_schema(&self) -> Result<()> {
+        let mut stmt = self.conn.prepare("PRAGMA table_info(predicate_defs)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        if !cols.iter().any(|c| c == "target_type_id") {
+            self.conn.execute(
+                "ALTER TABLE predicate_defs ADD COLUMN target_type_id TEXT REFERENCES entities(id) ON DELETE SET NULL",
+                [],
+            )?;
+        }
+        // Self-heal any dangling FK references left by remote DeleteEntity ops (applied with foreign_keys=OFF)
+        self.conn.execute(
+            "UPDATE predicate_defs
+             SET default_for_type_id = NULL
+             WHERE default_for_type_id IS NOT NULL
+               AND default_for_type_id NOT IN (SELECT id FROM entities)",
+            [],
+        )?;
+        self.conn.execute(
+            "UPDATE predicate_defs
+             SET target_type_id = NULL
+             WHERE target_type_id IS NOT NULL
+               AND target_type_id NOT IN (SELECT id FROM entities)",
+            [],
+        )?;
+        self.conn.execute(
+            "UPDATE facts
+             SET value_entity_id = NULL
+             WHERE value_entity_id IS NOT NULL
+               AND value_entity_id NOT IN (SELECT id FROM entities)",
+            [],
+        )?;
+        // Backfill M:N default types from legacy single default_for_type_id column
+        self.conn.execute(
+            "INSERT OR IGNORE INTO predicate_default_types (predicate_id, type_id)
+             SELECT predicate_id, default_for_type_id
+             FROM predicate_defs
+             WHERE default_for_type_id IS NOT NULL
+               AND TRIM(default_for_type_id) != ''
+               AND default_for_type_id IN (SELECT id FROM entities)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    fn get_default_types_for_predicate(&self, predicate_id: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT pdt.type_id
+             FROM predicate_default_types pdt
+             JOIN entities t ON t.id = pdt.type_id
+             WHERE pdt.predicate_id = ?1 AND t.archived = 0
+             ORDER BY t.title ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![predicate_id], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    fn set_default_types_for_predicate(&self, predicate_id: &str, type_ids: &[String]) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM predicate_default_types WHERE predicate_id = ?1",
+            params![predicate_id],
+        )?;
+        for tid in type_ids {
+            let trimmed = tid.trim();
+            if !trimmed.is_empty() {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO predicate_default_types (predicate_id, type_id) VALUES (?1, ?2)",
+                    params![predicate_id, trimmed],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn get_import_mapping(&self, source: &str, external_id: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT seshat_id FROM import_map WHERE source = ?1 AND external_id = ?2",
+                params![source, external_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn set_import_mapping(
+        &self,
+        source: &str,
+        external_id: &str,
+        seshat_id: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO import_map (source, external_id, seshat_id) VALUES (?1, ?2, ?3)
+             ON CONFLICT(source, external_id) DO UPDATE SET seshat_id = excluded.seshat_id",
+            params![source, external_id, seshat_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_empty(&self) -> Result<bool> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM entities", [], |r| r.get(0))?;
+        Ok(count == 0)
+    }
+
+    pub fn workspace_overview(&self) -> Result<WorkspaceOverview> {
+        let entities = self.list_entities(Some(EntityKind::Object))?;
+        let archived_entities = self.list_archived_entities(Some(EntityKind::Object))?;
+        let types = self.list_type_badges()?;
+        let archived_types = self.list_archived_type_badges()?;
+        let predicates = self.list_predicates()?;
+        let archived_predicates = self.list_archived_predicates()?;
+        Ok(WorkspaceOverview {
+            entities,
+            types,
+            predicates,
+            archived_entities,
+            archived_types,
+            archived_predicates,
+        })
+    }
+
+    pub fn list_archived_entities(
+        &self,
+        kind_filter: Option<EntityKind>,
+    ) -> Result<Vec<EntityListItem>> {
+        let mut items = Vec::new();
+        let sql = match kind_filter {
+            Some(_) => {
+                "SELECT e.id, e.kind, e.title, e.icon, e.color, e.updated_at,
+                        (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count
+                 FROM entities e
+                 WHERE e.archived = 1 AND e.kind = ?1
+                 ORDER BY e.updated_at DESC"
+            }
+            None => {
+                "SELECT e.id, e.kind, e.title, e.icon, e.color, e.updated_at,
+                        (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count
+                 FROM entities e
+                 WHERE e.archived = 1
+                 ORDER BY e.updated_at DESC"
+            }
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = if let Some(kind) = kind_filter {
+            stmt.query_map(params![kind.as_str()], map_entity_list_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], map_entity_list_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for mut item in rows {
+            item.types = self.get_types_for_entity(&item.id)?;
+            items.push(item);
+        }
+        Ok(items)
+    }
+
+    pub fn list_all_entities_full(&self, archived: bool) -> Result<Vec<Entity>> {
+        let archived_int = if archived { 1i64 } else { 0i64 };
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, title, icon, color, doc_json, created_at, updated_at, archived
+             FROM entities
+             WHERE kind = 'object' AND archived = ?1
+             ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![archived_int], |r| {
+                let doc_str: String = r.get(5)?;
+                let doc_json: JsonValue =
+                    serde_json::from_str(&doc_str).unwrap_or_else(|_| json!({}));
+                Ok(Entity {
+                    id: r.get(0)?,
+                    kind: EntityKind::from_str(&r.get::<_, String>(1)?),
+                    title: r.get(2)?,
+                    icon: r.get(3)?,
+                    color: r.get(4)?,
+                    doc_json,
+                    created_at: r.get(6)?,
+                    updated_at: r.get(7)?,
+                    archived: r.get::<_, i64>(8)? != 0,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_archived_predicates(&self) -> Result<Vec<PredicateDef>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id
+             FROM predicate_defs p
+             JOIN entities e ON e.id = p.predicate_id
+             WHERE e.archived = 1
+             ORDER BY e.title ASC",
+        )?;
+        let mut rows = stmt
+            .query_map([], |r| {
+                Ok(PredicateDef {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    icon: r.get(2)?,
+                    color: r.get(3)?,
+                    slug: r.get(4)?,
+                    value_type: ValueType::from_str(&r.get::<_, String>(5)?),
+                    temporal_mode: TemporalMode::from_str(&r.get::<_, String>(6)?),
+                    unit: r.get(7)?,
+                    default_for_type_id: r.get(8)?,
+                    default_for_type_ids: Vec::new(),
+                    target_type_id: r.get(9)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        for p in &mut rows {
+            p.default_for_type_ids = self.get_default_types_for_predicate(&p.id)?;
+            p.default_for_type_id = p.default_for_type_ids.first().cloned();
+        }
+        Ok(rows)
+    }
+
+    pub fn list_entities(&self, kind_filter: Option<EntityKind>) -> Result<Vec<EntityListItem>> {
+        let mut items = Vec::new();
+        let sql = match kind_filter {
+            Some(_) => {
+                "SELECT e.id, e.kind, e.title, e.icon, e.color, e.updated_at,
+                        (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count
+                 FROM entities e
+                 WHERE e.archived = 0 AND e.kind = ?1
+                 ORDER BY e.updated_at DESC"
+            }
+            None => {
+                "SELECT e.id, e.kind, e.title, e.icon, e.color, e.updated_at,
+                        (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count
+                 FROM entities e
+                 WHERE e.archived = 0
+                 ORDER BY e.updated_at DESC"
+            }
+        };
+
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = if let Some(kind) = kind_filter {
+            stmt.query_map(params![kind.as_str()], map_entity_list_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], map_entity_list_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        for mut item in rows {
+            item.types = self.get_types_for_entity(&item.id)?;
+            items.push(item);
+        }
+        Ok(items)
+    }
+
+    pub fn list_type_badges(&self) -> Result<Vec<EntityRefBadge>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, icon, color FROM entities WHERE kind = 'type' AND archived = 0 ORDER BY title ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(EntityRefBadge {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    icon: r.get(2)?,
+                    color: r.get(3)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_archived_type_badges(&self) -> Result<Vec<EntityRefBadge>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, icon, color FROM entities WHERE kind = 'type' AND archived = 1 ORDER BY title ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(EntityRefBadge {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    icon: r.get(2)?,
+                    color: r.get(3)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_predicates(&self) -> Result<Vec<PredicateDef>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id
+             FROM predicate_defs p
+             JOIN entities e ON e.id = p.predicate_id
+             WHERE e.archived = 0
+             ORDER BY e.title ASC",
+        )?;
+        let mut rows = stmt
+            .query_map([], |r| {
+                Ok(PredicateDef {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    icon: r.get(2)?,
+                    color: r.get(3)?,
+                    slug: r.get(4)?,
+                    value_type: ValueType::from_str(&r.get::<_, String>(5)?),
+                    temporal_mode: TemporalMode::from_str(&r.get::<_, String>(6)?),
+                    unit: r.get(7)?,
+                    default_for_type_id: r.get(8)?,
+                    default_for_type_ids: Vec::new(),
+                    target_type_id: r.get(9)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        for p in &mut rows {
+            p.default_for_type_ids = self.get_default_types_for_predicate(&p.id)?;
+            p.default_for_type_id = p.default_for_type_ids.first().cloned();
+        }
+        Ok(rows)
+    }
+
+    pub fn create_entity(&self, input: CreateEntityInput) -> Result<Entity> {
+        let id = Uuid::now_v7().to_string();
+        let now = Utc::now().to_rfc3339();
+        let icon = input.icon.unwrap_or_else(|| match input.kind {
+            EntityKind::Object => "📄".into(),
+            EntityKind::Type => "🏷️".into(),
+            EntityKind::Predicate => "⚡".into(),
+        });
+        let doc_json = input.doc_json.unwrap_or_else(|| {
+            json!({
+                "type": "doc",
+                "content": [{ "type": "paragraph" }]
+            })
+        });
+        let doc_str = serde_json::to_string(&doc_json)?;
+
+        self.conn.execute(
+            "INSERT INTO entities (id, kind, title, icon, color, doc_json, created_at, updated_at, archived)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+            params![
+                id,
+                input.kind.as_str(),
+                input.title.trim(),
+                icon,
+                input.color,
+                doc_str,
+                now,
+                now
+            ],
+        )?;
+
+        let entity = self.get_entity(&id)?;
+        self.append_local_op(SyncOpPayload::UpsertEntity {
+            id: entity.id.clone(),
+            kind: entity.kind,
+            title: entity.title.clone(),
+            icon: entity.icon.clone(),
+            color: entity.color.clone(),
+            doc_json: entity.doc_json.clone(),
+            created_at: entity.created_at.clone(),
+            updated_at: entity.updated_at.clone(),
+            archived: entity.archived,
+        })?;
+
+        if let Some(type_ids) = input.type_ids {
+            for type_id in type_ids {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO entity_types (entity_id, type_id, created_at) VALUES (?1, ?2, ?3)",
+                    params![id, type_id, now],
+                )?;
+                self.append_local_op(SyncOpPayload::SetEntityType {
+                    entity_id: id.clone(),
+                    type_id,
+                    assigned: true,
+                    changed_at: now.clone(),
+                })?;
+            }
+        }
+
+        Ok(entity)
+    }
+
+    pub fn update_entity(&self, input: UpdateEntityInput) -> Result<Entity> {
+        let current = self.get_entity(&input.id)?;
+        let now = Utc::now().to_rfc3339();
+        let title = input
+            .title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or(current.title);
+        let icon = input.icon.unwrap_or(current.icon);
+        let color = input.color.or(current.color);
+        let doc_json = input.doc_json.unwrap_or(current.doc_json);
+        let archived = input.archived.unwrap_or(current.archived);
+        let archived_int = if archived { 1i64 } else { 0i64 };
+        let doc_str = serde_json::to_string(&doc_json)?;
+
+        self.conn.execute(
+            "UPDATE entities SET title = ?1, icon = ?2, color = ?3, doc_json = ?4, updated_at = ?5, archived = ?6 WHERE id = ?7",
+            params![title, icon, color, doc_str, now, archived_int, input.id],
+        )?;
+
+        let entity = self.get_entity(&input.id)?;
+        self.append_local_op(SyncOpPayload::UpsertEntity {
+            id: entity.id.clone(),
+            kind: entity.kind,
+            title: entity.title.clone(),
+            icon: entity.icon.clone(),
+            color: entity.color.clone(),
+            doc_json: entity.doc_json.clone(),
+            created_at: entity.created_at.clone(),
+            updated_at: entity.updated_at.clone(),
+            archived: entity.archived,
+        })?;
+        Ok(entity)
+    }
+
+    pub fn set_entity_archived(&self, id: &str, archived: bool) -> Result<Entity> {
+        self.update_entity(UpdateEntityInput {
+            id: id.to_string(),
+            title: None,
+            icon: None,
+            color: None,
+            doc_json: None,
+            archived: Some(archived),
+        })
+    }
+
+    pub fn delete_entity(&self, id: &str) -> Result<()> {
+        // Ensure it exists first
+        let _ = self.get_entity(id)?;
+        let now = Utc::now().to_rfc3339();
+        self.conn
+            .execute("DELETE FROM entities WHERE id = ?1", params![id])?;
+        self.append_local_op(SyncOpPayload::DeleteEntity {
+            id: id.to_string(),
+            deleted_at: now,
+        })?;
+        Ok(())
+    }
+
+    pub fn toggle_entity_type(&self, entity_id: &str, type_id: &str) -> Result<Vec<EntityRefBadge>> {
+        let now = Utc::now().to_rfc3339();
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM entity_types WHERE entity_id = ?1 AND type_id = ?2",
+                params![entity_id, type_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let assigned = if exists.is_some() {
+            self.conn.execute(
+                "DELETE FROM entity_types WHERE entity_id = ?1 AND type_id = ?2",
+                params![entity_id, type_id],
+            )?;
+            false
+        } else {
+            self.conn.execute(
+                "INSERT INTO entity_types (entity_id, type_id, created_at) VALUES (?1, ?2, ?3)",
+                params![entity_id, type_id, now],
+            )?;
+            true
+        };
+        self.append_local_op(SyncOpPayload::SetEntityType {
+            entity_id: entity_id.to_string(),
+            type_id: type_id.to_string(),
+            assigned,
+            changed_at: now,
+        })?;
+        self.touch_entity(entity_id)?;
+        self.get_types_for_entity(entity_id)
+    }
+
+    pub fn create_predicate(&self, input: CreatePredicateInput) -> Result<PredicateDef> {
+        let slug = input
+            .slug
+            .unwrap_or_else(|| slugify(&input.title))
+            .to_lowercase();
+        let entity = self.create_entity(CreateEntityInput {
+            kind: EntityKind::Predicate,
+            title: input.title,
+            icon: input.icon.or_else(|| Some("⚡".into())),
+            color: input.color,
+            type_ids: None,
+            doc_json: None,
+        })?;
+
+        let default_for_type_ids = normalize_id_list(
+            input
+                .default_for_type_ids
+                .unwrap_or_else(|| input.default_for_type_id.into_iter().collect()),
+        );
+        let primary_default_type_id = default_for_type_ids.first().cloned();
+        let target_type_id = input.target_type_id.and_then(|t| {
+            let trimmed = t.trim().to_string();
+            if trimmed.is_empty() { None } else { Some(trimmed) }
+        });
+
+        self.conn.execute(
+            "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                entity.id,
+                slug,
+                input.value_type.as_str(),
+                input.temporal_mode.as_str(),
+                input.unit,
+                primary_default_type_id,
+                target_type_id
+            ],
+        )?;
+        self.set_default_types_for_predicate(&entity.id, &default_for_type_ids)?;
+
+        self.append_local_op(SyncOpPayload::UpsertPredicate {
+            predicate_id: entity.id.clone(),
+            slug,
+            value_type: input.value_type,
+            temporal_mode: input.temporal_mode,
+            unit: input.unit,
+            default_for_type_id: primary_default_type_id,
+            default_for_type_ids: Some(default_for_type_ids),
+            target_type_id,
+        })?;
+
+        self.get_predicate(&entity.id)
+    }
+
+    pub fn update_predicate(&self, input: UpdatePredicateInput) -> Result<PredicateDef> {
+        let current_entity = self.get_entity(&input.id)?;
+        let current_pred = self.get_predicate(&input.id)?;
+
+        let title = input
+            .title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or(current_entity.title);
+        let icon = input
+            .icon
+            .map(|i| i.trim().to_string())
+            .filter(|i| !i.is_empty())
+            .unwrap_or(current_entity.icon);
+        let color = input.color.or(current_entity.color);
+        let archived = input.archived.unwrap_or(current_entity.archived);
+        let slug = input
+            .slug
+            .map(|s| slugify(&s))
+            .filter(|s| !s.is_empty())
+            .unwrap_or(current_pred.slug);
+        let value_type = input.value_type.unwrap_or(current_pred.value_type);
+        let temporal_mode = input.temporal_mode.unwrap_or(current_pred.temporal_mode);
+        let unit = match input.unit {
+            None => current_pred.unit,
+            Some(u) => {
+                let trimmed = u.trim().to_string();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                }
+            }
+        };
+        let default_for_type_ids = if let Some(ids) = input.default_for_type_ids {
+            normalize_id_list(ids)
+        } else if let Some(single) = input.default_for_type_id {
+            let trimmed = single.trim().to_string();
+            if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![trimmed]
+            }
+        } else {
+            current_pred.default_for_type_ids
+        };
+        let primary_default_type_id = default_for_type_ids.first().cloned();
+        let target_type_id = match input.target_type_id {
+            None => current_pred.target_type_id,
+            Some(t) => {
+                let trimmed = t.trim().to_string();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                }
+            }
+        };
+
+        let now = Utc::now().to_rfc3339();
+        let archived_int = if archived { 1i64 } else { 0i64 };
+
+        self.conn.execute(
+            "UPDATE entities SET title = ?1, icon = ?2, color = ?3, updated_at = ?4, archived = ?5 WHERE id = ?6",
+            params![title, icon, color, now, archived_int, input.id],
+        )?;
+        self.conn.execute(
+            "UPDATE predicate_defs SET slug = ?1, value_type = ?2, temporal_mode = ?3, unit = ?4, default_for_type_id = ?5, target_type_id = ?6 WHERE predicate_id = ?7",
+            params![
+                slug,
+                value_type.as_str(),
+                temporal_mode.as_str(),
+                unit,
+                primary_default_type_id,
+                target_type_id,
+                input.id
+            ],
+        )?;
+        self.set_default_types_for_predicate(&input.id, &default_for_type_ids)?;
+
+        let updated_entity = self.get_entity(&input.id)?;
+        self.append_local_op(SyncOpPayload::UpsertEntity {
+            id: updated_entity.id.clone(),
+            kind: updated_entity.kind,
+            title: updated_entity.title.clone(),
+            icon: updated_entity.icon.clone(),
+            color: updated_entity.color.clone(),
+            doc_json: updated_entity.doc_json.clone(),
+            created_at: updated_entity.created_at.clone(),
+            updated_at: updated_entity.updated_at.clone(),
+            archived: updated_entity.archived,
+        })?;
+        self.append_local_op(SyncOpPayload::UpsertPredicate {
+            predicate_id: updated_entity.id.clone(),
+            slug,
+            value_type,
+            temporal_mode,
+            unit,
+            default_for_type_id: primary_default_type_id,
+            default_for_type_ids: Some(default_for_type_ids),
+            target_type_id,
+        })?;
+
+        self.get_predicate(&input.id)
+    }
+
+    pub fn record_fact(&self, input: RecordFactInput) -> Result<Fact> {
+        let id = Uuid::now_v7().to_string();
+        let now = Utc::now().to_rfc3339();
+        let observed_at = input.observed_at.unwrap_or_else(|| now.clone());
+        let meta_json = input.meta_json.unwrap_or_else(|| json!({}));
+        let meta_str = serde_json::to_string(&meta_json)?;
+        let value_bool_int = input.value_bool.map(|b| if b { 1i64 } else { 0i64 });
+
+        // For Fixed (immutable/single-value) predicates, automatically soft-retract any previous
+        // active fact on this subject+predicate so typo corrections always leave exactly one value.
+        let mut supersedes_fact_id = input.supersedes_fact_id.clone();
+        if let Ok(pred) = self.get_predicate(&input.predicate_id) {
+            if pred.temporal_mode == TemporalMode::Fixed {
+                let mut prev_stmt = self.conn.prepare(
+                    "SELECT id FROM facts
+                     WHERE subject_id = ?1 AND predicate_id = ?2 AND retracted_at IS NULL
+                     ORDER BY observed_at DESC, recorded_at DESC",
+                )?;
+                let prev_ids: Vec<String> = prev_stmt
+                    .query_map(params![input.subject_id, input.predicate_id], |r| r.get(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                drop(prev_stmt);
+
+                if supersedes_fact_id.is_none() {
+                    supersedes_fact_id = prev_ids.first().cloned();
+                }
+                for old_id in prev_ids {
+                    self.retract_fact(&old_id)?;
+                }
+            }
+        }
+
+        self.conn.execute(
+            "INSERT INTO facts (
+                id, subject_id, predicate_id,
+                value_number, value_text, value_bool, value_entity_id,
+                observed_at, recorded_at, note, meta_json, retracted_at, supersedes_fact_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12)",
+            params![
+                id,
+                input.subject_id,
+                input.predicate_id,
+                input.value_number,
+                input.value_text,
+                value_bool_int,
+                input.value_entity_id,
+                observed_at,
+                now,
+                input.note,
+                meta_str,
+                supersedes_fact_id
+            ],
+        )?;
+
+        let fact = self.get_fact(&id)?;
+        self.append_local_op(SyncOpPayload::RecordFact {
+            id: fact.id.clone(),
+            subject_id: fact.subject_id.clone(),
+            predicate_id: fact.predicate_id.clone(),
+            value_number: fact.value_number,
+            value_text: fact.value_text.clone(),
+            value_bool: fact.value_bool,
+            value_entity_id: fact.value_entity_id.clone(),
+            observed_at: fact.observed_at.clone(),
+            recorded_at: fact.recorded_at.clone(),
+            note: fact.note.clone(),
+            meta_json: fact.meta_json.clone(),
+            supersedes_fact_id: fact.supersedes_fact_id.clone(),
+        })?;
+
+        self.touch_entity(&input.subject_id)?;
+        Ok(fact)
+    }
+
+    pub fn update_fact_note(&self, fact_id: &str, note: Option<String>) -> Result<Fact> {
+        let now = Utc::now().to_rfc3339();
+        let cleaned = note.and_then(|s| {
+            let t = s.trim().to_string();
+            if t.is_empty() { None } else { Some(t) }
+        });
+        self.conn.execute(
+            "UPDATE facts SET note = ?1 WHERE id = ?2",
+            params![cleaned, fact_id],
+        )?;
+        self.append_local_op(SyncOpPayload::UpdateFactNote {
+            fact_id: fact_id.to_string(),
+            note: cleaned,
+            updated_at: now,
+        })?;
+        self.get_fact(fact_id)
+    }
+
+    pub fn retract_fact(&self, fact_id: &str) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let subject_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT subject_id FROM facts WHERE id = ?1",
+                params![fact_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        self.conn.execute(
+            "UPDATE facts SET retracted_at = ?1 WHERE id = ?2",
+            params![now, fact_id],
+        )?;
+        self.append_local_op(SyncOpPayload::RetractFact {
+            fact_id: fact_id.to_string(),
+            retracted_at: now,
+        })?;
+        if let Some(sid) = subject_id {
+            self.touch_entity(&sid)?;
+        }
+        Ok(())
+    }
+
+    pub fn get_entity(&self, id: &str) -> Result<Entity> {
+        self.conn
+            .query_row(
+                "SELECT id, kind, title, icon, color, doc_json, created_at, updated_at, archived
+                 FROM entities WHERE id = ?1",
+                params![id],
+                |r| {
+                    let doc_str: String = r.get(5)?;
+                    let doc_json: JsonValue =
+                        serde_json::from_str(&doc_str).unwrap_or_else(|_| json!({}));
+                    Ok(Entity {
+                        id: r.get(0)?,
+                        kind: EntityKind::from_str(&r.get::<_, String>(1)?),
+                        title: r.get(2)?,
+                        icon: r.get(3)?,
+                        color: r.get(4)?,
+                        doc_json,
+                        created_at: r.get(6)?,
+                        updated_at: r.get(7)?,
+                        archived: r.get::<_, i64>(8)? != 0,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::NotFound(format!("Entity {id}")))
+    }
+
+    pub fn get_predicate(&self, id: &str) -> Result<PredicateDef> {
+        let mut pred = self
+            .conn
+            .query_row(
+                "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id
+                 FROM predicate_defs p
+                 JOIN entities e ON e.id = p.predicate_id
+                 WHERE p.predicate_id = ?1",
+                params![id],
+                |r| {
+                    Ok(PredicateDef {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        icon: r.get(2)?,
+                        color: r.get(3)?,
+                        slug: r.get(4)?,
+                        value_type: ValueType::from_str(&r.get::<_, String>(5)?),
+                        temporal_mode: TemporalMode::from_str(&r.get::<_, String>(6)?),
+                        unit: r.get(7)?,
+                        default_for_type_id: r.get(8)?,
+                        default_for_type_ids: Vec::new(),
+                        target_type_id: r.get(9)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::NotFound(format!("Predicate {id}")))?;
+        pred.default_for_type_ids = self.get_default_types_for_predicate(&pred.id)?;
+        pred.default_for_type_id = pred.default_for_type_ids.first().cloned();
+        Ok(pred)
+    }
+
+    pub fn get_fact(&self, id: &str) -> Result<Fact> {
+        self.conn
+            .query_row(
+                "SELECT id, subject_id, predicate_id, value_number, value_text, value_bool, value_entity_id,
+                        observed_at, recorded_at, note, meta_json, retracted_at, supersedes_fact_id
+                 FROM facts WHERE id = ?1",
+                params![id],
+                map_fact_row,
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::NotFound(format!("Fact {id}")))
+    }
+
+    pub fn get_entity_detail(&self, entity_id: &str) -> Result<EntityDetail> {
+        let entity = self.get_entity(entity_id)?;
+        let types = self.get_types_for_entity(entity_id)?;
+        let type_ids: Vec<String> = types.iter().map(|t| t.id.clone()).collect();
+
+        let all_predicates = self.list_predicates()?;
+        let all_facts = self.list_active_facts_for_subject(entity_id)?;
+
+        let mut facts_by_pred: BTreeMap<String, Vec<Fact>> = BTreeMap::new();
+        for f in &all_facts {
+            facts_by_pred
+                .entry(f.predicate_id.clone())
+                .or_default()
+                .push(f.clone());
+        }
+
+        let today_local = Local::now().format("%Y-%m-%d").to_string();
+        let mut properties = Vec::new();
+
+        for pred in &all_predicates {
+            let has_facts = facts_by_pred.contains_key(&pred.id);
+            let is_default_for_type = pred
+                .default_for_type_ids
+                .iter()
+                .any(|tid| type_ids.contains(tid));
+
+            if !has_facts && !is_default_for_type {
+                continue;
+            }
+            // Event predicates appear in timeline & optional event cards
+            let pred_facts = facts_by_pred.remove(&pred.id).unwrap_or_default();
+            if pred.temporal_mode == TemporalMode::Event && pred_facts.is_empty() {
+                continue;
+            }
+            properties.push(build_property_summary(pred.clone(), pred_facts, &today_local));
+        }
+
+        // Order: timeseries first, then cumulative, then fixed, then snapshot, then event
+        properties.sort_by_key(|p| match p.predicate.temporal_mode {
+            TemporalMode::Timeseries => 0,
+            TemporalMode::Cumulative => 1,
+            TemporalMode::Fixed => 2,
+            TemporalMode::Snapshot => 3,
+            TemporalMode::Event => 4,
+        });
+
+        let recent_events = self.list_timeline_for_subject(entity_id, 40)?;
+        let outgoing_links = self.outgoing_links_for_entity(&entity)?;
+        let backlinks = self.backlinks_for_entity(&entity)?;
+        let attachments = self.list_attachments_for_entity(entity_id)?;
+
+        Ok(EntityDetail {
+            entity,
+            types,
+            properties,
+            recent_events,
+            backlinks,
+            outgoing_links,
+            attachments,
+        })
+    }
+
+    pub fn list_timeline(&self, limit: usize) -> Result<Vec<TimelineEntry>> {
+        self.list_timeline_filtered(TimelineFilter {
+            limit: Some(limit),
+            ..Default::default()
+        })
+    }
+
+    pub fn list_timeline_filtered(&self, filter: TimelineFilter) -> Result<Vec<TimelineEntry>> {
+        let mut clauses: Vec<String> = vec!["f.retracted_at IS NULL".into()];
+        let mut bind_values: Vec<rusqlite::types::Value> = Vec::new();
+
+        if let Some(eid) = filter.entity_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            clauses.push(format!("f.subject_id = ?{}", bind_values.len() + 1));
+            bind_values.push(rusqlite::types::Value::Text(eid.to_string()));
+        }
+        if let Some(pid) = filter
+            .predicate_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            clauses.push(format!("f.predicate_id = ?{}", bind_values.len() + 1));
+            bind_values.push(rusqlite::types::Value::Text(pid.to_string()));
+        }
+        if let Some(from) = filter.from.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let from_bound = if from.len() == 10 {
+                format!("{from}T00:00:00Z")
+            } else {
+                from.to_string()
+            };
+            clauses.push(format!("f.observed_at >= ?{}", bind_values.len() + 1));
+            bind_values.push(rusqlite::types::Value::Text(from_bound));
+        }
+        if let Some(to) = filter.to.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let to_bound = if to.len() == 10 {
+                format!("{to}T23:59:59.999Z")
+            } else {
+                to.to_string()
+            };
+            clauses.push(format!("f.observed_at <= ?{}", bind_values.len() + 1));
+            bind_values.push(rusqlite::types::Value::Text(to_bound));
+        }
+
+        let query_tokens: Vec<String> = filter
+            .query
+            .as_deref()
+            .unwrap_or("")
+            .split_whitespace()
+            .map(|t| t.to_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+
+        let requested_limit = filter.limit.unwrap_or(120).clamp(1, 100_000);
+        let sql_limit = if query_tokens.is_empty() {
+            requested_limit
+        } else {
+            (requested_limit * 5).min(5000)
+        };
+
+        let sql = format!(
+            "SELECT f.id, f.subject_id, f.predicate_id, f.value_number, f.value_text, f.value_bool, f.value_entity_id,
+                    f.observed_at, f.recorded_at, f.note, f.meta_json, f.retracted_at, f.supersedes_fact_id
+             FROM facts f
+             JOIN entities s ON s.id = f.subject_id
+             WHERE s.archived = 0 AND {}
+             ORDER BY f.observed_at DESC, f.recorded_at DESC
+             LIMIT ?{}",
+            clauses.join(" AND "),
+            bind_values.len() + 1
+        );
+        bind_values.push(rusqlite::types::Value::Integer(sql_limit as i64));
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let facts = stmt
+            .query_map(rusqlite::params_from_iter(bind_values.iter()), map_fact_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut entries = self.enrich_timeline(facts)?;
+
+        if !query_tokens.is_empty() {
+            entries.retain(|e| {
+                let mut hay = String::new();
+                hay.push_str(&e.subject.title);
+                hay.push(' ');
+                hay.push_str(&e.predicate.title);
+                hay.push(' ');
+                hay.push_str(&e.predicate.slug);
+                if let Some(n) = e.fact.value_number {
+                    hay.push(' ');
+                    hay.push_str(&n.to_string());
+                }
+                if let Some(ref t) = e.fact.value_text {
+                    hay.push(' ');
+                    hay.push_str(t);
+                }
+                if let Some(ref n) = e.fact.note {
+                    hay.push(' ');
+                    hay.push_str(n);
+                }
+                if let Some(ref ve) = e.value_entity {
+                    hay.push(' ');
+                    hay.push_str(&ve.title);
+                }
+                let lower = hay.to_lowercase();
+                query_tokens.iter().all(|tok| lower.contains(tok))
+            });
+            entries.truncate(requested_limit);
+        }
+
+        Ok(entries)
+    }
+
+    pub fn search_workspace(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        self.search_workspace_filtered(query, limit, None)
+    }
+
+    pub fn search_workspace_filtered(
+        &self,
+        query: &str,
+        limit: usize,
+        type_id: Option<&str>,
+    ) -> Result<Vec<SearchHit>> {
+        let query_lower = query.trim().to_lowercase();
+        let tokens: Vec<String> = query_lower
+            .split_whitespace()
+            .map(str::to_string)
+            .filter(|t| !t.is_empty())
+            .collect();
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        let max_hits = limit.clamp(1, 200);
+        let first_tok = tokens[0].as_str();
+        let type_filter = type_id.map(str::trim).filter(|s| !s.is_empty());
+
+        let allowed_entity_ids: Option<HashSet<String>> = if let Some(tid) = type_filter {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT entity_id FROM entity_types WHERE type_id = ?1")?;
+            let ids = stmt
+                .query_map([tid], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<HashSet<_>, _>>()?;
+            Some(ids)
+        } else {
+            None
+        };
+
+        let mut entity_hits: Vec<(u8, SearchHit)> = Vec::new();
+        let mut fact_hits: Vec<SearchHit> = Vec::new();
+        let mut attachment_hits: Vec<SearchHit> = Vec::new();
+        let mut matched_entity_ids: HashSet<String> = HashSet::new();
+
+        // 1. Entities & TipTap documents
+        let mut ent_stmt = self.conn.prepare(
+            "SELECT id, title, icon, doc_json, updated_at
+             FROM entities
+             WHERE kind = 'object' AND archived = 0
+             ORDER BY updated_at DESC",
+        )?;
+        let ent_rows = ent_stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(ent_stmt);
+
+        for (id, title, icon, doc_str, updated_at) in ent_rows {
+            if let Some(ref allowed) = allowed_entity_ids {
+                if !allowed.contains(&id) {
+                    continue;
+                }
+            }
+            let title_lower = title.to_lowercase();
+            let doc_json: JsonValue = serde_json::from_str(&doc_str).unwrap_or_else(|_| json!({}));
+            let doc_text = extract_doc_text(&doc_json);
+            let combined = format!("{title_lower} {}", doc_text.to_lowercase());
+            if tokens.iter().all(|tok| combined.contains(tok)) {
+                let rank = if title_lower.trim() == query_lower {
+                    0
+                } else if title_lower.starts_with(&query_lower) {
+                    1
+                } else if tokens.iter().all(|tok| title_lower.contains(tok)) {
+                    2
+                } else {
+                    3
+                };
+                let snippet = if doc_text.is_empty() {
+                    "Objekt".into()
+                } else {
+                    build_snippet(&doc_text, first_tok, 130)
+                };
+                matched_entity_ids.insert(id.clone());
+                entity_hits.push((
+                    rank,
+                    SearchHit {
+                        kind: SearchHitKind::Entity,
+                        entity_id: id,
+                        entity_title: title,
+                        entity_icon: icon,
+                        fact_id: None,
+                        predicate_title: None,
+                        predicate_icon: None,
+                        snippet,
+                        timestamp: updated_at,
+                    },
+                ));
+            }
+        }
+
+        // 2. Active Facts — include all facts matching the query (via subject title, predicate,
+        //    value, or note) since the UI displays Facts in their own dedicated tab.
+        //    Additionally, if a fact matches via its own content and the parent entity was not
+        //    already found via title/note, surface the parent entity once in the Objects tab.
+        let fact_scan_limit = if allowed_entity_ids.is_some() {
+            (max_hits * 4).min(500)
+        } else {
+            max_hits
+        };
+        let facts = self.list_timeline_filtered(TimelineFilter {
+            query: Some(query.to_string()),
+            limit: Some(fact_scan_limit),
+            ..Default::default()
+        })?;
+        for entry in facts {
+            if let Some(ref allowed) = allowed_entity_ids {
+                if !allowed.contains(&entry.subject.id) {
+                    continue;
+                }
+            }
+            let val_part = if let Some(ref ve) = entry.value_entity {
+                format!("{} {}", ve.icon, ve.title)
+            } else if let Some(n) = entry.fact.value_number {
+                match &entry.predicate.unit {
+                    Some(u) => format!("{n} {u}"),
+                    None => n.to_string(),
+                }
+            } else if let Some(b) = entry.fact.value_bool {
+                if b { "Ja".into() } else { "Nein".into() }
+            } else {
+                entry.fact.value_text.clone().unwrap_or_default()
+            };
+            let full_text = match &entry.fact.note {
+                Some(n) if !n.trim().is_empty() => format!("{val_part} — {n}"),
+                _ => val_part,
+            };
+            let fact_own_haystack =
+                format!("{} {full_text}", entry.predicate.title).to_lowercase();
+            let snippet = build_snippet(&full_text, first_tok, 130);
+
+            if tokens.iter().any(|tok| fact_own_haystack.contains(tok))
+                && matched_entity_ids.insert(entry.subject.id.clone())
+            {
+                entity_hits.push((
+                    4,
+                    SearchHit {
+                        kind: SearchHitKind::Entity,
+                        entity_id: entry.subject.id.clone(),
+                        entity_title: entry.subject.title.clone(),
+                        entity_icon: entry.subject.icon.clone(),
+                        fact_id: None,
+                        predicate_title: None,
+                        predicate_icon: None,
+                        snippet: format!(
+                            "{} {}: {}",
+                            entry.predicate.icon, entry.predicate.title, snippet
+                        ),
+                        timestamp: entry.fact.observed_at.clone(),
+                    },
+                ));
+            }
+
+            if fact_hits.len() < max_hits {
+                fact_hits.push(SearchHit {
+                    kind: SearchHitKind::Fact,
+                    entity_id: entry.subject.id,
+                    entity_title: entry.subject.title,
+                    entity_icon: entry.subject.icon,
+                    fact_id: Some(entry.fact.id),
+                    predicate_title: Some(entry.predicate.title),
+                    predicate_icon: Some(entry.predicate.icon),
+                    snippet,
+                    timestamp: entry.fact.observed_at,
+                });
+            }
+        }
+
+        // 3. Active Attachments — include all attachments matching via entity title, filename,
+        //    MIME type, or note (displayed in their own dedicated tab).
+        let mut att_stmt = self.conn.prepare(
+            "SELECT a.id, a.entity_id, e.title, e.icon, a.filename, a.mime_type, a.note, a.created_at
+             FROM attachments a
+             JOIN entities e ON e.id = a.entity_id
+             WHERE a.deleted_at IS NULL AND e.archived = 0
+             ORDER BY a.created_at DESC",
+        )?;
+        let att_rows = att_stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, String>(7)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(att_stmt);
+
+        for (_att_id, eid, etitle, eicon, filename, mime, note, created_at) in att_rows {
+            if let Some(ref allowed) = allowed_entity_ids {
+                if !allowed.contains(&eid) {
+                    continue;
+                }
+            }
+            let att_own = format!("{filename} {mime} {}", note.as_deref().unwrap_or("")).to_lowercase();
+            let combined = format!("{etitle} {att_own}").to_lowercase();
+            if tokens.iter().all(|tok| combined.contains(tok)) {
+                let desc = match note {
+                    Some(ref n) if !n.trim().is_empty() => format!("{filename} — {n}"),
+                    _ => format!("{filename} ({mime})"),
+                };
+                if attachment_hits.len() < max_hits {
+                    attachment_hits.push(SearchHit {
+                        kind: SearchHitKind::Attachment,
+                        entity_id: eid,
+                        entity_title: etitle,
+                        entity_icon: eicon,
+                        fact_id: None,
+                        predicate_title: Some("Anhang".into()),
+                        predicate_icon: Some("📎".into()),
+                        snippet: build_snippet(&desc, first_tok, 130),
+                        timestamp: created_at,
+                    });
+                }
+            }
+        }
+
+        entity_hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.timestamp.cmp(&a.1.timestamp)));
+        let mut out: Vec<SearchHit> = entity_hits
+            .into_iter()
+            .take(max_hits)
+            .map(|(_, h)| h)
+            .collect();
+        out.extend(fact_hits);
+        out.extend(attachment_hits);
+        Ok(out)
+    }
+
+    fn outgoing_links_for_entity(&self, entity: &Entity) -> Result<Vec<EntityRefBadge>> {
+        let doc_text = extract_doc_text(&entity.doc_json);
+        let raw_targets = extract_wiki_links(&doc_text);
+        let mention_ids = extract_doc_mention_ids(&entity.doc_json);
+        let mut seen = HashSet::new();
+        let mut badges = Vec::new();
+
+        // 1. UUID-based @-mentions in document
+        for mid in mention_ids {
+            if mid != entity.id && seen.insert(mid.clone()) {
+                if let Ok(ent) = self.get_entity(&mid) {
+                    if !ent.archived {
+                        badges.push(EntityRefBadge {
+                            id: ent.id,
+                            title: ent.title,
+                            icon: ent.icon,
+                            color: ent.color,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Legacy [[Title]] wiki-links in document
+        if !raw_targets.is_empty() {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, title, icon, color FROM entities WHERE kind = 'object' AND archived = 0",
+            )?;
+            let all_objects: Vec<EntityRefBadge> = stmt
+                .query_map([], |r| {
+                    Ok(EntityRefBadge {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        icon: r.get(2)?,
+                        color: r.get(3)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+
+            for target in raw_targets {
+                let target_lower = target.to_lowercase();
+                if let Some(found) = all_objects
+                    .iter()
+                    .find(|o| o.id != entity.id && o.title.to_lowercase() == target_lower)
+                {
+                    if seen.insert(found.id.clone()) {
+                        badges.push(found.clone());
+                    }
+                }
+            }
+        }
+
+        // Also include outgoing entity_ref facts on this entity
+        let mut f_stmt = self.conn.prepare(
+            "SELECT DISTINCT f.value_entity_id
+             FROM facts f
+             JOIN entities target ON target.id = f.value_entity_id
+             WHERE f.subject_id = ?1 AND f.value_entity_id IS NOT NULL AND f.retracted_at IS NULL AND target.archived = 0",
+        )?;
+        let ref_ids: Vec<String> = f_stmt
+            .query_map(params![entity.id], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for rid in ref_ids {
+            if rid != entity.id && seen.insert(rid.clone()) {
+                if let Ok(badge) = self.get_entity_badge(&rid) {
+                    badges.push(badge);
+                }
+            }
+        }
+
+        Ok(badges)
+    }
+
+    fn backlinks_for_entity(&self, target: &Entity) -> Result<Vec<BacklinkItem>> {
+        let mut backlinks = Vec::new();
+        let target_lower = target.title.trim().to_lowercase();
+
+        // 1. @-mention nodes & [[Title]] wiki-links in other entities' rich documents
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, title, icon, color, doc_json, updated_at
+                 FROM entities
+                 WHERE kind = 'object' AND archived = 0 AND id != ?1
+                 ORDER BY updated_at DESC",
+            )?;
+            let rows = stmt
+                .query_map(params![target.id], |r| {
+                    Ok((
+                        EntityRefBadge {
+                            id: r.get(0)?,
+                            title: r.get(1)?,
+                            icon: r.get(2)?,
+                            color: r.get(3)?,
+                        },
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(stmt);
+
+            for (source_badge, doc_str, updated_at) in rows {
+                let doc_json: JsonValue =
+                    serde_json::from_str(&doc_str).unwrap_or_else(|_| json!({}));
+                let plain = extract_doc_text(&doc_json);
+                let mention_ids = extract_doc_mention_ids(&doc_json);
+                let has_id_mention = mention_ids.iter().any(|id| id == &target.id);
+                let has_wiki_link = !target_lower.is_empty()
+                    && extract_wiki_links(&plain)
+                        .iter()
+                        .any(|l| l.to_lowercase() == target_lower);
+                if has_id_mention || has_wiki_link {
+                    let needle = if has_id_mention {
+                        format!("@{}", target.title)
+                    } else {
+                        format!("[[{}]]", target.title)
+                    };
+                    let snippet = build_snippet(&plain, &needle, 140);
+                    backlinks.push(BacklinkItem {
+                        source_entity: source_badge,
+                        source_kind: BacklinkSourceKind::Doc,
+                        fact_id: None,
+                        predicate: None,
+                        snippet,
+                        timestamp: updated_at,
+                    });
+                }
+            }
+        }
+
+        // 2. Structured Fact references (facts where value_entity_id == target.id)
+        let mut f_stmt = self.conn.prepare(
+            "SELECT f.id, f.subject_id, f.predicate_id, f.value_number, f.value_text, f.value_bool, f.value_entity_id,
+                    f.observed_at, f.recorded_at, f.note, f.meta_json, f.retracted_at, f.supersedes_fact_id
+             FROM facts f
+             JOIN entities s ON s.id = f.subject_id
+             WHERE f.value_entity_id = ?1 AND f.retracted_at IS NULL AND s.archived = 0
+             ORDER BY f.observed_at DESC
+             LIMIT 50",
+        )?;
+        let facts = f_stmt
+            .query_map(params![target.id], map_fact_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(f_stmt);
+
+        for fact in facts {
+            if let (Ok(source_entity), Ok(predicate)) = (
+                self.get_entity_badge(&fact.subject_id),
+                self.get_predicate(&fact.predicate_id),
+            ) {
+                let snippet = fact
+                    .note
+                    .clone()
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| format!("Verknüpft über „{}“", predicate.title));
+                backlinks.push(BacklinkItem {
+                    source_entity,
+                    source_kind: BacklinkSourceKind::Fact,
+                    fact_id: Some(fact.id),
+                    predicate: Some(predicate),
+                    snippet,
+                    timestamp: fact.observed_at,
+                });
+            }
+        }
+
+        backlinks.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        Ok(backlinks)
+    }
+
+    // ==================== Attachments ====================
+
+    pub fn add_attachment(&self, input: AddAttachmentInput) -> Result<AttachmentMeta> {
+        let _ = self.get_entity(&input.entity_id)?;
+        let filename = input.filename.trim().to_string();
+        if filename.is_empty() {
+            return Err(CoreError::InvalidInput("Dateiname fehlt".into()));
+        }
+        let mime_type = if input.mime_type.trim().is_empty() {
+            "application/octet-stream".to_string()
+        } else {
+            input.mime_type.trim().to_string()
+        };
+        let bytes = base64_decode(&input.data_base64)
+            .map_err(|e| CoreError::InvalidInput(format!("Ungültige Dateidaten: {e}")))?;
+        if bytes.is_empty() {
+            return Err(CoreError::InvalidInput("Datei ist leer".into()));
+        }
+        if bytes.len() > MAX_ATTACHMENT_BYTES {
+            return Err(CoreError::InvalidInput(format!(
+                "Datei zu groß (max. {} MB)",
+                MAX_ATTACHMENT_BYTES / (1024 * 1024)
+            )));
+        }
+
+        let id = Uuid::now_v7().to_string();
+        let now = Utc::now().to_rfc3339();
+        let size_bytes = bytes.len() as i64;
+        let sha256 = sha256_hex(&bytes);
+        let note = input.note.and_then(|s| {
+            let t = s.trim().to_string();
+            if t.is_empty() { None } else { Some(t) }
+        });
+
+        self.conn.execute(
+            "INSERT INTO attachments (id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, data_blob, note, created_at, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL)",
+            params![
+                id,
+                input.entity_id,
+                input.fact_id,
+                filename,
+                mime_type,
+                size_bytes,
+                sha256,
+                bytes,
+                note,
+                now
+            ],
+        )?;
+
+        self.append_local_op(SyncOpPayload::AddAttachment {
+            id: id.clone(),
+            entity_id: input.entity_id.clone(),
+            fact_id: input.fact_id.clone(),
+            filename: filename.clone(),
+            mime_type: mime_type.clone(),
+            size_bytes,
+            sha256: sha256.clone(),
+            data_base64: base64_encode(&bytes),
+            note: note.clone(),
+            created_at: now.clone(),
+        })?;
+        self.touch_entity(&input.entity_id)?;
+
+        Ok(AttachmentMeta {
+            id,
+            entity_id: input.entity_id,
+            fact_id: input.fact_id,
+            filename,
+            mime_type,
+            size_bytes,
+            sha256,
+            note,
+            created_at: now,
+        })
+    }
+
+    pub fn list_attachments_for_entity(&self, entity_id: &str) -> Result<Vec<AttachmentMeta>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, note, created_at
+             FROM attachments
+             WHERE entity_id = ?1 AND deleted_at IS NULL
+             ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![entity_id], map_attachment_meta_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_all_attachments_meta(&self) -> Result<Vec<AttachmentMeta>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, note, created_at
+             FROM attachments
+             WHERE deleted_at IS NULL
+             ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], map_attachment_meta_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_attachment_bytes(&self, id: &str) -> Result<(AttachmentMeta, Vec<u8>)> {
+        self.conn
+            .query_row(
+                "SELECT id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, note, created_at, data_blob
+                 FROM attachments
+                 WHERE id = ?1 AND deleted_at IS NULL",
+                params![id],
+                |r| {
+                    let meta = map_attachment_meta_row(r)?;
+                    let blob: Vec<u8> = r.get(9)?;
+                    Ok((meta, blob))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::NotFound(format!("Attachment {id}")))
+    }
+
+    pub fn get_attachment_data(&self, id: &str) -> Result<AttachmentData> {
+        let (meta, bytes) = self.get_attachment_bytes(id)?;
+        Ok(AttachmentData {
+            meta,
+            data_base64: base64_encode(&bytes),
+        })
+    }
+
+    pub fn delete_attachment(&self, id: &str) -> Result<()> {
+        let entity_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT entity_id FROM attachments WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if entity_id.is_none() {
+            return Err(CoreError::NotFound(format!("Attachment {id}")));
+        }
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE attachments SET deleted_at = ?1 WHERE id = ?2",
+            params![now, id],
+        )?;
+        self.append_local_op(SyncOpPayload::DeleteAttachment {
+            id: id.to_string(),
+            deleted_at: now,
+        })?;
+        if let Some(eid) = entity_id {
+            self.touch_entity(&eid)?;
+        }
+        Ok(())
+    }
+
+    pub fn list_timeline_for_subject(&self, subject_id: &str, limit: usize) -> Result<Vec<TimelineEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.id, f.subject_id, f.predicate_id, f.value_number, f.value_text, f.value_bool, f.value_entity_id,
+                    f.observed_at, f.recorded_at, f.note, f.meta_json, f.retracted_at, f.supersedes_fact_id
+             FROM facts f
+             WHERE f.subject_id = ?1 AND f.retracted_at IS NULL
+             ORDER BY f.observed_at DESC, f.recorded_at DESC
+             LIMIT ?2",
+        )?;
+        let facts = stmt
+            .query_map(params![subject_id, limit as i64], map_fact_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        self.enrich_timeline(facts)
+    }
+
+    pub fn preview_quick_capture(&self, raw: &str) -> Result<QuickCapturePreview> {
+        let entities = self.list_entities(Some(EntityKind::Object))?;
+        let predicates = self.list_predicates()?;
+        Ok(parse_quick_capture(raw, &entities, &predicates))
+    }
+
+    pub fn commit_quick_capture(&self, raw: &str) -> Result<TimelineEntry> {
+        let preview = self.preview_quick_capture(raw)?;
+        if !preview.ready {
+            return Err(CoreError::InvalidInput(preview.hint));
+        }
+        let subject = preview
+            .subject
+            .ok_or_else(|| CoreError::InvalidInput("Subjekt fehlt".into()))?;
+        let predicate = preview
+            .predicate
+            .ok_or_else(|| CoreError::InvalidInput("Eigenschaft fehlt".into()))?;
+
+        let value_bool = if predicate.value_type == ValueType::Boolean {
+            preview.value_text.as_deref().map(|t| {
+                matches!(t.to_lowercase().as_str(), "ja" | "true" | "1" | "yes" | "ok")
+            })
+        } else {
+            None
+        };
+
+        let fact = self.record_fact(RecordFactInput {
+            subject_id: subject.id.clone(),
+            predicate_id: predicate.id.clone(),
+            value_number: preview.value_number,
+            value_text: if predicate.value_type == ValueType::Boolean {
+                None
+            } else {
+                preview.value_text
+            },
+            value_bool,
+            value_entity_id: None,
+            observed_at: Some(preview.observed_at),
+            note: preview.note,
+            meta_json: None,
+            supersedes_fact_id: None,
+        })?;
+
+        let mut entries = self.enrich_timeline(vec![fact])?;
+        Ok(entries.remove(0))
+    }
+
+    fn enrich_timeline(&self, facts: Vec<Fact>) -> Result<Vec<TimelineEntry>> {
+        let mut out = Vec::with_capacity(facts.len());
+        for fact in facts {
+            let subject = self.get_entity_badge(&fact.subject_id)?;
+            let predicate = self.get_predicate(&fact.predicate_id)?;
+            let value_entity = match &fact.value_entity_id {
+                Some(eid) => self.get_entity_badge(eid).ok(),
+                None => None,
+            };
+            out.push(TimelineEntry {
+                fact,
+                subject,
+                predicate,
+                value_entity,
+            });
+        }
+        Ok(out)
+    }
+
+    fn get_entity_badge(&self, id: &str) -> Result<EntityRefBadge> {
+        self.conn
+            .query_row(
+                "SELECT id, title, icon, color FROM entities WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(EntityRefBadge {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        icon: r.get(2)?,
+                        color: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::NotFound(format!("Entity badge {id}")))
+    }
+
+    fn get_types_for_entity(&self, entity_id: &str) -> Result<Vec<EntityRefBadge>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, t.title, t.icon, t.color
+             FROM entity_types et
+             JOIN entities t ON t.id = et.type_id
+             WHERE et.entity_id = ?1 AND t.archived = 0
+             ORDER BY t.title ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![entity_id], |r| {
+                Ok(EntityRefBadge {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    icon: r.get(2)?,
+                    color: r.get(3)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    fn list_active_facts_for_subject(&self, subject_id: &str) -> Result<Vec<Fact>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, subject_id, predicate_id, value_number, value_text, value_bool, value_entity_id,
+                    observed_at, recorded_at, note, meta_json, retracted_at, supersedes_fact_id
+             FROM facts
+             WHERE subject_id = ?1 AND retracted_at IS NULL
+             ORDER BY observed_at DESC, recorded_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![subject_id], map_fact_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    fn touch_entity(&self, entity_id: &str) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE entities SET updated_at = ?1 WHERE id = ?2",
+            params![now, entity_id],
+        )?;
+        Ok(())
+    }
+
+    // ==================== Local-First Sync Engine ====================
+
+    fn get_meta(&self, key: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO sync_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    fn ensure_device_id(&self) -> Result<String> {
+        if let Some(existing) = self.get_meta("device_id")? {
+            return Ok(existing);
+        }
+        let id = Uuid::new_v4().to_string();
+        self.set_meta("device_id", &id)?;
+        Ok(id)
+    }
+
+    pub fn device_id(&self) -> Result<String> {
+        self.ensure_device_id()
+    }
+
+    /// Backfills sync_ops from existing Milestone-1 data if entities exist but sync_ops is empty.
+    fn bootstrap_sync_ops_if_needed(&self) -> Result<()> {
+        let ops_count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))?;
+        if ops_count > 0 {
+            return Ok(());
+        }
+        let ent_count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM entities", [], |r| r.get(0))?;
+        if ent_count == 0 {
+            return Ok(());
+        }
+
+        // 1. Entities (types & predicates first, then objects)
+        let mut ent_stmt = self.conn.prepare(
+            "SELECT id, kind, title, icon, color, doc_json, created_at, updated_at, archived
+             FROM entities
+             ORDER BY CASE kind WHEN 'type' THEN 0 WHEN 'predicate' THEN 1 ELSE 2 END, created_at ASC",
+        )?;
+        let entities: Vec<Entity> = ent_stmt
+            .query_map([], |r| {
+                let doc_str: String = r.get(5)?;
+                let doc_json: JsonValue =
+                    serde_json::from_str(&doc_str).unwrap_or_else(|_| json!({}));
+                Ok(Entity {
+                    id: r.get(0)?,
+                    kind: EntityKind::from_str(&r.get::<_, String>(1)?),
+                    title: r.get(2)?,
+                    icon: r.get(3)?,
+                    color: r.get(4)?,
+                    doc_json,
+                    created_at: r.get(6)?,
+                    updated_at: r.get(7)?,
+                    archived: r.get::<_, i64>(8)? != 0,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(ent_stmt);
+
+        for e in entities {
+            self.append_local_op(SyncOpPayload::UpsertEntity {
+                id: e.id,
+                kind: e.kind,
+                title: e.title,
+                icon: e.icon,
+                color: e.color,
+                doc_json: e.doc_json,
+                created_at: e.created_at,
+                updated_at: e.updated_at,
+                archived: e.archived,
+            })?;
+        }
+
+        // 2. Entity-Type links
+        let mut et_stmt = self
+            .conn
+            .prepare("SELECT entity_id, type_id, created_at FROM entity_types")?;
+        let et_rows: Vec<(String, String, String)> = et_stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(et_stmt);
+
+        for (entity_id, type_id, created_at) in et_rows {
+            self.append_local_op(SyncOpPayload::SetEntityType {
+                entity_id,
+                type_id,
+                assigned: true,
+                changed_at: created_at,
+            })?;
+        }
+
+        // 3. Predicate definitions
+        let preds = self.list_predicates()?;
+        for p in preds {
+            self.append_local_op(SyncOpPayload::UpsertPredicate {
+                predicate_id: p.id,
+                slug: p.slug,
+                value_type: p.value_type,
+                temporal_mode: p.temporal_mode,
+                unit: p.unit,
+                default_for_type_id: p.default_for_type_id,
+                default_for_type_ids: Some(p.default_for_type_ids),
+                target_type_id: p.target_type_id,
+            })?;
+        }
+
+        // 4. Facts (including retracted ones)
+        let mut f_stmt = self.conn.prepare(
+            "SELECT id, subject_id, predicate_id, value_number, value_text, value_bool, value_entity_id,
+                    observed_at, recorded_at, note, meta_json, retracted_at, supersedes_fact_id
+             FROM facts ORDER BY recorded_at ASC",
+        )?;
+        let facts: Vec<Fact> = f_stmt
+            .query_map([], map_fact_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(f_stmt);
+
+        for f in facts {
+            let retracted = f.retracted_at.clone();
+            let fid = f.id.clone();
+            self.append_local_op(SyncOpPayload::RecordFact {
+                id: f.id,
+                subject_id: f.subject_id,
+                predicate_id: f.predicate_id,
+                value_number: f.value_number,
+                value_text: f.value_text,
+                value_bool: f.value_bool,
+                value_entity_id: f.value_entity_id,
+                observed_at: f.observed_at,
+                recorded_at: f.recorded_at,
+                note: f.note,
+                meta_json: f.meta_json,
+                supersedes_fact_id: f.supersedes_fact_id,
+            })?;
+            if let Some(retracted_at) = retracted {
+                self.append_local_op(SyncOpPayload::RetractFact {
+                    fact_id: fid,
+                    retracted_at,
+                })?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn append_local_op(&self, payload: SyncOpPayload) -> Result<String> {
+        let op_id = Uuid::now_v7().to_string();
+        let device_id = self.ensure_device_id()?;
+        let created_at = Utc::now().to_rfc3339();
+        let payload_json = serde_json::to_string(&payload)?;
+        self.conn.execute(
+            "INSERT INTO sync_ops (op_id, device_id, payload_json, created_at, server_seq)
+             VALUES (?1, ?2, ?3, ?4, NULL)",
+            params![op_id, device_id, payload_json, created_at],
+        )?;
+        Ok(op_id)
+    }
+
+    pub fn pending_sync_ops(&self, limit: usize) -> Result<Vec<SyncOp>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT op_id, device_id, payload_json, created_at, server_seq
+             FROM sync_ops
+             WHERE server_seq IS NULL
+             ORDER BY op_id ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit as i64], |r| {
+                let payload_str: String = r.get(2)?;
+                let payload: SyncOpPayload = serde_json::from_str(&payload_str).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        2,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
+                Ok(SyncOp {
+                    op_id: r.get(0)?,
+                    device_id: r.get(1)?,
+                    payload,
+                    created_at: r.get(3)?,
+                    server_seq: r.get(4)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn mark_ops_acked(&self, acked: &[AckedOp]) -> Result<()> {
+        for ack in acked {
+            self.conn.execute(
+                "UPDATE sync_ops SET server_seq = ?1 WHERE op_id = ?2",
+                params![ack.server_seq, ack.op_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn last_pulled_seq(&self) -> Result<i64> {
+        Ok(self
+            .get_meta("last_pulled_seq")?
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0))
+    }
+
+    pub fn apply_remote_ops(&self, ops: &[SyncOp]) -> Result<usize> {
+        if ops.is_empty() {
+            return Ok(0);
+        }
+        let mut applied = 0usize;
+        let mut max_seq = self.last_pulled_seq()?;
+
+        // Disable FK checks during replay so out-of-order op batches never fail
+        self.conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+        let res = (|| -> Result<()> {
+            for op in ops {
+                if let Some(seq) = op.server_seq {
+                    if seq > max_seq {
+                        max_seq = seq;
+                    }
+                }
+
+                // Skip ops we already know about (idempotency & self-echo skip)
+                let exists: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT 1 FROM sync_ops WHERE op_id = ?1",
+                        params![op.op_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if exists.is_some() {
+                    if let Some(seq) = op.server_seq {
+                        self.conn.execute(
+                            "UPDATE sync_ops SET server_seq = ?1 WHERE op_id = ?2 AND server_seq IS NULL",
+                            params![seq, op.op_id],
+                        )?;
+                    }
+                    continue;
+                }
+
+                self.apply_single_payload(&op.payload)?;
+
+                let payload_json = serde_json::to_string(&op.payload)?;
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO sync_ops (op_id, device_id, payload_json, created_at, server_seq)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        op.op_id,
+                        op.device_id,
+                        payload_json,
+                        op.created_at,
+                        op.server_seq
+                    ],
+                )?;
+                applied += 1;
+            }
+            self.set_meta("last_pulled_seq", &max_seq.to_string())?;
+            Ok(())
+        })();
+        let _ = self.conn.execute_batch("PRAGMA foreign_keys = ON;");
+        res?;
+        Ok(applied)
+    }
+
+    fn apply_single_payload(&self, payload: &SyncOpPayload) -> Result<()> {
+        match payload {
+            SyncOpPayload::UpsertEntity {
+                id,
+                kind,
+                title,
+                icon,
+                color,
+                doc_json,
+                created_at,
+                updated_at,
+                archived,
+            } => {
+                let existing_updated: Option<String> = self
+                    .conn
+                    .query_row(
+                        "SELECT updated_at FROM entities WHERE id = ?1",
+                        params![id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let doc_str = serde_json::to_string(doc_json)?;
+                let archived_int = if *archived { 1i64 } else { 0i64 };
+                match existing_updated {
+                    None => {
+                        self.conn.execute(
+                            "INSERT INTO entities (id, kind, title, icon, color, doc_json, created_at, updated_at, archived)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                            params![
+                                id,
+                                kind.as_str(),
+                                title,
+                                icon,
+                                color,
+                                doc_str,
+                                created_at,
+                                updated_at,
+                                archived_int
+                            ],
+                        )?;
+                    }
+                    Some(cur_upd) if updated_at.as_str() >= cur_upd.as_str() => {
+                        self.conn.execute(
+                            "UPDATE entities SET title = ?1, icon = ?2, color = ?3, doc_json = ?4, updated_at = ?5, archived = ?6 WHERE id = ?7",
+                            params![title, icon, color, doc_str, updated_at, archived_int, id],
+                        )?;
+                    }
+                    Some(_) => {}
+                }
+            }
+            SyncOpPayload::SetEntityType {
+                entity_id,
+                type_id,
+                assigned,
+                changed_at,
+            } => {
+                if *assigned {
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO entity_types (entity_id, type_id, created_at) VALUES (?1, ?2, ?3)",
+                        params![entity_id, type_id, changed_at],
+                    )?;
+                } else {
+                    self.conn.execute(
+                        "DELETE FROM entity_types WHERE entity_id = ?1 AND type_id = ?2",
+                        params![entity_id, type_id],
+                    )?;
+                }
+            }
+            SyncOpPayload::UpsertPredicate {
+                predicate_id,
+                slug,
+                value_type,
+                temporal_mode,
+                unit,
+                default_for_type_id,
+                default_for_type_ids,
+                target_type_id,
+            } => {
+                let effective_ids = normalize_id_list(
+                    default_for_type_ids
+                        .clone()
+                        .unwrap_or_else(|| default_for_type_id.clone().into_iter().collect()),
+                );
+                let primary_id = effective_ids.first().cloned();
+                self.conn.execute(
+                    "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(predicate_id) DO UPDATE SET
+                        slug = excluded.slug,
+                        value_type = excluded.value_type,
+                        temporal_mode = excluded.temporal_mode,
+                        unit = excluded.unit,
+                        default_for_type_id = excluded.default_for_type_id,
+                        target_type_id = excluded.target_type_id",
+                    params![
+                        predicate_id,
+                        slug,
+                        value_type.as_str(),
+                        temporal_mode.as_str(),
+                        unit,
+                        primary_id,
+                        target_type_id
+                    ],
+                )?;
+                self.set_default_types_for_predicate(predicate_id, &effective_ids)?;
+            }
+            SyncOpPayload::RecordFact {
+                id,
+                subject_id,
+                predicate_id,
+                value_number,
+                value_text,
+                value_bool,
+                value_entity_id,
+                observed_at,
+                recorded_at,
+                note,
+                meta_json,
+                supersedes_fact_id,
+            } => {
+                let meta_str = serde_json::to_string(meta_json)?;
+                let vb = value_bool.map(|b| if b { 1i64 } else { 0i64 });
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO facts (
+                        id, subject_id, predicate_id,
+                        value_number, value_text, value_bool, value_entity_id,
+                        observed_at, recorded_at, note, meta_json, retracted_at, supersedes_fact_id
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12)",
+                    params![
+                        id,
+                        subject_id,
+                        predicate_id,
+                        value_number,
+                        value_text,
+                        vb,
+                        value_entity_id,
+                        observed_at,
+                        recorded_at,
+                        note,
+                        meta_str,
+                        supersedes_fact_id
+                    ],
+                )?;
+            }
+            SyncOpPayload::UpdateFactNote { fact_id, note, .. } => {
+                self.conn.execute(
+                    "UPDATE facts SET note = ?1 WHERE id = ?2",
+                    params![note, fact_id],
+                )?;
+            }
+            SyncOpPayload::RetractFact {
+                fact_id,
+                retracted_at,
+            } => {
+                self.conn.execute(
+                    "UPDATE facts SET retracted_at = COALESCE(retracted_at, ?1) WHERE id = ?2",
+                    params![retracted_at, fact_id],
+                )?;
+            }
+            SyncOpPayload::DeleteEntity { id, .. } => {
+                self.conn
+                    .execute("DELETE FROM entity_types WHERE entity_id = ?1 OR type_id = ?1", params![id])?;
+                self.conn.execute(
+                    "DELETE FROM predicate_default_types WHERE predicate_id = ?1 OR type_id = ?1",
+                    params![id],
+                )?;
+                self.conn.execute(
+                    "UPDATE predicate_defs SET default_for_type_id = NULL WHERE default_for_type_id = ?1",
+                    params![id],
+                )?;
+                self.conn.execute(
+                    "UPDATE predicate_defs SET target_type_id = NULL WHERE target_type_id = ?1",
+                    params![id],
+                )?;
+                self.conn.execute(
+                    "UPDATE facts SET value_entity_id = NULL WHERE value_entity_id = ?1",
+                    params![id],
+                )?;
+                self.conn
+                    .execute("DELETE FROM predicate_defs WHERE predicate_id = ?1", params![id])?;
+                self.conn
+                    .execute("DELETE FROM facts WHERE subject_id = ?1 OR predicate_id = ?1", params![id])?;
+                self.conn
+                    .execute("DELETE FROM attachments WHERE entity_id = ?1", params![id])?;
+                self.conn
+                    .execute("DELETE FROM entities WHERE id = ?1", params![id])?;
+            }
+            SyncOpPayload::AddAttachment {
+                id,
+                entity_id,
+                fact_id,
+                filename,
+                mime_type,
+                size_bytes,
+                sha256,
+                data_base64,
+                note,
+                created_at,
+            } => {
+                if let Ok(bytes) = base64_decode(data_base64) {
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO attachments (
+                            id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, data_blob, note, created_at, deleted_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL)",
+                        params![
+                            id,
+                            entity_id,
+                            fact_id,
+                            filename,
+                            mime_type,
+                            size_bytes,
+                            sha256,
+                            bytes,
+                            note,
+                            created_at
+                        ],
+                    )?;
+                }
+            }
+            SyncOpPayload::DeleteAttachment { id, deleted_at } => {
+                self.conn.execute(
+                    "UPDATE attachments SET deleted_at = COALESCE(deleted_at, ?1) WHERE id = ?2",
+                    params![deleted_at, id],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn get_sync_config(&self) -> Result<SyncConfig> {
+        Ok(SyncConfig {
+            server_url: self.get_meta("server_url")?.unwrap_or_default(),
+            lan_url: self.get_meta("lan_url")?.unwrap_or_default(),
+            token: self.get_meta("sync_token")?.unwrap_or_default(),
+            auto_sync: self
+                .get_meta("auto_sync")?
+                .map(|v| v == "true")
+                .unwrap_or(true),
+        })
+    }
+
+    pub fn save_sync_config(&self, cfg: &SyncConfig) -> Result<()> {
+        let prev_url = self.get_meta("server_url")?.unwrap_or_default();
+        let new_url = cfg.server_url.trim().trim_end_matches('/').to_string();
+        let new_lan = cfg.lan_url.trim().trim_end_matches('/').to_string();
+        self.set_meta("server_url", &new_url)?;
+        self.set_meta("lan_url", &new_lan)?;
+        if !cfg.token.trim().is_empty() {
+            self.set_meta("sync_token", cfg.token.trim())?;
+        }
+        self.set_meta("auto_sync", if cfg.auto_sync { "true" } else { "false" })?;
+
+        // If switching to a brand new server URL, reset sequence watermarks so full sync occurs cleanly
+        if !prev_url.is_empty() && !new_url.is_empty() && prev_url != new_url {
+            self.set_meta("last_pulled_seq", "0")?;
+            self.conn.execute("UPDATE sync_ops SET server_seq = NULL", [])?;
+        }
+        Ok(())
+    }
+
+    pub fn record_sync_success(&self, synced_at: &str) -> Result<()> {
+        self.set_meta("last_sync_at", synced_at)
+    }
+
+    pub fn get_sync_status(
+        &self,
+        last_error: Option<String>,
+        active_endpoint: Option<String>,
+    ) -> Result<SyncStatus> {
+        let cfg = self.get_sync_config()?;
+        let pending_ops: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM sync_ops WHERE server_seq IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(SyncStatus {
+            device_id: self.ensure_device_id()?,
+            server_url: cfg.server_url,
+            lan_url: cfg.lan_url,
+            has_token: !cfg.token.is_empty(),
+            auto_sync: cfg.auto_sync,
+            pending_ops,
+            last_pulled_seq: self.last_pulled_seq()?,
+            last_sync_at: self.get_meta("last_sync_at")?,
+            last_error,
+            active_endpoint,
+        })
+    }
+}
+
+fn build_property_summary(
+    predicate: PredicateDef,
+    facts_desc: Vec<Fact>,
+    today_local: &str,
+) -> PropertySummary {
+    let total_count = facts_desc.len();
+    let latest_fact = facts_desc.first().cloned();
+    let previous_fact = facts_desc.get(1).cloned();
+
+    let mut delta = None;
+    let mut delta_pct = None;
+    if let (Some(l), Some(p)) = (&latest_fact, &previous_fact) {
+        if let (Some(lv), Some(pv)) = (l.value_number, p.value_number) {
+            let d = lv - pv;
+            delta = Some((d * 1000.0).round() / 1000.0);
+            if pv.abs() > f64::EPSILON {
+                delta_pct = Some(((d / pv) * 1000.0).round() / 10.0);
+            }
+        }
+    }
+
+    // Build chronological numeric sparkline & stats
+    let mut sparkline: Vec<SeriesPoint> = facts_desc
+        .iter()
+        .rev()
+        .filter_map(|f| {
+            f.value_number.map(|v| SeriesPoint {
+                fact_id: f.id.clone(),
+                observed_at: f.observed_at.clone(),
+                value: v,
+                note: f.note.clone(),
+            })
+        })
+        .collect();
+
+    // Daily buckets (especially useful for Cumulative predicates)
+    let mut daily_map: BTreeMap<String, (f64, usize)> = BTreeMap::new();
+    for f in &facts_desc {
+        if let Some(v) = f.value_number {
+            let day = to_local_day(&f.observed_at);
+            let entry = daily_map.entry(day).or_insert((0.0, 0));
+            entry.0 += v;
+            entry.1 += 1;
+        }
+    }
+
+    let daily_buckets: Vec<DailyBucket> = daily_map
+        .into_iter()
+        .map(|(date, (sum, count))| DailyBucket {
+            date,
+            sum: (sum * 1000.0).round() / 1000.0,
+            count,
+        })
+        .collect();
+
+    let today_sum = if predicate.temporal_mode == TemporalMode::Cumulative {
+        let sum = daily_buckets
+            .iter()
+            .find(|b| b.date == today_local)
+            .map(|b| b.sum)
+            .unwrap_or(0.0);
+        Some(sum)
+    } else {
+        None
+    };
+
+    // For cumulative predicates, sparkline shows daily totals if available
+    if predicate.temporal_mode == TemporalMode::Cumulative && !daily_buckets.is_empty() {
+        sparkline = daily_buckets
+            .iter()
+            .map(|b| SeriesPoint {
+                fact_id: format!("day-{}", b.date),
+                observed_at: format!("{}T12:00:00Z", b.date),
+                value: b.sum,
+                note: Some(format!("{} Einträge", b.count)),
+            })
+            .collect();
+    }
+
+    let nums: Vec<f64> = sparkline.iter().map(|s| s.value).collect();
+    let min_value = nums.iter().copied().reduce(f64::min);
+    let max_value = nums.iter().copied().reduce(f64::max);
+    let avg_value = if nums.is_empty() {
+        None
+    } else {
+        let avg = nums.iter().sum::<f64>() / (nums.len() as f64);
+        Some((avg * 100.0).round() / 100.0)
+    };
+
+    PropertySummary {
+        predicate,
+        latest_fact,
+        previous_fact,
+        delta,
+        delta_pct,
+        today_sum,
+        min_value,
+        max_value,
+        avg_value,
+        total_count,
+        sparkline,
+        daily_buckets,
+        recent_facts: facts_desc.into_iter().take(50).collect(),
+    }
+}
+
+fn to_local_day(rfc3339: &str) -> String {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(rfc3339) {
+        dt.with_timezone(&Local).format("%Y-%m-%d").to_string()
+    } else {
+        rfc3339.chars().take(10).collect()
+    }
+}
+
+fn map_entity_list_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntityListItem> {
+    Ok(EntityListItem {
+        id: r.get(0)?,
+        kind: EntityKind::from_str(&r.get::<_, String>(1)?),
+        title: r.get(2)?,
+        icon: r.get(3)?,
+        color: r.get(4)?,
+        types: Vec::new(),
+        updated_at: r.get(5)?,
+        fact_count: r.get(6)?,
+    })
+}
+
+fn map_attachment_meta_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AttachmentMeta> {
+    Ok(AttachmentMeta {
+        id: r.get(0)?,
+        entity_id: r.get(1)?,
+        fact_id: r.get(2)?,
+        filename: r.get(3)?,
+        mime_type: r.get(4)?,
+        size_bytes: r.get(5)?,
+        sha256: r.get(6)?,
+        note: r.get(7)?,
+        created_at: r.get(8)?,
+    })
+}
+
+fn map_fact_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Fact> {
+    let meta_str: String = r.get(10)?;
+    let meta_json: JsonValue = serde_json::from_str(&meta_str).unwrap_or_else(|_| json!({}));
+    Ok(Fact {
+        id: r.get(0)?,
+        subject_id: r.get(1)?,
+        predicate_id: r.get(2)?,
+        value_number: r.get(3)?,
+        value_text: r.get(4)?,
+        value_bool: r.get::<_, Option<i64>>(5)?.map(|v| v != 0),
+        value_entity_id: r.get(6)?,
+        observed_at: r.get(7)?,
+        recorded_at: r.get(8)?,
+        note: r.get(9)?,
+        meta_json,
+        retracted_at: r.get(11)?,
+        supersedes_fact_id: r.get(12)?,
+    })
+}
+
+fn normalize_id_list(ids: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in ids {
+        let trimmed = raw.trim().to_string();
+        if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+            out.push(trimmed);
+        }
+    }
+    out
+}
+
+fn slugify(input: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in input.trim().to_lowercase().chars() {
+        let mapped = match ch {
+            'ä' => Some("ae"),
+            'ö' => Some("oe"),
+            'ü' => Some("ue"),
+            'ß' => Some("ss"),
+            _ => None,
+        };
+        if let Some(m) = mapped {
+            out.push_str(m);
+            prev_dash = false;
+        } else if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        format!("pred-{}", &Uuid::new_v4().to_string()[..6])
+    } else {
+        trimmed
+    }
+}
+
+impl SeshatDb {
+    /// Fast indexed SQL lookup of an active object of `type_id` having an active text fact
+    /// matching `value` for `predicate_id`.
+    pub fn find_entity_id_by_text_fact(
+        &self,
+        type_id: &str,
+        predicate_id: &str,
+        value: &str,
+    ) -> Result<Option<String>> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let id = self
+            .conn
+            .query_row(
+                "SELECT e.id
+                 FROM entities e
+                 JOIN entity_types et ON et.entity_id = e.id AND et.type_id = ?1
+                 JOIN facts f ON f.subject_id = e.id
+                 WHERE e.archived = 0
+                   AND e.kind = 'object'
+                   AND f.predicate_id = ?2
+                   AND f.retracted_at IS NULL
+                   AND trim(COALESCE(f.value_text, '')) = ?3
+                 ORDER BY f.observed_at DESC, f.recorded_at DESC
+                 LIMIT 1",
+                params![type_id, predicate_id, trimmed],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(id)
+    }
+
+    /// Fast single-query fetch of all active `(entity_id, entity_title)` for a given `type_id`,
+    /// together with their active text facts `(entity_id, pred_title, pred_slug, value_text)`
+    /// ordered oldest-to-newest so callers can simply keep the last value per `(entity_id, pred)`.
+    pub fn list_objects_and_text_facts_for_type(
+        &self,
+        type_id: &str,
+    ) -> Result<(Vec<(String, String)>, Vec<(String, String, String, String)>)> {
+        let mut obj_stmt = self.conn.prepare(
+            "SELECT e.id, e.title
+             FROM entities e
+             JOIN entity_types et ON et.entity_id = e.id AND et.type_id = ?1
+             WHERE e.archived = 0 AND e.kind = 'object'
+             ORDER BY e.updated_at DESC",
+        )?;
+        let objs = obj_stmt
+            .query_map(params![type_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let mut fact_stmt = self.conn.prepare(
+            "SELECT f.subject_id, pe.title, pd.slug, COALESCE(f.value_text, '')
+             FROM facts f
+             JOIN entities e ON e.id = f.subject_id AND e.archived = 0 AND e.kind = 'object'
+             JOIN entity_types et ON et.entity_id = e.id AND et.type_id = ?1
+             JOIN entities pe ON pe.id = f.predicate_id
+             JOIN predicate_defs pd ON pd.predicate_id = f.predicate_id
+             WHERE f.retracted_at IS NULL AND f.value_text IS NOT NULL AND f.value_text != ''
+             ORDER BY f.observed_at ASC, f.recorded_at ASC",
+        )?;
+        let facts = fact_stmt
+            .query_map(params![type_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        Ok((objs, facts))
+    }
+
+    /// Fast lookup of the latest active `(value_text, value_entity_id)` for a subject and predicate.
+    pub fn latest_fact_values(
+        &self,
+        subject_id: &str,
+        predicate_id: &str,
+    ) -> Result<Option<(Option<String>, Option<String>)>> {
+        let res = self
+            .conn
+            .query_row(
+                "SELECT value_text, value_entity_id
+                 FROM facts
+                 WHERE subject_id = ?1 AND predicate_id = ?2 AND retracted_at IS NULL
+                 ORDER BY observed_at DESC, recorded_at DESC
+                 LIMIT 1",
+                params![subject_id, predicate_id],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?;
+        Ok(res)
+    }
+
+    /// Returns all active journal notes (daily `YYYY-MM-DD`, monthly `[Journal ]<Monat> <YYYY>`,
+    /// and yearly `Journal <YYYY>`) whose date span overlaps `[from_day, to_day]` (inclusive, `YYYY-MM-DD`).
+    pub fn list_journal_notes(
+        &self,
+        from_day: &str,
+        to_day: &str,
+    ) -> Result<Vec<crate::models::JournalNoteEntry>> {
+        let from_norm = from_day.trim();
+        let to_norm = to_day.trim();
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT e.id, e.title, e.icon, e.doc_json, e.updated_at,
+                    (SELECT COUNT(*) FROM attachments a WHERE a.entity_id = e.id AND a.deleted_at IS NULL)
+             FROM entities e
+             LEFT JOIN entity_types et ON et.entity_id = e.id
+             LEFT JOIN entities t ON t.id = et.type_id
+             WHERE e.kind = 'object'
+               AND e.archived = 0
+               AND (
+                    lower(COALESCE(t.title, '')) IN ('journal', 'tagebuch', 'daily journal')
+                    OR (length(trim(e.title)) = 10 AND substr(trim(e.title), 5, 1) = '-' AND substr(trim(e.title), 8, 1) = '-')
+               )",
+        )?;
+
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut out = Vec::new();
+        for (entity_id, title, icon, doc_str, updated_at, attachment_count) in rows {
+            let Some((scope, span_start, span_end)) = parse_journal_title_span(&title) else {
+                continue;
+            };
+            if !from_norm.is_empty() && span_end.as_str() < from_norm {
+                continue;
+            }
+            if !to_norm.is_empty() && span_start.as_str() > to_norm {
+                continue;
+            }
+            let doc_json: JsonValue =
+                serde_json::from_str(&doc_str).unwrap_or_else(|_| json!({ "type": "doc", "content": [] }));
+            out.push(crate::models::JournalNoteEntry {
+                entity_id,
+                title,
+                icon,
+                day_key: span_start,
+                scope: scope.to_string(),
+                doc_json,
+                attachment_count,
+                updated_at,
+            });
+        }
+
+        out.sort_by(|a, b| {
+            b.day_key
+                .cmp(&a.day_key)
+                .then_with(|| a.scope.cmp(&b.scope))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        Ok(out)
+    }
+}
+
+fn parse_journal_title_span(title: &str) -> Option<(&'static str, String, String)> {
+    let trimmed = title.trim();
+    // 1. Exact ISO day: YYYY-MM-DD
+    if trimmed.len() == 10 {
+        let bytes = trimmed.as_bytes();
+        if bytes[4] == b'-'
+            && bytes[7] == b'-'
+            && trimmed[0..4].chars().all(|c| c.is_ascii_digit())
+            && trimmed[5..7].chars().all(|c| c.is_ascii_digit())
+            && trimmed[8..10].chars().all(|c| c.is_ascii_digit())
+        {
+            return Some(("daily", trimmed.to_string(), trimmed.to_string()));
+        }
+    }
+
+    let lower = trimmed.to_lowercase();
+    let stripped = lower
+        .strip_prefix("journal ")
+        .or_else(|| lower.strip_prefix("tagebuch "))
+        .unwrap_or(&lower)
+        .trim();
+
+    // 2. Yearly journal: "Journal 2026"
+    if stripped.len() == 4
+        && stripped.chars().all(|c| c.is_ascii_digit())
+        && lower != stripped
+    {
+        return Some((
+            "yearly",
+            format!("{stripped}-01-01"),
+            format!("{stripped}-12-31"),
+        ));
+    }
+
+    // 3. Monthly journal: "[Journal ]<Monat> <YYYY>"
+    let parts: Vec<&str> = stripped.split_whitespace().collect();
+    if parts.len() == 2 && parts[1].len() == 4 && parts[1].chars().all(|c| c.is_ascii_digit()) {
+        let month_num = match parts[0] {
+            "januar" | "jan" | "january" => Some(1),
+            "februar" | "feb" | "february" => Some(2),
+            "märz" | "maerz" | "marz" | "mär" | "mar" | "march" => Some(3),
+            "april" | "apr" => Some(4),
+            "mai" | "may" => Some(5),
+            "juni" | "jun" | "june" => Some(6),
+            "juli" | "jul" | "july" => Some(7),
+            "august" | "aug" => Some(8),
+            "september" | "sep" | "sept" => Some(9),
+            "oktober" | "okt" | "oct" | "october" => Some(10),
+            "november" | "nov" => Some(11),
+            "dezember" | "dez" | "dec" | "december" => Some(12),
+            _ => None,
+        };
+        if let Some(m) = month_num {
+            let y: i32 = parts[1].parse().ok()?;
+            let last_day = match m {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                2 => {
+                    if (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) {
+                        29
+                    } else {
+                        28
+                    }
+                }
+                _ => 30,
+            };
+            return Some((
+                "monthly",
+                format!("{y:04}-{m:02}-01"),
+                format!("{y:04}-{m:02}-{last_day:02}"),
+            ));
+        }
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::seed::seed_demo_data;
+
+    #[test]
+    fn seed_and_bitemporal_timeseries_summary() {
+        let db = SeshatDb::open_in_memory().expect("in-memory db");
+        seed_demo_data(&db).expect("seed");
+        assert!(!db.is_empty().unwrap());
+
+        let overview = db.workspace_overview().unwrap();
+        let demo_dog = overview
+            .entities
+            .iter()
+            .find(|e| e.title == "Luna")
+            .expect("Luna seeded");
+        assert_eq!(demo_dog.types.len(), 2);
+
+        let detail = db.get_entity_detail(&demo_dog.id).unwrap();
+        let weight_prop = detail
+            .properties
+            .iter()
+            .find(|p| p.predicate.slug == "gewicht")
+            .expect("Gewicht property");
+
+        assert_eq!(weight_prop.total_count, 12);
+        assert_eq!(
+            weight_prop.latest_fact.as_ref().unwrap().value_number,
+            Some(11.40)
+        );
+        assert!(weight_prop.delta.unwrap() < 0.0);
+        assert_eq!(weight_prop.sparkline.len(), 12);
+    }
+
+    #[test]
+    fn quick_capture_parses_and_commits_german_input() {
+        let db = SeshatDb::open_in_memory().expect("in-memory db");
+        seed_demo_data(&db).expect("seed");
+
+        let preview = db
+            .preview_quick_capture("Luna gewicht 11,35 gestern Personenwaage")
+            .unwrap();
+        assert!(preview.ready);
+        assert_eq!(preview.value_number, Some(11.35));
+        assert_eq!(preview.note.as_deref(), Some("Personenwaage"));
+
+        let entry = db
+            .commit_quick_capture("Luna gewicht 11,35 gestern Personenwaage")
+            .unwrap();
+        assert_eq!(entry.fact.value_number, Some(11.35));
+        assert_eq!(entry.subject.title, "Luna");
+        assert_eq!(entry.predicate.slug, "gewicht");
+
+        // Soft retract keeps append-only semantics
+        db.retract_fact(&entry.fact.id).unwrap();
+        let retracted = db.get_fact(&entry.fact.id).unwrap();
+        assert!(retracted.retracted_at.is_some());
+    }
+
+    #[test]
+    fn cumulative_daily_sum_and_custom_predicate() {
+        let db = SeshatDb::open_in_memory().expect("in-memory db");
+        seed_demo_data(&db).expect("seed");
+
+        let overview = db.workspace_overview().unwrap();
+        let demo_dog = overview
+            .entities
+            .iter()
+            .find(|e| e.title == "Luna")
+            .unwrap();
+        let food = overview
+            .predicates
+            .iter()
+            .find(|p| p.slug == "futter")
+            .unwrap();
+
+        // Add a second feeding today
+        db.record_fact(RecordFactInput {
+            subject_id: demo_dog.id.clone(),
+            predicate_id: food.id.clone(),
+            value_number: Some(115.0),
+            value_text: None,
+            value_bool: None,
+            value_entity_id: None,
+            observed_at: None,
+            note: Some("Abends".into()),
+            meta_json: None,
+            supersedes_fact_id: None,
+        })
+        .unwrap();
+
+        let detail = db.get_entity_detail(&demo_dog.id).unwrap();
+        let food_prop = detail
+            .properties
+            .iter()
+            .find(|p| p.predicate.slug == "futter")
+            .unwrap();
+        assert_eq!(food_prop.today_sum, Some(225.0));
+
+        // Create a brand new predicate on the fly
+        let temp = db
+            .create_predicate(CreatePredicateInput {
+                title: "Körpertemperatur".into(),
+                slug: None,
+                icon: Some("🌡️".into()),
+                color: Some("#ef4444".into()),
+                value_type: ValueType::Number,
+                temporal_mode: TemporalMode::Timeseries,
+                unit: Some("°C".into()),
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+            })
+            .unwrap();
+        assert_eq!(temp.slug, "koerpertemperatur");
+    }
+
+    #[test]
+    fn two_devices_sync_offline_facts_without_conflicts() {
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        let dev_b = SeshatDb::open_in_memory().unwrap();
+        seed_demo_data(&dev_a).unwrap();
+
+        // Simulate server assigning monotonic server_seq to Device A's initial ops
+        let mut seq = 0i64;
+        let ops_a: Vec<SyncOp> = dev_a
+            .pending_sync_ops(500)
+            .unwrap()
+            .into_iter()
+            .map(|mut op| {
+                seq += 1;
+                op.server_seq = Some(seq);
+                op
+            })
+            .collect();
+        let acks: Vec<AckedOp> = ops_a
+            .iter()
+            .map(|op| AckedOp {
+                op_id: op.op_id.clone(),
+                server_seq: op.server_seq.unwrap(),
+            })
+            .collect();
+        dev_a.mark_ops_acked(&acks).unwrap();
+
+        // Device B starts empty and pulls everything from server
+        let applied = dev_b.apply_remote_ops(&ops_a).unwrap();
+        assert!(applied > 10);
+        assert_eq!(dev_b.last_pulled_seq().unwrap(), seq);
+
+        // Both devices now weigh Luna OFFLINE concurrently!
+        let dog_a = dev_a
+            .workspace_overview()
+            .unwrap()
+            .entities
+            .into_iter()
+            .find(|e| e.title == "Luna")
+            .unwrap();
+        let entry_a = dev_a.commit_quick_capture("Luna gewicht 11,36 morgens").unwrap();
+        let entry_b = dev_b.commit_quick_capture("Luna gewicht 11,39 abends").unwrap();
+
+        // Exchange offline ops via simulated server
+        let mut offline_a = dev_a.pending_sync_ops(50).unwrap();
+        let mut offline_b = dev_b.pending_sync_ops(50).unwrap();
+        for op in &mut offline_a {
+            seq += 1;
+            op.server_seq = Some(seq);
+        }
+        for op in &mut offline_b {
+            seq += 1;
+            op.server_seq = Some(seq);
+        }
+
+        dev_a.apply_remote_ops(&offline_b).unwrap();
+        dev_b.apply_remote_ops(&offline_a).unwrap();
+
+        // Both devices must converge with 14 total weight facts (12 seeded + 2 offline)
+        let detail_a = dev_a.get_entity_detail(&dog_a.id).unwrap();
+        let detail_b = dev_b.get_entity_detail(&dog_a.id).unwrap();
+        let w_a = detail_a
+            .properties
+            .iter()
+            .find(|p| p.predicate.slug == "gewicht")
+            .unwrap();
+        let w_b = detail_b
+            .properties
+            .iter()
+            .find(|p| p.predicate.slug == "gewicht")
+            .unwrap();
+
+        assert_eq!(w_a.total_count, 14);
+        assert_eq!(w_b.total_count, 14);
+        assert!(w_a.recent_facts.iter().any(|f| f.id == entry_b.fact.id));
+        assert!(w_b.recent_facts.iter().any(|f| f.id == entry_a.fact.id));
+    }
+
+    #[test]
+    fn milestone4_archive_delete_predicate_edit_search_backlinks_attachments_export() {
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        let dev_b = SeshatDb::open_in_memory().unwrap();
+        seed_demo_data(&dev_a).unwrap();
+
+        let ov = dev_a.workspace_overview().unwrap();
+        let demo_dog = ov.entities.iter().find(|e| e.title == "Luna").unwrap().clone();
+        let weight_pred = ov.predicates.iter().find(|p| p.slug == "gewicht").unwrap().clone();
+
+        // 1. Update predicate (title, unit)
+        let edited_pred = dev_a
+            .update_predicate(UpdatePredicateInput {
+                id: weight_pred.id.clone(),
+                title: Some("Körpergewicht".into()),
+                slug: None,
+                icon: None,
+                color: None,
+                value_type: None,
+                temporal_mode: None,
+                unit: Some("kg".into()),
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                archived: None,
+            })
+            .unwrap();
+        assert_eq!(edited_pred.title, "Körpergewicht");
+
+        // 2. Create second entity with [[Luna]] wiki-link + structured entity_ref fact -> test backlinks
+        let vet = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Dr. Sommer".into(),
+                icon: Some("🩺".into()),
+                color: None,
+                type_ids: None,
+                doc_json: Some(json!({
+                    "type": "doc",
+                    "content": [{
+                        "type": "paragraph",
+                        "content": [{ "type": "text", "text": "Haustierarzt von [[Luna]] seit 2025." }]
+                    }]
+                })),
+            })
+            .unwrap();
+
+        let dog_detail = dev_a.get_entity_detail(&demo_dog.id).unwrap();
+        assert!(
+            dog_detail
+                .backlinks
+                .iter()
+                .any(|b| b.source_entity.id == vet.id && b.source_kind == BacklinkSourceKind::Doc)
+        );
+        let vet_detail = dev_a.get_entity_detail(&vet.id).unwrap();
+        assert!(vet_detail.outgoing_links.iter().any(|e| e.id == demo_dog.id));
+
+        // 3. Attachment upload + roundtrip + search
+        let att = dev_a
+            .add_attachment(AddAttachmentInput {
+                entity_id: demo_dog.id.clone(),
+                fact_id: None,
+                filename: "impfpass.txt".into(),
+                mime_type: "text/plain".into(),
+                data_base64: base64_encode(b"Tollwut 2026 gueltig"),
+                note: Some("Impfausweis Scan".into()),
+            })
+            .unwrap();
+        assert_eq!(att.size_bytes, 20);
+        let loaded = dev_a.get_attachment_data(&att.id).unwrap();
+        assert_eq!(base64_decode(&loaded.data_base64).unwrap(), b"Tollwut 2026 gueltig");
+
+        // 4. Global search across entities, docs, facts, attachments
+        let hits = dev_a.search_workspace("impfpass", 20).unwrap();
+        assert!(hits.iter().any(|h| h.kind == SearchHitKind::Attachment && h.entity_id == demo_dog.id));
+        let doc_hits = dev_a.search_workspace("Haustierarzt", 20).unwrap();
+        assert!(doc_hits.iter().any(|h| h.kind == SearchHitKind::Entity && h.entity_id == vet.id));
+
+        // 5. Filtered timeline
+        let filtered = dev_a
+            .list_timeline_filtered(TimelineFilter {
+                entity_id: Some(demo_dog.id.clone()),
+                predicate_id: Some(weight_pred.id.clone()),
+                from: None,
+                to: None,
+                query: None,
+                limit: Some(50),
+            })
+            .unwrap();
+        assert_eq!(filtered.len(), 12);
+
+        // 6. Export JSON, Markdown, CSV
+        let json_out = dev_a.export_workspace_json().unwrap();
+        assert!(json_out.contains("seshat-export-v1"));
+        assert!(json_out.contains("impfpass.txt"));
+        let md_out = dev_a.export_entity_markdown(&demo_dog.id).unwrap();
+        assert!(md_out.contains("# 🐕 Luna"));
+        assert!(md_out.contains("Dr. Sommer"));
+        let csv_out = dev_a.export_facts_csv(Some(&demo_dog.id), Some(&weight_pred.id)).unwrap();
+        assert!(csv_out.lines().count() >= 13);
+
+        // 7. Archive + Delete entity and sync everything to Device B
+        let temp_entity = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Temporär".into(),
+                icon: None,
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+        dev_a.set_entity_archived(&vet.id, true).unwrap();
+        dev_a.delete_entity(&temp_entity.id).unwrap();
+
+        let mut seq = 0i64;
+        let ops: Vec<SyncOp> = dev_a
+            .pending_sync_ops(1000)
+            .unwrap()
+            .into_iter()
+            .map(|mut op| {
+                seq += 1;
+                op.server_seq = Some(seq);
+                op
+            })
+            .collect();
+        dev_b.apply_remote_ops(&ops).unwrap();
+
+        let ov_b = dev_b.workspace_overview().unwrap();
+        assert!(ov_b.archived_entities.iter().any(|e| e.id == vet.id));
+        assert!(!ov_b.entities.iter().any(|e| e.id == temp_entity.id));
+        assert!(dev_b.get_entity(&temp_entity.id).is_err());
+        assert_eq!(
+            dev_b.get_predicate(&weight_pred.id).unwrap().title,
+            "Körpergewicht"
+        );
+        let att_b = dev_b.get_attachment_data(&att.id).unwrap();
+        assert_eq!(att_b.meta.sha256, att.sha256);
+    }
+
+    #[test]
+    fn at_mention_nodes_produce_backlinks_even_after_rename() {
+        let db = SeshatDb::open_in_memory().unwrap();
+        let shop = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Fressnapf".into(),
+                icon: Some("🏪".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+
+        let item = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Rinti 800g".into(),
+                icon: Some("🛒".into()),
+                color: None,
+                type_ids: None,
+                doc_json: Some(json!({
+                    "type": "doc",
+                    "content": [{
+                        "type": "paragraph",
+                        "content": [
+                            { "type": "text", "text": "Gekauft bei " },
+                            {
+                                "type": "seshatMention",
+                                "attrs": { "id": shop.id, "label": "Fressnapf", "icon": "🏪" }
+                            }
+                        ]
+                    }]
+                })),
+            })
+            .unwrap();
+
+        // Rename shop — UUID-based @-mention backlink must still resolve!
+        db.update_entity(UpdateEntityInput {
+            id: shop.id.clone(),
+            title: Some("Fressnapf XXL".into()),
+            icon: None,
+            color: None,
+            doc_json: None,
+            archived: None,
+        })
+        .unwrap();
+
+        let shop_detail = db.get_entity_detail(&shop.id).unwrap();
+        assert!(shop_detail
+            .backlinks
+            .iter()
+            .any(|b| b.source_entity.id == item.id && b.source_kind == BacklinkSourceKind::Doc));
+
+        let item_detail = db.get_entity_detail(&item.id).unwrap();
+        assert!(item_detail
+            .outgoing_links
+            .iter()
+            .any(|e| e.id == shop.id && e.title == "Fressnapf XXL"));
+    }
+
+    #[test]
+    fn predicate_target_type_id_persists_and_syncs() {
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        let dev_b = SeshatDb::open_in_memory().unwrap();
+
+        let type_article = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Type,
+                title: "Artikel".into(),
+                icon: Some("🛒".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+        let type_seller = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Type,
+                title: "Verkäufer".into(),
+                icon: Some("🏪".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+
+        let seller_pred = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Verkäufer".into(),
+                slug: Some("verkaeufer".into()),
+                icon: Some("🏪".into()),
+                color: None,
+                value_type: ValueType::EntityRef,
+                temporal_mode: TemporalMode::Snapshot,
+                unit: None,
+                default_for_type_id: Some(type_article.id.clone()),
+                default_for_type_ids: None,
+                target_type_id: Some(type_seller.id.clone()),
+            })
+            .unwrap();
+        assert_eq!(seller_pred.target_type_id.as_deref(), Some(type_seller.id.as_str()));
+
+        let mut seq = 0i64;
+        let ops: Vec<SyncOp> = dev_a
+            .pending_sync_ops(200)
+            .unwrap()
+            .into_iter()
+            .map(|mut op| {
+                seq += 1;
+                op.server_seq = Some(seq);
+                op
+            })
+            .collect();
+        dev_b.apply_remote_ops(&ops).unwrap();
+
+        let synced_pred = dev_b.get_predicate(&seller_pred.id).unwrap();
+        assert_eq!(synced_pred.target_type_id.as_deref(), Some(type_seller.id.as_str()));
+    }
+
+    #[test]
+    fn fixed_mode_keeps_single_active_value_on_correction() {
+        let db = SeshatDb::open_in_memory().unwrap();
+        let item = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Akku-Bohrer".into(),
+                icon: Some("🛒".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+        let price = db
+            .create_predicate(CreatePredicateInput {
+                title: "Kaufpreis".into(),
+                slug: Some("kaufpreis".into()),
+                icon: Some("💶".into()),
+                color: None,
+                value_type: ValueType::Number,
+                temporal_mode: TemporalMode::Fixed,
+                unit: Some("€".into()),
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+            })
+            .unwrap();
+
+        let first = db
+            .record_fact(RecordFactInput {
+                subject_id: item.id.clone(),
+                predicate_id: price.id.clone(),
+                value_number: Some(99.0),
+                value_text: None,
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: None,
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+
+        let corrected = db
+            .record_fact(RecordFactInput {
+                subject_id: item.id.clone(),
+                predicate_id: price.id.clone(),
+                value_number: Some(89.99),
+                value_text: None,
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: None,
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+
+        assert_eq!(corrected.supersedes_fact_id.as_deref(), Some(first.id.as_str()));
+        assert!(db.get_fact(&first.id).unwrap().retracted_at.is_some());
+
+        let detail = db.get_entity_detail(&item.id).unwrap();
+        let prop = detail
+            .properties
+            .iter()
+            .find(|p| p.predicate.id == price.id)
+            .unwrap();
+        assert_eq!(prop.total_count, 1);
+        assert_eq!(prop.latest_fact.as_ref().unwrap().value_number, Some(89.99));
+    }
+
+    #[test]
+    fn predicate_can_be_default_for_multiple_types_and_syncs() {
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        let dev_b = SeshatDb::open_in_memory().unwrap();
+
+        let t_seller = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Type,
+                title: "Verkäufer".into(),
+                icon: Some("🏪".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+        let t_place = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Type,
+                title: "Ort".into(),
+                icon: Some("📍".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+
+        let website = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Website".into(),
+                slug: Some("website".into()),
+                icon: Some("🔗".into()),
+                color: None,
+                value_type: ValueType::Text,
+                temporal_mode: TemporalMode::Snapshot,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: Some(vec![t_seller.id.clone(), t_place.id.clone()]),
+                target_type_id: None,
+            })
+            .unwrap();
+        assert_eq!(website.default_for_type_ids.len(), 2);
+
+        let shop = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Fressnapf".into(),
+                icon: Some("🏪".into()),
+                color: None,
+                type_ids: Some(vec![t_seller.id.clone()]),
+                doc_json: None,
+            })
+            .unwrap();
+        let park = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Stadtpark".into(),
+                icon: Some("📍".into()),
+                color: None,
+                type_ids: Some(vec![t_place.id.clone()]),
+                doc_json: None,
+            })
+            .unwrap();
+
+        assert!(dev_a
+            .get_entity_detail(&shop.id)
+            .unwrap()
+            .properties
+            .iter()
+            .any(|p| p.predicate.id == website.id));
+        assert!(dev_a
+            .get_entity_detail(&park.id)
+            .unwrap()
+            .properties
+            .iter()
+            .any(|p| p.predicate.id == website.id));
+
+        // Sync to Device B and confirm both types are preserved
+        let mut seq = 0i64;
+        let ops: Vec<SyncOp> = dev_a
+            .pending_sync_ops(200)
+            .unwrap()
+            .into_iter()
+            .map(|mut op| {
+                seq += 1;
+                op.server_seq = Some(seq);
+                op
+            })
+            .collect();
+        dev_b.apply_remote_ops(&ops).unwrap();
+
+        let synced = dev_b.get_predicate(&website.id).unwrap();
+        assert_eq!(synced.default_for_type_ids.len(), 2);
+        assert!(synced.default_for_type_ids.contains(&t_seller.id));
+        assert!(synced.default_for_type_ids.contains(&t_place.id));
+    }
+}

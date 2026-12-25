@@ -1,0 +1,589 @@
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { CalendarCheck, CalendarPlus, Check, ExternalLink, Pencil, Plus, RefreshCw, TrendingUp, X } from "lucide-react";
+import { api } from "../api";
+import { useI18n } from "../i18n";
+import type {
+  EntityListItem,
+  EntityRefBadge,
+  NextcloudBirthdayStatus,
+  PropertySummary,
+  RecordFactInput,
+} from "../types";
+import {
+  formatDateTime,
+  formatFactValue,
+  formatNumber,
+  parseLocalizedNumber,
+  temporalModeLabel,
+} from "../utils/format";
+import { isBirthdayPredicate } from "../utils/predicatePickers";
+import { EntityPicker } from "./EntityPicker";
+import { Sparkline } from "./Sparkline";
+
+export interface BirthdayCalendarControl {
+  status: NextcloudBirthdayStatus | null;
+  busy: boolean;
+  outOfSync: boolean;
+  onSync: () => void;
+  onRemove: () => void;
+}
+
+interface PropertyTableProps {
+  subjectId: string;
+  properties: PropertySummary[];
+  allEntities?: EntityListItem[];
+  allTypes?: EntityRefBadge[];
+  birthdayCalendar?: BirthdayCalendarControl;
+  onRecordFact: (input: RecordFactInput) => Promise<void>;
+  onOpenDetail: (summary: PropertySummary) => void;
+  onSelectEntity?: (entityId: string) => void;
+}
+
+interface PropertyTableRowProps {
+  subjectId: string;
+  summary: PropertySummary;
+  allEntities: EntityListItem[];
+  allTypes: EntityRefBadge[];
+  birthdayCalendar?: BirthdayCalendarControl;
+  onRecordFact: (input: RecordFactInput) => Promise<void>;
+  onOpenDetail: (summary: PropertySummary) => void;
+  onSelectEntity?: (entityId: string) => void;
+}
+
+function isHttpUrl(value: string): boolean {
+  return /^https?:\/\/\S+$/i.test(value.trim());
+}
+
+function formatCompactUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    const path = u.pathname === "/" ? "" : u.pathname;
+    const combined = `${u.hostname.replace(/^www\./, "")}${path}`;
+    return combined.length > 48 ? `${combined.slice(0, 45)}…` : combined;
+  } catch {
+    return raw.length > 48 ? `${raw.slice(0, 45)}…` : raw;
+  }
+}
+
+function PropertyTableRow({
+  subjectId,
+  summary,
+  allEntities,
+  allTypes,
+  birthdayCalendar,
+  onRecordFact,
+  onOpenDetail,
+  onSelectEntity,
+}: PropertyTableRowProps) {
+  const { tx } = useI18n();
+  const { predicate, latestFact, delta, todaySum, totalCount, sparkline } = summary;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [noteDraft, setNoteDraft] = useState("");
+  const [boolDraft, setBoolDraft] = useState("true");
+  const [saving, setSaving] = useState(false);
+  const inputRef = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
+
+  const isNumeric = predicate.valueType === "number";
+  const isEntityRef = predicate.valueType === "entity_ref";
+  const isBoolean = predicate.valueType === "boolean";
+  const isDate = predicate.valueType === "date";
+  const isFixed = predicate.temporalMode === "fixed";
+  const isSnapshot = predicate.temporalMode === "snapshot";
+  const isSeries =
+    predicate.temporalMode === "timeseries" || predicate.temporalMode === "cumulative";
+
+  useEffect(() => {
+    if (editing) {
+      inputRef.current?.focus();
+      if (inputRef.current instanceof HTMLInputElement && inputRef.current.type === "text") {
+        inputRef.current.select();
+      }
+    }
+  }, [editing]);
+
+  const linkedEntity =
+    isEntityRef && latestFact?.valueEntityId
+      ? allEntities.find((e) => e.id === latestFact.valueEntityId) ?? null
+      : null;
+
+  const targetType = predicate.targetTypeId
+    ? allTypes.find((t) => t.id === predicate.targetTypeId) ?? null
+    : null;
+
+  const selectableEntities = allEntities.filter((e) => {
+    if (e.id === subjectId) return false;
+    if (predicate.targetTypeId) {
+      return e.types.some((t) => t.id === predicate.targetTypeId);
+    }
+    return true;
+  });
+
+  const startEditing = () => {
+    if ((isFixed || isSnapshot) && latestFact) {
+      if (isNumeric && latestFact.valueNumber !== null) {
+        setDraft(String(latestFact.valueNumber).replace(".", ","));
+      } else if (isEntityRef && latestFact.valueEntityId) {
+        setDraft(latestFact.valueEntityId);
+      } else if (isBoolean && latestFact.valueBool !== null) {
+        setBoolDraft(latestFact.valueBool ? "true" : "false");
+      } else if (latestFact.valueText) {
+        setDraft(latestFact.valueText);
+      } else {
+        setDraft("");
+      }
+    } else {
+      setDraft("");
+      if (isBoolean && latestFact?.valueBool !== null && latestFact?.valueBool !== undefined) {
+        setBoolDraft(latestFact.valueBool ? "true" : "false");
+      } else {
+        setBoolDraft("true");
+      }
+    }
+    setNoteDraft("");
+    setEditing(true);
+  };
+
+  const cancelEditing = () => {
+    setEditing(false);
+    setDraft("");
+    setNoteDraft("");
+  };
+
+  const canSave = isBoolean ? true : Boolean(draft.trim());
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!canSave || saving) return;
+
+    setSaving(true);
+    try {
+      if (isNumeric) {
+        const [first, ...rest] = draft.trim().split(/\s+/);
+        const num = parseLocalizedNumber(first);
+        if (num === null) return;
+        const note = rest.join(" ").trim() || undefined;
+        await onRecordFact({
+          subjectId,
+          predicateId: predicate.id,
+          valueNumber: num,
+          note,
+        });
+      } else if (isEntityRef) {
+        await onRecordFact({
+          subjectId,
+          predicateId: predicate.id,
+          valueEntityId: draft.trim(),
+          note: noteDraft.trim() || undefined,
+        });
+      } else if (isBoolean) {
+        await onRecordFact({
+          subjectId,
+          predicateId: predicate.id,
+          valueBool: boolDraft === "true",
+        });
+      } else {
+        await onRecordFact({
+          subjectId,
+          predicateId: predicate.id,
+          valueText: draft.trim(),
+        });
+      }
+      setDraft("");
+      setNoteDraft("");
+      setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      cancelEditing();
+    }
+  };
+
+  let primaryDisplay = "";
+  const hasValue =
+    Boolean(latestFact) || (predicate.temporalMode === "cumulative" && todaySum !== null);
+
+  if (predicate.temporalMode === "cumulative" && todaySum !== null) {
+    primaryDisplay = predicate.unit
+      ? `${formatNumber(todaySum)} ${predicate.unit}`
+      : formatNumber(todaySum);
+  } else if (latestFact) {
+    primaryDisplay = linkedEntity
+      ? `${linkedEntity.icon} ${linkedEntity.title}`
+      : formatFactValue(latestFact, predicate);
+  }
+
+  const deltaSign =
+    delta !== null ? (delta > 0 ? "pos" : delta < 0 ? "neg" : "zero") : undefined;
+
+  const isUrlValue = Boolean(!linkedEntity && primaryDisplay && isHttpUrl(primaryDisplay));
+  const metaText = latestFact
+    ? formatDateTime(latestFact.observedAt)
+    : hasValue
+      ? tx(`${totalCount} Einträge`, `${totalCount} entries`)
+      : "—";
+
+  return (
+    <tr className="prop-table-row" data-empty={!hasValue} data-editing={editing}>
+      <th scope="row" className="prop-col-name">
+        <div className="prop-table-name-cell">
+          <button
+            type="button"
+            className="prop-table-name-btn"
+            onClick={() => onOpenDetail(summary)}
+            title={isFixed ? tx("Details & Verlauf öffnen", "Open details & history") : tx("Verlauf & Diagramm öffnen", "Open history & chart")}
+          >
+            <span className="prop-table-icon" aria-hidden="true">
+              {predicate.icon}
+            </span>
+            <span className="prop-table-name-text">{predicate.title}</span>
+          </button>
+          {!isFixed && (
+            <span className="prop-table-mode-tag">
+              {temporalModeLabel(predicate.temporalMode)}
+            </span>
+          )}
+        </div>
+      </th>
+
+      <td className="prop-col-value">
+        {editing ? (
+          <form className="prop-table-edit-form" onSubmit={handleSubmit} onKeyDown={handleKeyDown}>
+            {isEntityRef ? (
+              <>
+                <EntityPicker
+                  className="prop-table-input"
+                  entities={selectableEntities}
+                  value={draft}
+                  onChange={setDraft}
+                  autoFocus
+                  compact
+                  placeholder={
+                    targetType
+                      ? tx(`${targetType.title} wählen…`, `Choose ${targetType.title}…`)
+                      : tx("Objekt wählen…", "Choose object…")
+                  }
+                  emptyLabel={
+                    targetType
+                      ? tx(`Noch kein ${targetType.title} angelegt`, `No ${targetType.title} created yet`)
+                      : undefined
+                  }
+                  ariaLabel={tx(`${predicate.title} auswählen`, `Select ${predicate.title}`)}
+                />
+                {!isFixed && (
+                  <input
+                    type="text"
+                    className="quick-add-input prop-table-note-input"
+                    value={noteDraft}
+                    onChange={(e) => setNoteDraft(e.target.value)}
+                    placeholder={tx("Grund / Notiz (optional)…", "Reason / note (optional)…")}
+                    aria-label={tx(`${predicate.title} Notiz`, `${predicate.title} note`)}
+                  />
+                )}
+              </>
+            ) : isBoolean ? (
+              <select
+                ref={(el) => {
+                  inputRef.current = el;
+                }}
+                className="quick-add-input prop-table-input"
+                value={boolDraft}
+                onChange={(e) => setBoolDraft(e.target.value)}
+                aria-label={tx(`${predicate.title} auswählen`, `Select ${predicate.title}`)}
+              >
+                <option value="true">{tx("Ja", "Yes")}</option>
+                <option value="false">{tx("Nein", "No")}</option>
+              </select>
+            ) : (
+              <input
+                ref={(el) => {
+                  inputRef.current = el;
+                }}
+                className="quick-add-input prop-table-input"
+                type={isDate ? "date" : "text"}
+                inputMode={isNumeric ? "decimal" : "text"}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder={
+                  isFixed
+                    ? isNumeric
+                      ? tx(
+                          `${predicate.unit ? `Wert (${predicate.unit})` : "Wert"} festlegen…`,
+                          `Set ${predicate.unit ? `value (${predicate.unit})` : "value"}…`,
+                        )
+                      : tx("Wert festlegen…", "Set value…")
+                    : isNumeric
+                      ? tx(
+                          `+ ${predicate.unit ? `Wert (${predicate.unit})` : "Wert"} …`,
+                          `+ ${predicate.unit ? `Value (${predicate.unit})` : "Value"} …`,
+                        )
+                      : isSnapshot
+                        ? tx("Aktualisieren…", "Update…")
+                        : tx("+ Neuer Eintrag…", "+ New entry…")
+                }
+                aria-label={tx(`${predicate.title} erfassen`, `Record ${predicate.title}`)}
+              />
+            )}
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm prop-table-save-btn"
+              disabled={saving || !canSave}
+              title={isFixed ? tx("Speichern", "Save") : tx("Erfassen", "Record")}
+              aria-label={tx("Speichern", "Save")}
+            >
+              <Check size={14} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={cancelEditing}
+              title={tx("Abbrechen (Esc)", "Cancel (Esc)")}
+              aria-label={tx("Abbrechen", "Cancel")}
+            >
+              <X size={14} />
+            </button>
+          </form>
+        ) : (
+          <div className="prop-table-value-cell">
+            <div className="prop-table-value-main">
+              {!hasValue ? (
+                <button
+                  type="button"
+                  className="prop-table-empty-trigger"
+                  onClick={startEditing}
+                >
+                  {isFixed ? tx("Wert festlegen…", "Set value…") : tx("+ Erfassen…", "+ Record…")}
+                </button>
+              ) : linkedEntity && onSelectEntity ? (
+                <button
+                  type="button"
+                  className="prop-entity-link prop-table-entity-link"
+                  onClick={() => onSelectEntity(linkedEntity.id)}
+                  title={tx(`Zu ${linkedEntity.title} wechseln`, `Go to ${linkedEntity.title}`)}
+                >
+                  <span>{linkedEntity.icon}</span>
+                  <span>{linkedEntity.title}</span>
+                </button>
+              ) : isUrlValue ? (
+                <a
+                  href={primaryDisplay}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="prop-table-url-link"
+                  title={primaryDisplay}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    api.openExternalUrl(primaryDisplay).catch(() => {});
+                  }}
+                >
+                  <span>{formatCompactUrl(primaryDisplay)}</span>
+                  <ExternalLink size={12} />
+                </a>
+              ) : isFixed || isSnapshot ? (
+                <button
+                  type="button"
+                  className="prop-table-value-btn"
+                  onClick={startEditing}
+                  title={tx("Klicken zum Bearbeiten", "Click to edit")}
+                >
+                  {primaryDisplay}
+                </button>
+              ) : (
+                <span className="prop-table-value-text">{primaryDisplay}</span>
+              )}
+
+              {predicate.temporalMode === "timeseries" && delta !== null && (
+                <span className="delta-badge" data-sign={deltaSign}>
+                  {delta > 0 ? "+" : ""}
+                  {formatNumber(delta)} {predicate.unit ?? ""}
+                </span>
+              )}
+              {predicate.temporalMode === "cumulative" && summary.avgValue !== null && (
+                <span className="delta-badge">
+                  Ø {formatNumber(summary.avgValue)} {predicate.unit ?? ""}/{tx("Tag", "day")}
+                </span>
+              )}
+              {predicate.temporalMode === "event" && totalCount > 1 && (
+                <span className="prop-table-count-pill">{totalCount}×</span>
+              )}
+              {isSeries && sparkline.length > 0 && (
+                <button
+                  type="button"
+                  className="prop-table-sparkline-btn"
+                  onClick={() => onOpenDetail(summary)}
+                  title={tx("Interaktiven Verlauf öffnen", "Open interactive chart")}
+                  aria-label={tx(`${predicate.title} Verlauf öffnen`, `Open ${predicate.title} history`)}
+                >
+                  <Sparkline
+                    points={sparkline}
+                    mode={predicate.temporalMode}
+                    color={predicate.color}
+                    height={22}
+                  />
+                </button>
+              )}
+              {hasValue && birthdayCalendar && isBirthdayPredicate(predicate) && (
+                <span className="bday-cal-inline-group">
+                  <button
+                    type="button"
+                    className="bday-cal-btn"
+                    data-synced={Boolean(birthdayCalendar.status?.synced && !birthdayCalendar.outOfSync)}
+                    data-stale={birthdayCalendar.outOfSync}
+                    disabled={birthdayCalendar.busy}
+                    onClick={birthdayCalendar.onSync}
+                    title={
+                      birthdayCalendar.status?.synced
+                        ? birthdayCalendar.outOfSync
+                          ? tx(
+                              `Datum geändert — Termin in Nextcloud („${birthdayCalendar.status.calendarLabel}“) aktualisieren`,
+                              `Date changed — update event in Nextcloud ("${birthdayCalendar.status.calendarLabel}")`,
+                            )
+                          : tx(
+                              `Jährlicher Termin in Nextcloud („${birthdayCalendar.status.calendarLabel}“): ${birthdayCalendar.status.summary ?? ""} — Klicken zum Aktualisieren`,
+                              `Yearly event in Nextcloud ("${birthdayCalendar.status.calendarLabel}"): ${birthdayCalendar.status.summary ?? ""} — click to refresh`,
+                            )
+                        : tx(
+                            "Jährlich wiederkehrenden Geburtstagstermin im Nextcloud-Hauptkalender anlegen",
+                            "Create yearly birthday event in Nextcloud calendar",
+                          )
+                    }
+                  >
+                    {birthdayCalendar.busy ? (
+                      <RefreshCw size={12} className="spin" />
+                    ) : birthdayCalendar.status?.synced && !birthdayCalendar.outOfSync ? (
+                      <CalendarCheck size={12} />
+                    ) : (
+                      <CalendarPlus size={12} />
+                    )}
+                    <span>
+                      {birthdayCalendar.busy
+                        ? "…"
+                        : birthdayCalendar.status?.synced
+                          ? birthdayCalendar.outOfSync
+                            ? tx("Kalender aktualisieren", "Update calendar")
+                            : tx("Im Kalender", "In calendar")
+                          : tx("In Kalender", "Add to calendar")}
+                    </span>
+                  </button>
+                  {birthdayCalendar.status?.synced && (
+                    <button
+                      type="button"
+                      className="bday-cal-remove-btn"
+                      disabled={birthdayCalendar.busy}
+                      onClick={birthdayCalendar.onRemove}
+                      title={tx("Geburtstagstermin aus Nextcloud-Kalender entfernen", "Remove birthday from Nextcloud calendar")}
+                      aria-label={tx("Geburtstagstermin aus Nextcloud-Kalender entfernen", "Remove birthday from Nextcloud calendar")}
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </span>
+              )}
+            </div>
+            {latestFact?.note && <div className="prop-table-note">{latestFact.note}</div>}
+          </div>
+        )}
+      </td>
+
+      <td className="prop-col-meta">
+        <span className="prop-table-meta" title={latestFact ? `${tx("Erfasst", "Recorded")} ${formatDateTime(latestFact.observedAt)}` : undefined}>
+          {metaText}
+        </span>
+      </td>
+
+      <td className="prop-col-actions">
+        {!editing && (
+          <div className="prop-table-actions">
+            {isFixed ? (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={startEditing}
+                title={hasValue ? tx("Wert korrigieren", "Edit value") : tx("Wert festlegen", "Set value")}
+                aria-label={tx(`${predicate.title} bearbeiten`, `Edit ${predicate.title}`)}
+              >
+                <Pencil size={13} />
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={startEditing}
+                  title={tx("Neuen Wert erfassen", "Record new value")}
+                  aria-label={tx(`${predicate.title} erfassen`, `Record ${predicate.title}`)}
+                >
+                  <Plus size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => onOpenDetail(summary)}
+                  title={tx("Verlauf & Details öffnen", "Open history & details")}
+                  aria-label={tx(`${predicate.title} Verlauf öffnen`, `Open ${predicate.title} history`)}
+                >
+                  <TrendingUp size={13} />
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+export function PropertyTable({
+  subjectId,
+  properties,
+  allEntities = [],
+  allTypes = [],
+  birthdayCalendar,
+  onRecordFact,
+  onOpenDetail,
+  onSelectEntity,
+}: PropertyTableProps) {
+  const { tx } = useI18n();
+  return (
+    <div className="prop-table-wrap">
+      <table className="prop-table">
+        <thead>
+          <tr>
+            <th scope="col" className="prop-col-name">
+              {tx("Eigenschaft", "Property")}
+            </th>
+            <th scope="col" className="prop-col-value">
+              {tx("Wert", "Value")}
+            </th>
+            <th scope="col" className="prop-col-meta">
+              {tx("Stand", "Updated")}
+            </th>
+            <th scope="col" className="prop-col-actions">
+              <span className="sr-only">{tx("Aktionen", "Actions")}</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {properties.map((summary) => (
+            <PropertyTableRow
+              key={summary.predicate.id}
+              subjectId={subjectId}
+              summary={summary}
+              allEntities={allEntities}
+              allTypes={allTypes}
+              birthdayCalendar={birthdayCalendar}
+              onRecordFact={onRecordFact}
+              onOpenDetail={onOpenDetail}
+              onSelectEntity={onSelectEntity}
+            />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <title>Seshat Archiver</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="hdr">
+    <div class="hdr-brand">
+      <img src="icons/icon48.png" alt="" width="20" height="20" class="hdr-icon">
+      <span>Seshat Archiver</span>
+    </div>
+    <button type="button" class="icon-btn" id="settingsToggle" title="Einstellungen" aria-label="Einstellungen">⚙</button>
+  </header>
+
+  <main class="main">
+    <div class="site-card">
+      <div class="site-row">
+        <span class="site-label">Aktuelle Seite:</span>
+        <span class="site-host" id="hostLabel">–</span>
+      </div>
+      <div class="site-warn" id="siteWarn">
+        Sieht nicht nach eBay/Etsy aus — Archivieren ist trotzdem möglich, falls Bestelldetails sichtbar sind.
+      </div>
+    </div>
+
+    <div class="token-warn" id="tokenWarn">
+      Noch kein Seshat Sync-Token hinterlegt. Bitte oben rechts über <strong>⚙</strong> eintragen.
+    </div>
+
+    <button type="button" class="btn-primary" id="archiveBtn">
+      In Seshat archivieren
+    </button>
+
+    <div class="status" id="status" role="status" aria-live="polite"></div>
+
+    <section class="result-card" id="resultCard" hidden>
+      <div class="result-badge" id="resultBadge">Archiviert</div>
+      <div class="result-title" id="resultTitle"></div>
+      <div class="result-meta" id="resultMeta"></div>
+      <a href="#" id="openEntityLink" class="result-link" target="_blank" rel="noopener">
+        In Seshat öffnen →
+      </a>
+    </section>
+
+    <section class="recent-section" id="recentSection" hidden>
+      <div class="recent-head">Zuletzt archiviert</div>
+      <ul class="recent-list" id="recentList"></ul>
+    </section>
+
+    <a href="#" id="seshatHomeLink" class="footer-link" target="_blank" rel="noopener">
+      Seshat Web-UI öffnen →
+    </a>
+
+    <section class="settings" id="settings" hidden>
+      <div class="field">
+        <label for="baseUrlInput">Seshat Server-URL</label>
+        <input type="url" id="baseUrlInput" placeholder="https://seshat.example.com">
+      </div>
+      <div class="field">
+        <label for="tokenInput">Sync-Token (SESHAT_SYNC_TOKEN)</label>
+        <input type="password" id="tokenInput" placeholder="Bearer-Token einfügen…" autocomplete="off">
+      </div>
+      <div class="settings-actions">
+        <button type="button" class="btn-secondary" id="testConnBtn">Testen</button>
+        <button type="button" class="btn-primary btn-sm" id="saveSettingsBtn">Speichern</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

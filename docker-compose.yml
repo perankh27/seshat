@@ -1,0 +1,36 @@
+services:
+  seshat-server:
+    # For local builds (or switch to `image: ghcr.io/perankh27/seshat-server:latest` for prebuilt multi-arch releases)
+    build:
+      context: .
+      dockerfile: deployment/Dockerfile
+    container_name: seshat-server
+    restart: unless-stopped
+    ports:
+      - "${SESHAT_HOST_PORT:-8080}:8080"
+    environment:
+      SESHAT_DATA_DIR: /data
+      SESHAT_WEB_DIR: /app/web
+      SESHAT_PORT: "8080"
+      SESHAT_SYNC_TOKEN: "${SESHAT_SYNC_TOKEN:?Set SESHAT_SYNC_TOKEN in .env (e.g. openssl rand -hex 32)}"
+      SESHAT_PUBLIC_URL: "${SESHAT_PUBLIC_URL:-}"
+      RUST_LOG: "${RUST_LOG:-info}"
+      # Optional Nextcloud CalDAV integration
+      NEXTCLOUD_URL: "${NEXTCLOUD_URL:-}"
+      NEXTCLOUD_USER: "${NEXTCLOUD_USER:-}"
+      NEXTCLOUD_PASSWORD: "${NEXTCLOUD_PASSWORD:-}"
+      NEXTCLOUD_BIRTHDAY_CALENDAR: "${NEXTCLOUD_BIRTHDAY_CALENDAR:-personal}"
+      NEXTCLOUD_CALENDAR_LABEL: "${NEXTCLOUD_CALENDAR_LABEL:-}"
+      NEXTCLOUD_TASKS_CALENDAR: "${NEXTCLOUD_TASKS_CALENDAR:-tasks}"
+      NEXTCLOUD_JOURNAL_SYNC_INTERVAL_SECS: "${NEXTCLOUD_JOURNAL_SYNC_INTERVAL_SECS:-900}"
+    volumes:
+      - seshat_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  seshat_data:

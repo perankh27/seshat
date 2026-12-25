@@ -1,0 +1,542 @@
+export type EntityKind = "object" | "type" | "predicate";
+export type ValueType = "number" | "text" | "boolean" | "entity_ref" | "date";
+export type TemporalMode = "snapshot" | "fixed" | "timeseries" | "cumulative" | "event";
+
+export interface Entity {
+  id: string;
+  kind: EntityKind;
+  title: string;
+  icon: string;
+  color: string | null;
+  docJson: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+  archived: boolean;
+}
+
+export interface EntityRefBadge {
+  id: string;
+  title: string;
+  icon: string;
+  color: string | null;
+}
+
+export interface EntityListItem {
+  id: string;
+  kind: EntityKind;
+  title: string;
+  icon: string;
+  color: string | null;
+  types: EntityRefBadge[];
+  factCount: number;
+  updatedAt: string;
+}
+
+export interface PredicateDef {
+  id: string;
+  title: string;
+  icon: string;
+  color: string | null;
+  slug: string;
+  valueType: ValueType;
+  temporalMode: TemporalMode;
+  unit: string | null;
+  defaultForTypeId: string | null;
+  defaultForTypeIds: string[];
+  targetTypeId: string | null;
+}
+
+export interface Fact {
+  id: string;
+  subjectId: string;
+  predicateId: string;
+  valueNumber: number | null;
+  valueText: string | null;
+  valueBool: boolean | null;
+  valueEntityId: string | null;
+  observedAt: string;
+  recordedAt: string;
+  note: string | null;
+  metaJson: Record<string, unknown>;
+  retractedAt: string | null;
+  supersedesFactId: string | null;
+}
+
+export interface SeriesPoint {
+  factId: string;
+  observedAt: string;
+  value: number;
+  note: string | null;
+}
+
+export interface DailyBucket {
+  date: string;
+  sum: number;
+  count: number;
+}
+
+export interface PropertySummary {
+  predicate: PredicateDef;
+  latestFact: Fact | null;
+  previousFact: Fact | null;
+  delta: number | null;
+  deltaPct: number | null;
+  todaySum: number | null;
+  minValue: number | null;
+  maxValue: number | null;
+  avgValue: number | null;
+  totalCount: number;
+  sparkline: SeriesPoint[];
+  dailyBuckets: DailyBucket[];
+  recentFacts: Fact[];
+}
+
+export interface EntityDetail {
+  entity: Entity;
+  types: EntityRefBadge[];
+  properties: PropertySummary[];
+  recentEvents: TimelineEntry[];
+  backlinks: BacklinkItem[];
+  outgoingLinks: EntityRefBadge[];
+  attachments: AttachmentMeta[];
+}
+
+export interface TimelineEntry {
+  fact: Fact;
+  subject: EntityRefBadge;
+  predicate: PredicateDef;
+  valueEntity: EntityRefBadge | null;
+}
+
+export interface QuickCapturePreview {
+  raw: string;
+  subject: EntityRefBadge | null;
+  predicate: PredicateDef | null;
+  valueNumber: number | null;
+  valueText: string | null;
+  observedAt: string;
+  note: string | null;
+  ready: boolean;
+  hint: string;
+}
+
+export interface WorkspaceOverview {
+  entities: EntityListItem[];
+  types: EntityRefBadge[];
+  predicates: PredicateDef[];
+  archivedEntities: EntityListItem[];
+  archivedTypes: EntityRefBadge[];
+  archivedPredicates: PredicateDef[];
+}
+
+export interface TimelineFilter {
+  entityId?: string;
+  predicateId?: string;
+  from?: string;
+  to?: string;
+  query?: string;
+  limit?: number;
+}
+
+export type SearchHitKind = "entity" | "fact" | "attachment";
+
+export interface SearchHit {
+  kind: SearchHitKind;
+  entityId: string;
+  entityTitle: string;
+  entityIcon: string;
+  factId: string | null;
+  predicateTitle: string | null;
+  predicateIcon: string | null;
+  snippet: string;
+  timestamp: string;
+}
+
+export type BacklinkSourceKind = "doc" | "fact";
+
+export interface BacklinkItem {
+  sourceEntity: EntityRefBadge;
+  sourceKind: BacklinkSourceKind;
+  factId: string | null;
+  predicate: PredicateDef | null;
+  snippet: string;
+  timestamp: string;
+}
+
+export interface AttachmentMeta {
+  id: string;
+  entityId: string;
+  factId: string | null;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface AttachmentData {
+  meta: AttachmentMeta;
+  dataBase64: string;
+}
+
+export interface AddAttachmentInput {
+  entityId: string;
+  factId?: string;
+  filename: string;
+  mimeType: string;
+  dataBase64: string;
+  note?: string;
+}
+
+export interface CreateEntityInput {
+  kind: EntityKind;
+  title: string;
+  icon?: string;
+  color?: string;
+  typeIds?: string[];
+  docJson?: Record<string, unknown>;
+}
+
+export interface UpdateEntityInput {
+  id: string;
+  title?: string;
+  icon?: string;
+  color?: string;
+  docJson?: Record<string, unknown>;
+  archived?: boolean;
+}
+
+export interface CreatePredicateInput {
+  title: string;
+  slug?: string;
+  icon?: string;
+  color?: string;
+  valueType: ValueType;
+  temporalMode: TemporalMode;
+  unit?: string;
+  defaultForTypeId?: string;
+  defaultForTypeIds?: string[];
+  targetTypeId?: string;
+}
+
+export interface UpdatePredicateInput {
+  id: string;
+  title?: string;
+  slug?: string;
+  icon?: string;
+  color?: string;
+  valueType?: ValueType;
+  temporalMode?: TemporalMode;
+  unit?: string;
+  defaultForTypeId?: string;
+  defaultForTypeIds?: string[];
+  targetTypeId?: string;
+  archived?: boolean;
+}
+
+export interface RecordFactInput {
+  subjectId: string;
+  predicateId: string;
+  valueNumber?: number;
+  valueText?: string;
+  valueBool?: boolean;
+  valueEntityId?: string;
+  observedAt?: string;
+  note?: string;
+  metaJson?: Record<string, unknown>;
+  supersedesFactId?: string;
+}
+
+export interface SyncConfig {
+  serverUrl: string;
+  lanUrl: string;
+  token: string;
+  autoSync: boolean;
+}
+
+export interface SyncStatus {
+  deviceId: string;
+  serverUrl: string;
+  lanUrl: string;
+  hasToken: boolean;
+  autoSync: boolean;
+  pendingOps: number;
+  lastPulledSeq: number;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  activeEndpoint: string | null;
+}
+
+export interface SyncRunResult {
+  pushed: number;
+  pulled: number;
+  latestSeq: number;
+  syncedAt: string;
+  endpoint: string;
+}
+
+export interface HealthResponse {
+  status: string;
+  configured: boolean;
+  latestSeq: number;
+  version: string;
+}
+
+export interface NextcloudBirthdayStatus {
+  configured: boolean;
+  synced: boolean;
+  calendar: string;
+  calendarLabel: string;
+  eventUid: string;
+  date: string | null;
+  summary: string | null;
+}
+
+export interface JournalTaskSyncAction {
+  summary: string;
+  due?: string | null;
+  action: string;
+}
+
+export interface JournalTaskSyncResult {
+  status: string;
+  journal_id: string;
+  journal_title: string;
+  scanned_checkboxes: number;
+  created_in_nextcloud: number;
+  linked_existing: number;
+  completed_in_nextcloud: number;
+  completed_in_anytype: number;
+  completed_in_seshat: number;
+  results: JournalTaskSyncAction[];
+}
+
+export interface NextcloudTaskItem {
+  uid: string;
+  href: string;
+  summary: string;
+  status: string;
+  completed: boolean;
+  dueDate: string | null;
+  completedAt: string | null;
+  linkedEntityId: string | null;
+  linkedEntityTitle: string | null;
+  linkedEntityIcon: string | null;
+  inCurrentMonthJournal: boolean;
+}
+
+export interface JournalCheckboxSyncStatus {
+  journalId: string;
+  journalTitle: string;
+  objectId: string;
+  objectTitle: string;
+  objectIcon: string;
+  checked: boolean;
+  dueDate: string | null;
+  inNextcloud: boolean;
+  nextcloudCompleted: boolean;
+}
+
+export interface NextcloudTasksOverview {
+  configured: boolean;
+  tasksCalendar: string;
+  nextcloudTasksUrl: string | null;
+  nextcloudCalendarUrl: string | null;
+  tasks: NextcloudTaskItem[];
+  journalCheckboxes: JournalCheckboxSyncStatus[];
+}
+
+export interface ToggleNextcloudTaskResult {
+  ok: boolean;
+  href: string;
+  completed: boolean;
+  checkedInSeshat: number;
+}
+
+export interface BatchToggleNextcloudTasksResult {
+  ok: boolean;
+  updated: number;
+  failed: number;
+  checkedInSeshat: number;
+  results: ToggleNextcloudTaskResult[];
+}
+
+export interface RescheduleTaskEntry {
+  href: string;
+  dueDate: string | null;
+}
+
+export interface RescheduleTaskItemResult {
+  href: string;
+  dueDate: string | null;
+  ok: boolean;
+  error?: string | null;
+}
+
+export interface RescheduleNextcloudTasksResult {
+  ok: boolean;
+  updated: number;
+  failed: number;
+  results: RescheduleTaskItemResult[];
+}
+
+export interface AssistantStatus {
+  configured: boolean;
+  provider: string;
+  model: string;
+}
+
+export interface AssistantChatMessage {
+  role: "user" | "assistant";
+  text: string;
+}
+
+export interface AssistantChatRequest {
+  messages: AssistantChatMessage[];
+  locale?: string;
+  activeEntityId?: string | null;
+  activeEntityTitle?: string | null;
+}
+
+export interface AssistantActionLog {
+  tool: string;
+  summary: string;
+  entityId?: string | null;
+  entityTitle?: string | null;
+  mutated: boolean;
+}
+
+export interface AssistantChatResponse {
+  reply: string;
+  model: string;
+  actions: AssistantActionLog[];
+  mutated: boolean;
+}
+
+export interface PublicAiSettings {
+  provider: string;
+  model: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  configured: boolean;
+  source: string;
+}
+
+export interface PublicCaldavSettings {
+  mode: string; // "nextcloud" | "custom"
+  baseUrl: string;
+  publicUrl: string;
+  username: string;
+  hasPassword: boolean;
+  calendar: string;
+  calendarLabel: string;
+  tasksCalendar: string;
+  eventsCalendarUrl: string;
+  tasksCalendarUrl: string;
+  webTasksUrl: string;
+  webCalendarUrl: string;
+  seshatPublicUrl: string;
+  syncIntervalSecs: number;
+  configured: boolean;
+  source: string;
+}
+
+export interface PublicServerSettings {
+  ai: PublicAiSettings;
+  caldav: PublicCaldavSettings;
+}
+
+export interface UpdateServerSettingsInput {
+  ai?: {
+    provider?: string;
+    apiKey?: string;
+    clearApiKey?: boolean;
+    model?: string;
+    baseUrl?: string;
+  };
+  caldav?: {
+    mode?: string;
+    baseUrl?: string;
+    publicUrl?: string;
+    username?: string;
+    password?: string;
+    clearPassword?: boolean;
+    calendar?: string;
+    calendarLabel?: string;
+    tasksCalendar?: string;
+    eventsCalendarUrl?: string;
+    tasksCalendarUrl?: string;
+    webTasksUrl?: string;
+    webCalendarUrl?: string;
+    seshatPublicUrl?: string;
+    syncIntervalSecs?: number;
+  };
+}
+
+export interface IntegrationTestResult {
+  ok: boolean;
+  message: string;
+}
+
+export interface AnytypeTypeSummary {
+  anytypeId: string;
+  name: string;
+  icon: string;
+  objectCount: number;
+  alreadyImportedCount: number;
+  propertyNames: string[];
+  isSystemType: boolean;
+  mediaCount: number;
+  mediaBytes: number;
+}
+
+export interface AnytypePreview {
+  sourcePath: string;
+  totalObjects: number;
+  totalFiles: number;
+  totalMediaBytes: number;
+  oversizedFiles: number;
+  types: AnytypeTypeSummary[];
+}
+
+export interface AnytypeImportInput {
+  path: string;
+  selectedTypeIds: string[];
+  includeMedia: boolean;
+  skipExisting?: boolean;
+}
+
+export interface AnytypeImportResult {
+  typesCreated: number;
+  typesReused: number;
+  predicatesCreated: number;
+  predicatesReused: number;
+  entitiesCreated: number;
+  entitiesSkipped: number;
+  factsCreated: number;
+  attachmentsCreated: number;
+  attachmentsSkipped: number;
+  warnings: string[];
+}
+
+export interface ZipExportResult {
+  path: string;
+  sizeBytes: number;
+  entityCount: number;
+  archivedEntityCount: number;
+  factCount: number;
+  attachmentCount: number;
+  attachmentBytes: number;
+}
+
+export interface JournalNoteEntry {
+  entityId: string;
+  title: string;
+  icon: string;
+  dayKey: string;
+  scope: "daily" | "monthly" | "yearly";
+  docJson: Record<string, unknown>;
+  attachmentCount: number;
+  updatedAt: string;
+}

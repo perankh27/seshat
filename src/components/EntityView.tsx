@@ -1,0 +1,1337 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowLeft,
+  ArrowRight,
+  CalendarCheck,
+  CalendarClock,
+  CalendarDays,
+  CalendarPlus,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileText,
+  Image as ImageIcon,
+  LayoutGrid,
+  Link2,
+  List,
+  Plus,
+  RefreshCw,
+  SlidersHorizontal,
+  Star,
+  Tags,
+  Trash2,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import { getIntlLocale, useI18n, type Locale } from "../i18n";
+import type {
+  AddAttachmentInput,
+  AttachmentMeta,
+  Entity,
+  EntityDetail,
+  EntityListItem,
+  EntityRefBadge,
+  NextcloudBirthdayStatus,
+  PredicateDef,
+  PropertySummary,
+  RecordFactInput,
+  TimelineEntry,
+} from "../types";
+import { downloadTextFile, formatDateTime, formatFactValue, toLocalDayKey } from "../utils/format";
+import { isBirthdayPredicate } from "../utils/predicatePickers";
+import { AttachmentsSection } from "./AttachmentsSection";
+import { ModalDialog } from "./ModalDialog";
+import { PropertyCard } from "./PropertyCard";
+import { PropertyTable, type BirthdayCalendarControl } from "./PropertyTable";
+import { RichEditor } from "./RichEditor";
+import { TimeSeriesDialog } from "./TimeSeriesDialog";
+
+interface EntityViewProps {
+  detail: EntityDetail;
+  allEntities: EntityListItem[];
+  allTypes: EntityRefBadge[];
+  allPredicates: PredicateDef[];
+  isFavorite?: boolean;
+  onToggleFavorite?: () => void;
+  onUpdateEntity: (patch: { title?: string; icon?: string; docJson?: Record<string, unknown> }) => Promise<void>;
+  onArchiveEntity: (entityId: string, archived: boolean) => Promise<void>;
+  onDeleteEntity: (entityId: string) => Promise<void>;
+  onToggleType: (typeId: string) => Promise<void>;
+  onRecordFact: (input: RecordFactInput) => Promise<void>;
+  onRetractFact: (factId: string) => Promise<void>;
+  onAddAttachment: (input: AddAttachmentInput) => Promise<AttachmentMeta>;
+  onDeleteAttachment: (attachmentId: string) => Promise<void>;
+  onQuickCreateEntity: (
+    title: string,
+    opts?: { inTaskItem?: boolean },
+  ) => Promise<Entity | null>;
+  onOpenJournalDay?: (dayKey: string) => void;
+  onSyncJournalNextcloud?: () => Promise<void>;
+  journalNextcloudSyncing?: boolean;
+  journalNextcloudFeedback?: { ok: boolean; text: string } | null;
+  onDismissJournalNextcloudFeedback?: () => void;
+  dailyRefreshTick?: number;
+  findInNoteTick?: number;
+  onOpenQuickCaptureForEntity: (prefill: string, onCommitted?: (text: string) => void) => void;
+  onSelectEntity: (entityId: string) => void;
+}
+
+const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const PROP_VIEW_STORAGE_KEY = "seshat_properties_view_mode";
+
+function loadPropViewMode(): "table" | "cards" {
+  try {
+    return localStorage.getItem(PROP_VIEW_STORAGE_KEY) === "cards" ? "cards" : "table";
+  } catch {
+    return "table";
+  }
+}
+
+function hasPropertyValue(summary: PropertySummary): boolean {
+  return (
+    summary.latestFact !== null ||
+    (summary.predicate.temporalMode === "cumulative" && summary.todaySum !== null)
+  );
+}
+
+function shiftIsoDay(dayKey: string, deltaDays: number): string {
+  const m = ISO_DAY_RE.exec(dayKey);
+  if (!m) return dayKey;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays);
+  return toLocalDayKey(d);
+}
+
+function formatIsoDayLong(dayKey: string, locale: Locale): string {
+  const m = ISO_DAY_RE.exec(dayKey);
+  if (!m) return dayKey;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Intl.DateTimeFormat(getIntlLocale(locale), {
+    weekday: "long",
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  }).format(d);
+}
+
+export function EntityView({
+  detail,
+  allEntities,
+  allTypes,
+  allPredicates,
+  isFavorite = false,
+  onToggleFavorite,
+  onUpdateEntity,
+  onArchiveEntity,
+  onDeleteEntity,
+  onToggleType,
+  onRecordFact,
+  onRetractFact,
+  onAddAttachment,
+  onDeleteAttachment,
+  onQuickCreateEntity,
+  onOpenJournalDay,
+  onSyncJournalNextcloud,
+  journalNextcloudSyncing = false,
+  journalNextcloudFeedback = null,
+  onDismissJournalNextcloudFeedback,
+  dailyRefreshTick = 0,
+  findInNoteTick = 0,
+  onOpenQuickCaptureForEntity,
+  onSelectEntity,
+}: EntityViewProps) {
+  const { locale, tx } = useI18n();
+  const { entity, types, properties, recentEvents, backlinks, outgoingLinks, attachments } = detail;
+  const [titleDraft, setTitleDraft] = useState(entity.title);
+  const [iconDraft, setIconDraft] = useState(entity.icon);
+  const [activeTab, setActiveTab] = useState<"notes" | "media" | "properties" | "links" | "daylog">("notes");
+  const [activePredId, setActivePredId] = useState<string | null>(null);
+  const [propViewMode, setPropViewMode] = useState<"table" | "cards">(loadPropViewMode);
+  const [hideEmptyProps, setHideEmptyProps] = useState(false);
+  const [propFilter, setPropFilter] = useState("");
+  const [addPropOpen, setAddPropOpen] = useState(false);
+  const [typesModalOpen, setTypesModalOpen] = useState(false);
+  const [typeSearch, setTypeSearch] = useState("");
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [dayFacts, setDayFacts] = useState<TimelineEntry[]>([]);
+  const [bdayStatus, setBdayStatus] = useState<NextcloudBirthdayStatus | null>(null);
+  const [bdayBusy, setBdayBusy] = useState(false);
+  const [bdayError, setBdayError] = useState<string | null>(null);
+  const insertFactRef = useRef<((text: string) => void) | null>(null);
+  const tabRefs = useRef<
+    Record<"notes" | "media" | "properties" | "links" | "daylog", HTMLButtonElement | null>
+  >({
+    notes: null,
+    media: null,
+    properties: null,
+    links: null,
+    daylog: null,
+  });
+
+  const journalDayKey = ISO_DAY_RE.test(entity.title.trim()) ? entity.title.trim() : null;
+  const isJournalEntity = types.some((t) => t.title.trim().toLowerCase() === "journal");
+  const todayKey = toLocalDayKey(new Date());
+  const tomorrowKey = shiftIsoDay(todayKey, 1);
+
+  const handleSetPropViewMode = (mode: "table" | "cards") => {
+    setPropViewMode(mode);
+    try {
+      localStorage.setItem(PROP_VIEW_STORAGE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  useEffect(() => {
+    setPropFilter("");
+    setBdayError(null);
+  }, [entity.id]);
+
+  const birthdaySummary = useMemo(
+    () =>
+      properties.find(
+        (p) => isBirthdayPredicate(p.predicate) && Boolean(p.latestFact?.valueText?.trim()),
+      ) ?? null,
+    [properties],
+  );
+  const birthdayDate = birthdaySummary?.latestFact?.valueText?.trim() ?? null;
+
+  useEffect(() => {
+    if (!birthdayDate) {
+      setBdayStatus(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getNextcloudBirthdayStatus(entity.id)
+      .then((res) => {
+        if (!cancelled) setBdayStatus(res);
+      })
+      .catch(() => {
+        if (!cancelled) setBdayStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [entity.id, birthdayDate]);
+
+  const handleSyncBirthday = async () => {
+    if (!birthdayDate || bdayBusy) return;
+    setBdayBusy(true);
+    setBdayError(null);
+    try {
+      const res = await api.syncNextcloudBirthday(entity.id, {
+        date: birthdayDate,
+        title: titleDraft.trim() || entity.title,
+        typeNames: types.map((t) => t.title),
+      });
+      setBdayStatus(res);
+    } catch (err) {
+      setBdayError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBdayBusy(false);
+    }
+  };
+
+  const handleRemoveBirthday = async () => {
+    if (bdayBusy) return;
+    setBdayBusy(true);
+    setBdayError(null);
+    try {
+      const res = await api.deleteNextcloudBirthday(entity.id);
+      setBdayStatus(res);
+    } catch (err) {
+      setBdayError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBdayBusy(false);
+    }
+  };
+
+  const bdayOutOfSync = Boolean(
+    bdayStatus?.synced && bdayStatus.date && birthdayDate && bdayStatus.date !== birthdayDate,
+  );
+
+  const birthdayCalendarControl: BirthdayCalendarControl | undefined = birthdayDate
+    ? {
+        status: bdayStatus,
+        busy: bdayBusy,
+        outOfSync: bdayOutOfSync,
+        onSync: () => {
+          handleSyncBirthday().catch(() => {});
+        },
+        onRemove: () => {
+          handleRemoveBirthday().catch(() => {});
+        },
+      }
+    : undefined;
+
+  const { visibleProperties, filledPropCount, emptyPropCount } = useMemo(() => {
+    const filled: PropertySummary[] = [];
+    const empty: PropertySummary[] = [];
+    for (const p of properties) {
+      if (hasPropertyValue(p)) filled.push(p);
+      else empty.push(p);
+    }
+    const ordered = hideEmptyProps ? filled : [...filled, ...empty];
+    const q = propFilter.trim().toLowerCase();
+    const filtered = q
+      ? ordered.filter((p) => {
+          if (p.predicate.title.toLowerCase().includes(q)) return true;
+          if (p.latestFact) {
+            const val = formatFactValue(p.latestFact, p.predicate).toLowerCase();
+            if (val.includes(q)) return true;
+            if (p.latestFact.note?.toLowerCase().includes(q)) return true;
+            if (p.latestFact.valueEntityId) {
+              const linked = allEntities.find((e) => e.id === p.latestFact?.valueEntityId);
+              if (linked?.title.toLowerCase().includes(q)) return true;
+            }
+          }
+          return false;
+        })
+      : ordered;
+    return {
+      visibleProperties: filtered,
+      filledPropCount: filled.length,
+      emptyPropCount: empty.length,
+    };
+  }, [properties, hideEmptyProps, propFilter, allEntities]);
+
+  const totalLinksCount = outgoingLinks.length + backlinks.length;
+
+  const tabOrder: Array<"notes" | "media" | "properties" | "links" | "daylog"> = journalDayKey
+    ? ["notes", "media", "properties", "links", "daylog"]
+    : ["notes", "media", "properties", "links"];
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const curIdx = tabOrder.indexOf(activeTab);
+    let nextTab: "notes" | "media" | "properties" | "links" | "daylog" | null = null;
+    if (e.key === "ArrowRight") nextTab = tabOrder[(curIdx + 1) % tabOrder.length];
+    else if (e.key === "ArrowLeft")
+      nextTab = tabOrder[(curIdx - 1 + tabOrder.length) % tabOrder.length];
+    else if (e.key === "Home") nextTab = tabOrder[0];
+    else if (e.key === "End") nextTab = tabOrder[tabOrder.length - 1];
+    if (!nextTab) return;
+    e.preventDefault();
+    setActiveTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
+
+  useEffect(() => {
+    setActiveTab("notes");
+  }, [entity.id]);
+
+  useEffect(() => {
+    if (findInNoteTick > 0) {
+      setActiveTab("notes");
+    }
+  }, [findInNoteTick]);
+
+  useEffect(() => {
+    setTitleDraft(entity.title);
+    setIconDraft(entity.icon);
+  }, [entity.id, entity.title, entity.icon]);
+
+  useEffect(() => {
+    if (!journalDayKey) {
+      setDayFacts([]);
+      return;
+    }
+    const m = ISO_DAY_RE.exec(journalDayKey);
+    if (!m) return;
+    const fromIso = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0).toISOString();
+    const toIso = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 59, 999).toISOString();
+    let cancelled = false;
+    api
+      .listTimelineFiltered({ from: fromIso, to: toIso, limit: 100 })
+      .then((entries) => {
+        if (!cancelled) setDayFacts(entries);
+      })
+      .catch(() => {
+        if (!cancelled) setDayFacts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [journalDayKey, dailyRefreshTick]);
+
+  const activeSummary: PropertySummary | null = activePredId
+    ? properties.find((p) => p.predicate.id === activePredId) ??
+      (() => {
+        const pred = allPredicates.find((p) => p.id === activePredId);
+        if (!pred) return null;
+        return {
+          predicate: pred,
+          latestFact: null,
+          previousFact: null,
+          delta: null,
+          deltaPct: null,
+          todaySum: pred.temporalMode === "cumulative" ? 0 : null,
+          minValue: null,
+          maxValue: null,
+          avgValue: null,
+          totalCount: 0,
+          sparkline: [],
+          dailyBuckets: [],
+          recentFacts: [],
+        };
+      })()
+    : null;
+
+  const assignedTypeIds = new Set(types.map((t) => t.id));
+  const usedPredIds = new Set(properties.map((p) => p.predicate.id));
+  const availablePredicates = allPredicates.filter((p) => !usedPredIds.has(p.id));
+  const filteredModalTypes = allTypes
+    .filter((t) => {
+      const q = typeSearch.trim().toLowerCase();
+      return !q || t.title.toLowerCase().includes(q);
+    })
+    .sort((a, b) => {
+      const aActive = assignedTypeIds.has(a.id) ? 0 : 1;
+      const bActive = assignedTypeIds.has(b.id) ? 0 : 1;
+      if (aActive !== bActive) return aActive - bActive;
+      return a.title.localeCompare(b.title, "de");
+    });
+
+  const handleExportMarkdown = async () => {
+    const md = await api.exportEntityMarkdown(entity.id);
+    const today = toLocalDayKey(new Date());
+    const slug = entity.title.toLowerCase().replace(/[^a-z0-9äöüß-]+/gi, "-");
+    downloadTextFile(`${slug}-${today}.md`, md, "text/markdown;charset=utf-8");
+  };
+
+  return (
+    <div className="main-inner">
+      {entity.archived && (
+        <div className="sync-banner" data-kind="info" style={{ justifyContent: "space-between" }}>
+          <span>
+            {tx(
+              "Dieses Objekt ist archiviert und erscheint nicht in der Hauptliste.",
+              "This object is archived and hidden from the main list.",
+            )}
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => onArchiveEntity(entity.id, false)}
+          >
+            <ArchiveRestore size={14} />
+            {tx("Wiederherstellen", "Restore")}
+          </button>
+        </div>
+      )}
+
+      {/* Header: Icon, Title, Actions, Multi-Typing Traits */}
+      <header className="entity-header">
+        <div className="entity-header-top">
+          <div className="entity-title-row" style={{ flex: 1 }}>
+            <input
+              className="entity-icon-input"
+              value={iconDraft}
+              aria-label={tx("Objekt-Icon", "Object icon")}
+              maxLength={4}
+              onChange={(e) => setIconDraft(e.target.value)}
+              onBlur={() => {
+                if (iconDraft.trim() && iconDraft !== entity.icon) {
+                  onUpdateEntity({ icon: iconDraft.trim() });
+                }
+              }}
+            />
+            <input
+              className="entity-title-input"
+              value={titleDraft}
+              aria-label={tx("Objekt-Name", "Object name")}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={() => {
+                if (titleDraft.trim() && titleDraft.trim() !== entity.title) {
+                  onUpdateEntity({ title: titleDraft.trim() });
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
+            />
+          </div>
+
+          <div className="entity-header-actions">
+            {onToggleFavorite && (
+              <button
+                type="button"
+                className="icon-btn favorite-btn"
+                data-active={isFavorite}
+                title={isFavorite ? tx("Aus Favoriten entfernen", "Remove from favorites") : tx("Zu Favoriten hinzufügen", "Add to favorites")}
+                aria-label={isFavorite ? tx("Aus Favoriten entfernen", "Remove from favorites") : tx("Zu Favoriten hinzufügen", "Add to favorites")}
+                aria-pressed={isFavorite}
+                onClick={onToggleFavorite}
+              >
+                <Star size={16} fill={isFavorite ? "currentColor" : "none"} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-btn"
+              title={tx("Als Markdown exportieren", "Export as Markdown")}
+              aria-label={tx("Als Markdown exportieren", "Export as Markdown")}
+              onClick={handleExportMarkdown}
+            >
+              <Download size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title={entity.archived ? tx("Objekt wiederherstellen", "Restore object") : tx("Objekt archivieren", "Archive object")}
+              aria-label={entity.archived ? tx("Objekt wiederherstellen", "Restore object") : tx("Objekt archivieren", "Archive object")}
+              onClick={() => onArchiveEntity(entity.id, !entity.archived)}
+            >
+              {entity.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
+            </button>
+            <button
+              type="button"
+              className="icon-btn btn-danger"
+              title={tx("Objekt endgültig löschen", "Permanently delete object")}
+              aria-label={tx("Objekt endgültig löschen", "Permanently delete object")}
+              onClick={() => setDeleteConfirmOpen(true)}
+            >
+              <Trash2 size={16} />
+            </button>
+          </div>
+        </div>
+
+        <div className="entity-types-bar" aria-label={tx("Zugewiesene Typen", "Assigned types")}>
+          {types.length === 0 ? (
+            <span className="pill pill-readonly-empty">{tx("Ohne Typ", "No type")}</span>
+          ) : (
+            types.map((t) => (
+              <span key={t.id} className="pill pill-readonly">
+                <span>{t.icon}</span>
+                <span>{t.title}</span>
+              </span>
+            ))
+          )}
+          <button
+            type="button"
+            className="btn btn-sm entity-type-edit-btn"
+            onClick={() => {
+              setTypeSearch("");
+              setTypesModalOpen(true);
+            }}
+            title={tx("Typen / Traits dieses Objekts ändern", "Edit types / traits of this object")}
+          >
+            <Tags size={13} />
+            <span>{tx("Typ ändern", "Edit types")}</span>
+          </button>
+
+          {birthdayCalendarControl && (
+            <span className="bday-cal-inline-group">
+              <button
+                type="button"
+                className="bday-cal-btn"
+                data-synced={Boolean(bdayStatus?.synced && !bdayOutOfSync)}
+                data-stale={bdayOutOfSync}
+                disabled={bdayBusy}
+                onClick={() => {
+                  handleSyncBirthday().catch(() => {});
+                }}
+                title={
+                  bdayStatus?.synced
+                    ? bdayOutOfSync
+                      ? tx(
+                          `Geburtsdatum geändert (${birthdayDate}) — Termin in Nextcloud („${bdayStatus.calendarLabel}“) aktualisieren`,
+                          `Birth date changed (${birthdayDate}) — update event in Nextcloud ("${bdayStatus.calendarLabel}")`,
+                        )
+                      : tx(
+                          `Jährlicher Geburtstagstermin in Nextcloud („${bdayStatus.calendarLabel}“): ${bdayStatus.summary ?? ""} — Klicken zum Aktualisieren`,
+                          `Yearly birthday event in Nextcloud ("${bdayStatus.calendarLabel}"): ${bdayStatus.summary ?? ""} — click to refresh`,
+                        )
+                    : tx(
+                        `Jährlichen Geburtstagstermin (${birthdayDate}) im Nextcloud-Hauptkalender anlegen`,
+                        `Create yearly birthday event (${birthdayDate}) in Nextcloud calendar`,
+                      )
+                }
+              >
+                {bdayBusy ? (
+                  <RefreshCw size={13} className="spin" />
+                ) : bdayStatus?.synced && !bdayOutOfSync ? (
+                  <CalendarCheck size={13} />
+                ) : (
+                  <CalendarPlus size={13} />
+                )}
+                <span>
+                  {bdayBusy
+                    ? tx("Kalender…", "Calendar…")
+                    : bdayStatus?.synced
+                      ? bdayOutOfSync
+                        ? tx("Geburtstag im Kalender aktualisieren", "Update birthday in calendar")
+                        : tx("Geburtstag im Kalender", "Birthday in calendar")
+                      : tx("Geburtstag → Kalender", "Birthday → Calendar")}
+                </span>
+              </button>
+              {bdayStatus?.synced && (
+                <button
+                  type="button"
+                  className="bday-cal-remove-btn"
+                  disabled={bdayBusy}
+                  onClick={() => {
+                    handleRemoveBirthday().catch(() => {});
+                  }}
+                  title={tx("Geburtstagstermin aus Nextcloud-Kalender entfernen", "Remove birthday event from Nextcloud calendar")}
+                  aria-label={tx("Geburtstagstermin aus Nextcloud-Kalender entfernen", "Remove birthday event from Nextcloud calendar")}
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </span>
+          )}
+
+          {isJournalEntity && onSyncJournalNextcloud && (
+            <button
+              type="button"
+              className="bday-cal-btn"
+              disabled={journalNextcloudSyncing}
+              onClick={() => {
+                onSyncJournalNextcloud().catch(() => {});
+              }}
+              title={tx(
+                "Offene & abgehakte @-Checkboxen dieses Monats sofort bidirektional mit Nextcloud-Aufgaben abgleichen",
+                "Sync open & checked @-checkboxes in this month's journal with Nextcloud Tasks",
+              )}
+            >
+              <RefreshCw size={13} className={journalNextcloudSyncing ? "spin" : undefined} />
+              <span>
+                {journalNextcloudSyncing
+                  ? tx("Gleiche ab…", "Syncing…")
+                  : tx("Mit Kalender abgleichen", "Sync with calendar")}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {isJournalEntity && journalNextcloudFeedback && (
+          <div
+            className={
+              journalNextcloudFeedback.ok ? "bday-cal-feedback" : "bday-cal-error"
+            }
+            role="status"
+          >
+            <span>{journalNextcloudFeedback.text}</span>
+            {onDismissJournalNextcloudFeedback && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={onDismissJournalNextcloudFeedback}
+                aria-label={tx("Hinweis schließen", "Dismiss notice")}
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {bdayError && (
+          <div className="bday-cal-error" role="alert">
+            <span>{tx("Kalender-Sync fehlgeschlagen", "Calendar sync failed")}: {bdayError}</span>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setBdayError(null)}
+              aria-label={tx("Fehlermeldung schließen", "Close error")}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
+        {journalDayKey && onOpenJournalDay && (
+          <div className="journal-day-bar">
+            <div className="journal-day-label">
+              <CalendarDays size={15} />
+              <span>{formatIsoDayLong(journalDayKey, locale)}</span>
+            </div>
+            <div className="journal-day-nav">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onOpenJournalDay(shiftIsoDay(journalDayKey, -1))}
+              >
+                <ChevronLeft size={14} />
+                {tx("Vortag", "Prev day")}
+              </button>
+              {journalDayKey !== todayKey && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => onOpenJournalDay(todayKey)}
+                >
+                  {tx("Heute", "Today")}
+                </button>
+              )}
+              {journalDayKey !== tomorrowKey && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onOpenJournalDay(tomorrowKey)}
+                  title={tx("Tages-Journal für morgen anlegen oder öffnen", "Open or create tomorrow's daily journal")}
+                >
+                  {tx("Morgen", "Tomorrow")}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onOpenJournalDay(shiftIsoDay(journalDayKey, 1))}
+              >
+                {tx("Nächster Tag", "Next day")}
+                <ChevronRight size={14} />
+              </button>
+              <input
+                type="date"
+                className="journal-date-input"
+                value={journalDayKey}
+                aria-label={tx("Zu beliebigem Tag wechseln", "Jump to any day")}
+                title={tx("Beliebigen Tag als Journal öffnen oder anlegen", "Open or create journal for any date")}
+                onChange={(e) => {
+                  if (e.target.value) onOpenJournalDay(e.target.value);
+                }}
+              />
+            </div>
+          </div>
+        )}
+      </header>
+
+      {/* Object View Tabs */}
+      <div
+        className="entity-tabs"
+        role="tablist"
+        aria-label={tx("Objekt-Bereiche", "Object sections")}
+        onKeyDown={handleTabKeyDown}
+      >
+        <button
+          ref={(el) => {
+            tabRefs.current.notes = el;
+          }}
+          type="button"
+          role="tab"
+          id="entity-tab-notes"
+          aria-selected={activeTab === "notes"}
+          tabIndex={activeTab === "notes" ? 0 : -1}
+          className="entity-tab"
+          data-active={activeTab === "notes"}
+          onClick={() => setActiveTab("notes")}
+        >
+          <FileText size={15} />
+          <span>{tx("Notizen", "Notes")}</span>
+        </button>
+        <button
+          ref={(el) => {
+            tabRefs.current.media = el;
+          }}
+          type="button"
+          role="tab"
+          id="entity-tab-media"
+          aria-selected={activeTab === "media"}
+          tabIndex={activeTab === "media" ? 0 : -1}
+          className="entity-tab"
+          data-active={activeTab === "media"}
+          onClick={() => setActiveTab("media")}
+        >
+          <ImageIcon size={15} />
+          <span>{tx("Bilder & Anhänge", "Media & Files")}</span>
+          <span className="entity-tab-count">{attachments.length}</span>
+        </button>
+        <button
+          ref={(el) => {
+            tabRefs.current.properties = el;
+          }}
+          type="button"
+          role="tab"
+          id="entity-tab-properties"
+          aria-selected={activeTab === "properties"}
+          tabIndex={activeTab === "properties" ? 0 : -1}
+          className="entity-tab"
+          data-active={activeTab === "properties"}
+          onClick={() => setActiveTab("properties")}
+        >
+          <SlidersHorizontal size={15} />
+          <span>{tx("Eigenschaften", "Properties")}</span>
+          <span className="entity-tab-count">{properties.length}</span>
+        </button>
+        <button
+          ref={(el) => {
+            tabRefs.current.links = el;
+          }}
+          type="button"
+          role="tab"
+          id="entity-tab-links"
+          aria-selected={activeTab === "links"}
+          tabIndex={activeTab === "links" ? 0 : -1}
+          className="entity-tab"
+          data-active={activeTab === "links"}
+          onClick={() => setActiveTab("links")}
+        >
+          <Link2 size={15} />
+          <span>{tx("Verknüpfungen", "Links")}</span>
+          <span className="entity-tab-count">{totalLinksCount}</span>
+        </button>
+        {journalDayKey && (
+          <button
+            ref={(el) => {
+              tabRefs.current.daylog = el;
+            }}
+            type="button"
+            role="tab"
+            id="entity-tab-daylog"
+            aria-selected={activeTab === "daylog"}
+            tabIndex={activeTab === "daylog" ? 0 : -1}
+            className="entity-tab"
+            data-active={activeTab === "daylog"}
+            onClick={() => setActiveTab("daylog")}
+          >
+            <CalendarClock size={15} />
+            <span>{tx("Protokolliert", "Logged")}</span>
+            <span className="entity-tab-count">{dayFacts.length}</span>
+          </button>
+        )}
+      </div>
+
+      {/* Tab 1: Notizen */}
+      <div
+        id="entity-panel-notes"
+        role="tabpanel"
+        aria-labelledby="entity-tab-notes"
+        className="entity-tab-panel"
+        hidden={activeTab !== "notes"}
+      >
+        {/* Rich-Text Document Body */}
+        <section aria-label="Dokument & Notizen">
+          <RichEditor
+            entityId={entity.id}
+            initialDoc={entity.docJson}
+            allEntities={allEntities}
+            onSaveDoc={(docJson) => onUpdateEntity({ docJson })}
+            onSelectEntity={onSelectEntity}
+            onQuickCreateEntity={onQuickCreateEntity}
+            onUploadInlineImage={(file, dataBase64) =>
+              onAddAttachment({
+                entityId: entity.id,
+                filename: file.name,
+                mimeType: file.type || "image/png",
+                dataBase64,
+              })
+            }
+            insertFactRef={insertFactRef}
+            findTriggerTick={findInNoteTick}
+            isVisible={activeTab === "notes"}
+            onOpenInlineFact={() =>
+              onOpenQuickCaptureForEntity(`${entity.title} `, (chipText) => {
+                insertFactRef.current?.(chipText);
+              })
+            }
+          />
+        </section>
+      </div>
+
+      {/* Tab 4: Verknüpfungen & Backlinks */}
+      <div
+        id="entity-panel-links"
+        role="tabpanel"
+        aria-labelledby="entity-tab-links"
+        className="entity-tab-panel"
+        hidden={activeTab !== "links"}
+      >
+        <section aria-label={tx("Verknüpfungen & Backlinks", "Links & Backlinks")}>
+          <div className="section-bar">
+            <h2 className="section-title">
+              {tx("Verknüpfungen & Backlinks", "Links & Backlinks")} ({totalLinksCount})
+            </h2>
+          </div>
+
+          {totalLinksCount === 0 ? (
+            <div className="empty-state">
+              {tx(
+                "Noch keine Verknüpfungen oder Backlinks — tippe in einer Notiz „@“ zum Verlinken von Objekten.",
+                'No links or backlinks yet — type "@" in any note to link objects.',
+              )}
+            </div>
+          ) : (
+            <div className="links-panel">
+              {outgoingLinks.length > 0 && (
+                <div className="links-group">
+                  <div className="links-group-label">
+                    <ArrowRight size={13} /> {tx("Verweist auf", "Links to")} ({outgoingLinks.length})
+                  </div>
+                  <div className="type-pills">
+                    {outgoingLinks.map((target) => (
+                      <button
+                        key={target.id}
+                        type="button"
+                        className="pill pill-toggle"
+                        onClick={() => onSelectEntity(target.id)}
+                      >
+                        <span>{target.icon}</span>
+                        <span>{target.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {backlinks.length > 0 && (
+                <div className="links-group">
+                  <div className="links-group-label">
+                    <ArrowLeft size={13} /> {tx("Eingehende Backlinks", "Incoming backlinks")} ({backlinks.length})
+                  </div>
+                  <div className="backlinks-list">
+                    {backlinks.map((bl, idx) => (
+                      <button
+                        key={`${bl.sourceEntity.id}-${bl.factId ?? idx}`}
+                        type="button"
+                        className="backlink-row"
+                        onClick={() => onSelectEntity(bl.sourceEntity.id)}
+                      >
+                        <div className="backlink-head">
+                          <span className="backlink-source">
+                            {bl.sourceEntity.icon} {bl.sourceEntity.title}
+                          </span>
+                          <span className="mode-badge">
+                            {bl.sourceKind === "fact" && bl.predicate
+                              ? `${bl.predicate.icon} ${bl.predicate.title}`
+                              : tx("[[Erwähnung]]", "[[Mention]]")}
+                          </span>
+                          <span className="timeline-meta" style={{ marginInlineStart: "auto" }}>
+                            {formatDateTime(bl.timestamp)}
+                          </span>
+                        </div>
+                        <div className="backlink-snippet">{bl.snippet}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Tab 2: Bilder & Anhänge */}
+      <div
+        id="entity-panel-media"
+        role="tabpanel"
+        aria-labelledby="entity-tab-media"
+        className="entity-tab-panel"
+        hidden={activeTab !== "media"}
+      >
+        <AttachmentsSection
+          entityId={entity.id}
+          attachments={attachments}
+          onAddAttachment={async (input) => {
+            await onAddAttachment(input);
+          }}
+          onDeleteAttachment={onDeleteAttachment}
+        />
+      </div>
+
+      {/* Tab 4 (Journal pages): An diesem Tag erfasste Facts */}
+      {journalDayKey && (
+        <div
+          id="entity-panel-daylog"
+          role="tabpanel"
+          aria-labelledby="entity-tab-daylog"
+          className="entity-tab-panel"
+          hidden={activeTab !== "daylog"}
+        >
+          <section aria-label="An diesem Tag erfasste Facts">
+            <div className="section-bar">
+              <h2 className="section-title">
+                {tx("An diesem Tag protokolliert", "Logged on this day")} ({dayFacts.length})
+              </h2>
+            </div>
+            {dayFacts.length === 0 ? (
+              <div className="empty-state">
+                {tx(
+                  `Für ${formatIsoDayLong(journalDayKey, locale)} wurden noch keine Facts erfasst.`,
+                  `No facts recorded for ${formatIsoDayLong(journalDayKey, locale)} yet.`,
+                )}
+              </div>
+            ) : (
+              <div className="timeline-list">
+                {dayFacts.map((entry) => (
+                  <div key={entry.fact.id} className="timeline-row">
+                    <span>{entry.predicate.icon}</span>
+                    <div className="timeline-main">
+                      <div className="timeline-headline">
+                        <button
+                          type="button"
+                          className="timeline-subject-btn"
+                          onClick={() => onSelectEntity(entry.subject.id)}
+                        >
+                          <span>{entry.subject.icon}</span>
+                          <span>{entry.subject.title}</span>
+                        </button>
+                        <span style={{ color: "var(--text-muted)" }}>{entry.predicate.title}:</span>
+                        {entry.valueEntity ? (
+                          <button
+                            type="button"
+                            className="timeline-subject-btn"
+                            onClick={() => onSelectEntity(entry.valueEntity!.id)}
+                          >
+                            <span>{entry.valueEntity.icon}</span>
+                            <span>{entry.valueEntity.title}</span>
+                          </button>
+                        ) : (
+                          <span className="timeline-value">
+                            {formatFactValue(entry.fact, entry.predicate)}
+                          </span>
+                        )}
+                      </div>
+                      {entry.fact.note && <div className="timeline-note">{entry.fact.note}</div>}
+                    </div>
+                    <div className="timeline-meta">{formatDateTime(entry.fact.observedAt)}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* Tab 3: Strukturierte Eigenschaften, Zeitreihen & Fact-Protokoll */}
+      <div
+        id="entity-panel-properties"
+        role="tabpanel"
+        aria-labelledby="entity-tab-properties"
+        className="entity-tab-panel"
+        hidden={activeTab !== "properties"}
+      >
+        {/* Structured Temporal Properties */}
+        <section aria-label={tx("Eigenschaften & Messwerte", "Properties & Measurements")}>
+          <div className="section-bar prop-section-bar">
+            <h2 className="section-title">{tx("Eigenschaften & Zeitreihen", "Properties & Time Series")}</h2>
+            <div className="prop-toolbar">
+              {properties.length >= 8 && (
+                <input
+                  type="search"
+                  className="input prop-filter-input"
+                  value={propFilter}
+                  onChange={(e) => setPropFilter(e.target.value)}
+                  placeholder={tx("Eigenschaft filtern…", "Filter properties…")}
+                  aria-label={tx("Eigenschaften filtern", "Filter properties")}
+                />
+              )}
+              {emptyPropCount > 0 && filledPropCount > 0 && (
+                <button
+                  type="button"
+                  className={hideEmptyProps ? "pill pill-active" : "pill pill-toggle"}
+                  onClick={() => setHideEmptyProps((v) => !v)}
+                  title={
+                    hideEmptyProps
+                      ? tx("Leere Eigenschaften wieder einblenden", "Show empty properties")
+                      : tx("Nicht gesetzte Eigenschaften ausblenden", "Hide unset properties")
+                  }
+                >
+                  {hideEmptyProps
+                    ? tx(`Leere zeigen (${emptyPropCount})`, `Show empty (${emptyPropCount})`)
+                    : tx(`Nur gesetzte (${filledPropCount})`, `Set only (${filledPropCount})`)}
+                </button>
+              )}
+              {properties.length > 0 && (
+                <div className="prop-view-toggle" role="group" aria-label={tx("Ansicht wechseln", "Switch layout")}>
+                  <button
+                    type="button"
+                    className="prop-view-btn"
+                    data-active={propViewMode === "table"}
+                    onClick={() => handleSetPropViewMode("table")}
+                    title={tx("Tabellenansicht", "Table view")}
+                    aria-label={tx("Tabellenansicht", "Table view")}
+                  >
+                    <List size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="prop-view-btn"
+                    data-active={propViewMode === "cards"}
+                    onClick={() => handleSetPropViewMode("cards")}
+                    title={tx("Kartenansicht", "Card view")}
+                    aria-label={tx("Kartenansicht", "Card view")}
+                  >
+                    <LayoutGrid size={14} />
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setAddPropOpen(true)}
+              >
+                <Plus size={14} />
+                {tx("Eigenschaft erfassen", "Record property")}
+              </button>
+            </div>
+          </div>
+
+          {properties.length === 0 ? (
+            <div className="empty-state">
+              {tx(
+                "Noch keine Eigenschaften erfasst — klicke oben auf „Eigenschaft erfassen“ oder weise einen Typ zu.",
+                'No properties recorded yet — click "Record property" above or assign a type.',
+              )}
+            </div>
+          ) : visibleProperties.length === 0 ? (
+            <div className="empty-state">
+              {tx(
+                `Keine Eigenschaften passen zum Filter „${propFilter}“.`,
+                `No properties match "${propFilter}".`,
+              )}
+            </div>
+          ) : propViewMode === "table" ? (
+            <PropertyTable
+              subjectId={entity.id}
+              properties={visibleProperties}
+              allEntities={allEntities}
+              allTypes={allTypes}
+              birthdayCalendar={birthdayCalendarControl}
+              onRecordFact={onRecordFact}
+              onOpenDetail={(s) => setActivePredId(s.predicate.id)}
+              onSelectEntity={onSelectEntity}
+            />
+          ) : (
+            <div className="property-grid">
+              {visibleProperties.map((summary) => (
+                <PropertyCard
+                  key={summary.predicate.id}
+                  subjectId={entity.id}
+                  summary={summary}
+                  allEntities={allEntities}
+                  allTypes={allTypes}
+                  onRecordFact={onRecordFact}
+                  onOpenDetail={(s) => setActivePredId(s.predicate.id)}
+                  onSelectEntity={onSelectEntity}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Object Fact Timeline */}
+        <section aria-label={tx("Protokoll dieses Objekts", "Fact log for this object")}>
+          <div className="section-bar">
+            <h2 className="section-title">{tx("Letzte Facts", "Recent facts")} ({recentEvents.length})</h2>
+          </div>
+          {recentEvents.length === 0 ? (
+            <div className="empty-state">
+              {tx(
+                `Noch keine protokollierten Facts für ${entity.title}.`,
+                `No facts recorded for ${entity.title} yet.`,
+              )}
+            </div>
+          ) : (
+            <div className="timeline-list">
+              {recentEvents.map((entry) => (
+                <div key={entry.fact.id} className="timeline-row">
+                  <span>{entry.predicate.icon}</span>
+                  <div className="timeline-main">
+                    <div className="timeline-headline">
+                      <span style={{ color: "var(--text-muted)" }}>{entry.predicate.title}:</span>
+                      {!entry.valueEntity && (
+                        <span className="timeline-value">
+                          {formatFactValue(entry.fact, entry.predicate)}
+                        </span>
+                      )}
+                      {entry.valueEntity && (
+                        <button
+                          type="button"
+                          className="timeline-subject-btn"
+                          onClick={() => onSelectEntity(entry.valueEntity!.id)}
+                        >
+                          <span>{entry.valueEntity.icon}</span>
+                          <span>{entry.valueEntity.title}</span>
+                        </button>
+                      )}
+                    </div>
+                    {entry.fact.note && <div className="timeline-note">{entry.fact.note}</div>}
+                  </div>
+                  <div className="timeline-meta">{formatDateTime(entry.fact.observedAt)}</div>
+                  <button
+                    type="button"
+                    className="icon-btn btn-danger"
+                    title={tx("Fact widerrufen", "Retract fact")}
+                    aria-label={tx("Fact widerrufen", "Retract fact")}
+                    onClick={() => onRetractFact(entry.fact.id)}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Interactive Time-Series / Fact History Modal */}
+      <TimeSeriesDialog
+        open={Boolean(activeSummary)}
+        subjectId={entity.id}
+        subjectTitle={entity.title}
+        summary={activeSummary}
+        allEntities={allEntities}
+        allTypes={allTypes}
+        onClose={() => setActivePredId(null)}
+        onRecordFact={onRecordFact}
+        onRetractFact={onRetractFact}
+      />
+
+      {/* Edit Object Types / Traits Modal */}
+      <ModalDialog
+        open={typesModalOpen}
+        onClose={() => setTypesModalOpen(false)}
+        title={tx(`Typen für „${entity.title}“ ändern`, `Edit types for "${entity.title}"`)}
+      >
+        <div className="dialog-body">
+          <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "0.84rem" }}>
+            {tx(
+              "Wähle aus, welche Typen / Traits diesem Objekt zugewiesen sind (Mehrfachauswahl möglich):",
+              "Choose which types / traits are assigned to this object (multi-select):",
+            )}
+          </p>
+          {allTypes.length > 6 && (
+            <input
+              className="input"
+              value={typeSearch}
+              onChange={(e) => setTypeSearch(e.target.value)}
+              placeholder={tx("Typen filtern…", "Filter types…")}
+              aria-label={tx("Typen filtern", "Filter types")}
+              autoFocus
+            />
+          )}
+          {filteredModalTypes.length === 0 ? (
+            <div className="empty-state">{tx("Kein passender Typ gefunden.", "No matching type found.")}</div>
+          ) : (
+            <div className="type-assign-grid">
+              {filteredModalTypes.map((t) => {
+                const active = assignedTypeIds.has(t.id);
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className="type-assign-option"
+                    data-active={active}
+                    aria-pressed={active}
+                    onClick={() => onToggleType(t.id)}
+                  >
+                    <span className="type-assign-check" aria-hidden="true">
+                      {active && <Check size={12} />}
+                    </span>
+                    <span className="type-assign-icon">{t.icon}</span>
+                    <span className="type-assign-title">{t.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        <div className="dialog-footer">
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => setTypesModalOpen(false)}
+          >
+            {tx("Fertig", "Done")}
+          </button>
+        </div>
+      </ModalDialog>
+
+      {/* Pick a Predicate to log on this Entity */}
+      <ModalDialog
+        open={addPropOpen}
+        onClose={() => setAddPropOpen(false)}
+        title={tx(`Eigenschaft für ${entity.title} wählen`, `Choose property for ${entity.title}`)}
+      >
+        <div className="dialog-body">
+          <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "0.84rem" }}>
+            {tx(
+              "Wähle eine Eigenschaft aus, um direkt einen neuen Fact (auch rückdatiert) zu erfassen:",
+              "Pick a property to record a new fact (including backdated entries):",
+            )}
+          </p>
+          <div className="predicate-table">
+            {(availablePredicates.length > 0 ? availablePredicates : allPredicates).map((pred) => (
+              <button
+                key={pred.id}
+                type="button"
+                className="btn"
+                style={{ justifyContent: "flex-start", padding: "0.65rem 0.8rem" }}
+                onClick={() => {
+                  setAddPropOpen(false);
+                  setActivePredId(pred.id);
+                }}
+              >
+                <span>{pred.icon}</span>
+                <span>{pred.title}</span>
+                {pred.unit && <span className="mode-badge">{pred.unit}</span>}
+              </button>
+            ))}
+          </div>
+        </div>
+      </ModalDialog>
+
+      {/* Confirm Permanent Delete Modal */}
+      <ModalDialog
+        open={deleteConfirmOpen}
+        onClose={() => setDeleteConfirmOpen(false)}
+        title={tx("Objekt endgültig löschen?", "Permanently delete object?")}
+      >
+        <div className="dialog-body">
+          <p style={{ margin: 0, fontSize: "0.88rem" }}>
+            {tx("Möchtest du", "Do you want to permanently delete")}{" "}
+            <strong>{entity.icon} {entity.title}</strong>{" "}
+            {tx(
+              "samt aller zugehörigen Facts und Anhänge dauerhaft löschen? Diese Aktion wird über alle synchronisierten Geräte übernommen.",
+              "including all associated facts and attachments? This action syncs across all devices.",
+            )}
+          </p>
+          <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "0.82rem" }}>
+            {tx(
+              "Tipp: Wenn du die Historie behalten möchtest, wähle stattdessen „Archivieren“.",
+              'Tip: If you want to keep the history, choose "Archive" instead.',
+            )}
+          </p>
+        </div>
+        <div className="dialog-footer">
+          <button type="button" className="btn" onClick={() => setDeleteConfirmOpen(false)}>
+            {tx("Abbrechen", "Cancel")}
+          </button>
+          {!entity.archived && (
+            <button
+              type="button"
+              className="btn"
+              onClick={async () => {
+                setDeleteConfirmOpen(false);
+                await onArchiveEntity(entity.id, true);
+              }}
+            >
+              <Archive size={14} />
+              {tx("Stattdessen archivieren", "Archive instead")}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-danger-solid"
+            disabled={deleting}
+            onClick={async () => {
+              setDeleting(true);
+              try {
+                await onDeleteEntity(entity.id);
+                setDeleteConfirmOpen(false);
+              } finally {
+                setDeleting(false);
+              }
+            }}
+          >
+            <Trash2 size={14} />
+            {tx("Endgültig löschen", "Delete permanently")}
+          </button>
+        </div>
+      </ModalDialog>
+    </div>
+  );
+}
