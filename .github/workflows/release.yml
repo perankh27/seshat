@@ -22,6 +22,7 @@ jobs:
         id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
           if ! gh release view "$TAG_NAME" >/dev/null 2>&1; then
@@ -30,8 +31,11 @@ jobs:
               --title "Seshat $TAG_NAME" \
               --generate-notes
           fi
-          RELEASE_ID="$(gh api "repos/${{ github.repository }}/releases/tags/${TAG_NAME}" --jq '.id' 2>/dev/null || \
-            gh api "repos/${{ github.repository }}/releases" --jq ".[] | select(.tag_name == \"${TAG_NAME}\") | .id" | head -n 1)"
+          RELEASE_ID="$(gh api "repos/${GH_REPO}/releases" --jq ".[] | select(.tag_name == \"${TAG_NAME}\") | .id" | head -n 1)"
+          if [ -z "$RELEASE_ID" ]; then
+            echo "Failed to resolve release_id for ${TAG_NAME}" >&2
+            exit 1
+          fi
           echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
 
@@ -174,6 +178,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: gh release upload "${{ needs.create-release.outputs.tag_name }}" "${{ steps.apk.outputs.apk_path }}" --clobber
 
       - name: Upload APK artifact (manual workflow_dispatch)
