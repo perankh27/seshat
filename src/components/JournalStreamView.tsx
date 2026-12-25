@@ -479,7 +479,8 @@ export function JournalStreamView({
 
   return (
     <div ref={rootRef} className="main-inner journal-stream-root">
-      {/* Compact Sticky Control Bar */}
+      {/* Compact Sticky Control Bar + Find Bar */}
+      <div className="journal-stream-sticky-head">
       <div className="journal-stream-bar">
         <div className="journal-stream-bar-left">
           <button
@@ -654,6 +655,7 @@ export function JournalStreamView({
           </button>
         </div>
       )}
+      </div>
 
       {datePickerOpen && (
         <form

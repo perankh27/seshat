@@ -1,6 +1,6 @@
 [package]
 name = "seshat-app"
-version = "0.1.33"
+version = "0.1.34"
 description = "Seshat — Local-first objects, notes, and bitemporal facts"
 edition = "2024"
 license = "AGPL-3.0-or-later"

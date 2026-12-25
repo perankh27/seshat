@@ -1425,6 +1425,7 @@ export function RichEditor({
         }}
       />
 
+      <div className="editor-sticky-head">
       <div className="editor-toolbar">
         <select
           className="toolbar-select"
@@ -1859,6 +1860,7 @@ export function RichEditor({
           </div>
         </div>
       )}
+      </div>
 
       {uploadError && (
         <div className="sync-banner" data-kind="err" style={{ margin: "0.5rem 0.75rem 0" }}>
