@@ -26,16 +26,13 @@
 
 Nutze Seshat komplett offline auf **Desktop (Linux, Windows, macOS)** und **Android**, oder verbinde alle Geräte über den winzigen selbstgehosteten **Rust-Sync-Server (~30 MB RAM)** inkl. **Web-UI / installierbarer iPhone-PWA**.
 
-<!--
 ### Screenshots
-PNG-Dateien in `docs/screenshots/` ablegen (siehe `docs/screenshots/README.md`) und diesen Block einkommentieren:
 
 ![Seshat Desktop Workspace](docs/screenshots/desktop-workspace.png)
 
-| Zeitreihen & Eigenschaften | Quick-Capture (`Strg+K`) | Mobil / iPhone-PWA |
+| Zeitreihen & Verlauf | Quick-Capture (`Strg+K`) | Mobil / iPhone-PWA |
 | :---: | :---: | :---: |
 | ![Zeitreihen-Chart](docs/screenshots/timeseries-chart.png) | ![Quick-Capture](docs/screenshots/quick-capture.png) | ![Mobile PWA](docs/screenshots/mobile-pwa.png) |
--->
 
 ---
 
@@ -66,8 +63,12 @@ PNG-Dateien in `docs/screenshots/` ablegen (siehe `docs/screenshots/README.md`) 
 Eine ausführliche deutsche Schritt-für-Schritt-Anleitung findest du in **[docs/QUICKSTART.md](docs/QUICKSTART.md)**.
 
 ### 1. Lokal ausprobieren (Desktop / Android, ohne Server)
-1. Aktuelles Release für **Linux** (`.AppImage` / `.deb`), **Windows**, **macOS** oder **Android** (`.apk`) unter [GitHub Releases](https://github.com/perankh27/seshat/releases) herunterladen.
+1. Aktuelles Release für **Linux** (`.AppImage` / `.deb` / `.rpm`), **Windows** (`.msi` / `.exe`), **macOS** (Apple Silicon & Intel `.dmg`) oder **Android** (`.apk`) unter [GitHub Releases](https://github.com/perankh27/seshat/releases) herunterladen.
 2. Seshat öffnen und **„Demo-Beispieldaten lokal anlegen“** klicken (legt das Beispiel-Setup rund um *Luna* mit Gewichts-Zeitreihe, Futtermenge & Terminen an) oder direkt leer starten.
+
+> **Hinweis beim ersten Start (macOS & Windows):** Die Community-Builds sind aktuell nicht kostenpflichtig code-signiert/notarisiert.
+> - **macOS (Gatekeeper):** Nach dem Kopieren von `Seshat.app` in `/Applications` einmalig `xattr -cr /Applications/Seshat.app` im Terminal ausführen (oder unter *Systemeinstellungen → Datenschutz & Sicherheit → Dennoch öffnen* freigeben).
+> - **Windows (SmartScreen):** Beim ersten Start auf **Weitere Informationen → Trotzdem ausführen** klicken.
 
 ### 2. Eigener Sync-Server + Web-UI / iPhone-PWA (2 Minuten via Docker)
 ```bash

@@ -26,16 +26,13 @@
 
 Run it purely offline on **Desktop (Linux, Windows, macOS)** and **Android**, or pair it with the tiny self-hosted **Rust sync server (~30 MB RAM)** for instant WebSocket sync and an installable **Web UI / iOS PWA**.
 
-<!--
 ### Screenshots
-Add PNGs to `docs/screenshots/` (see `docs/screenshots/README.md`) and uncomment this block:
 
 ![Seshat Desktop Workspace](docs/screenshots/desktop-workspace.png)
 
-| Time-Series & Properties | Quick Capture (`Ctrl+K`) | Mobile / iOS PWA |
+| Time-Series & Bitemporal History | Quick Capture (`Ctrl+K`) | Mobile / iOS PWA |
 | :---: | :---: | :---: |
 | ![Time-Series Chart](docs/screenshots/timeseries-chart.png) | ![Quick Capture](docs/screenshots/quick-capture.png) | ![Mobile PWA](docs/screenshots/mobile-pwa.png) |
--->
 
 ---
 
@@ -65,8 +62,12 @@ Add PNGs to `docs/screenshots/` (see `docs/screenshots/README.md`) and uncomment
 
 ### Option 1: Try Locally (Desktop / Android, No Server Required)
 
-1. Download the latest release for **Linux** (`.AppImage` / `.deb`), **Windows**, **macOS**, or **Android** (`.apk`) from the [GitHub Releases](https://github.com/perankh27/seshat/releases) page.
+1. Download the latest release for **Linux** (`.AppImage` / `.deb` / `.rpm`), **Windows** (`.msi` / `.exe`), **macOS** (Apple Silicon & Intel `.dmg`), or **Android** (`.apk`) from the [GitHub Releases](https://github.com/perankh27/seshat/releases) page.
 2. Open Seshat and click **"Create local demo workspace"** to explore a sample setup (*Luna*, time-series weight chart, daily food totals, vet visits), or start with a blank workspace.
+
+> **First-launch note (macOS & Windows):** Community releases are currently unsigned (no paid Apple/EV code-signing certificate).
+> - **macOS (Gatekeeper):** After dragging `Seshat.app` into `/Applications`, run `xattr -cr /Applications/Seshat.app` in Terminal once (or allow it in *System Settings → Privacy & Security → Open Anyway*).
+> - **Windows (SmartScreen):** Click **More info → Run anyway** on the first launch.
 
 ### Option 2: Self-Hosted Sync Server + Web UI / iPhone PWA (2 Minutes)
 
