@@ -1,0 +1,1063 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import {
+  Archive,
+  ArrowDown,
+  ArrowUp,
+  CheckSquare,
+  Columns3,
+  Filter,
+  Kanban,
+  LayoutGrid,
+  Loader2,
+  Plus,
+  Search,
+  Table2,
+  Trash2,
+  Unlink2,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import { useI18n } from "../i18n";
+import type {
+  EntityRefBadge,
+  PredicateDef,
+  TypeDatabaseRow,
+  TypeDatabaseView as TypeDatabaseViewData,
+  TypeTablePropertyValue,
+} from "../types";
+import { formatDateTime } from "../utils/format";
+
+interface TypeDatabasePanelProps {
+  activeType: EntityRefBadge;
+  refreshKey: number;
+  selectedIds: Set<string>;
+  onChangeSelectedIds: (next: Set<string>) => void;
+  bulkBusy: { label: string; done: number; total: number } | null;
+  onSelectEntity: (entityId: string) => void;
+  onNewObjectForType: (typeId: string) => void;
+  onRequestBulkDelete: (ids: string[]) => void;
+  onBulkArchive: () => void;
+  onBulkRemoveType: () => void;
+  onMutated?: () => void;
+}
+
+type DbViewMode = "table" | "kanban" | "cards";
+const PAGE_STEP = 100;
+const EMPTY_GROUP_KEY = "__empty__";
+
+function formatPropValue(
+  pred: PredicateDef,
+  val: TypeTablePropertyValue | undefined,
+  tx: (de: string, en: string) => string,
+): string {
+  if (!val) return "";
+  if (val.valueEntityTitle) {
+    return `${val.valueEntityIcon ?? "📄"} ${val.valueEntityTitle}`;
+  }
+  if (val.valueNumber !== null && val.valueNumber !== undefined) {
+    const formatted = Number.isInteger(val.valueNumber)
+      ? String(val.valueNumber)
+      : val.valueNumber.toLocaleString("de-DE", { maximumFractionDigits: 2 });
+    return pred.unit ? `${formatted} ${pred.unit}` : formatted;
+  }
+  if (val.valueBool !== null && val.valueBool !== undefined) {
+    return val.valueBool ? tx("Ja", "Yes") : tx("Nein", "No");
+  }
+  return val.valueText ?? "";
+}
+
+function getGroupKey(
+  pred: PredicateDef,
+  val: TypeTablePropertyValue | undefined,
+  tx: (de: string, en: string) => string,
+): { key: string; label: string; rawText?: string; rawBool?: boolean; rawEntityId?: string } {
+  if (!val) return { key: EMPTY_GROUP_KEY, label: tx("Ohne Wert", "No value") };
+  if (pred.valueType === "boolean" && val.valueBool !== null && val.valueBool !== undefined) {
+    return {
+      key: val.valueBool ? "true" : "false",
+      label: val.valueBool ? tx("Ja", "Yes") : tx("Nein", "No"),
+      rawBool: val.valueBool,
+    };
+  }
+  if (pred.valueType === "entity_ref" && val.valueEntityId) {
+    return {
+      key: `ent:${val.valueEntityId}`,
+      label: `${val.valueEntityIcon ?? "📄"} ${val.valueEntityTitle ?? val.valueEntityId}`,
+      rawEntityId: val.valueEntityId,
+    };
+  }
+  const text = (val.valueText ?? formatPropValue(pred, val, tx)).trim();
+  if (!text) return { key: EMPTY_GROUP_KEY, label: tx("Ohne Wert", "No value") };
+  return { key: `txt:${text.toLowerCase()}`, label: text, rawText: text };
+}
+
+function pickDefaultKanbanPredicate(preds: PredicateDef[]): string {
+  const prioritySlugs = ["status", "kategorie", "category", "phase", "prioritaet", "priority", "zustand"];
+  for (const s of prioritySlugs) {
+    const found = preds.find(
+      (p) => p.slug.toLowerCase() === s || p.title.toLowerCase() === s,
+    );
+    if (found) return found.id;
+  }
+  const groupable = preds.find(
+    (p) => p.valueType === "text" || p.valueType === "boolean" || p.valueType === "entity_ref",
+  );
+  return groupable?.id ?? preds[0]?.id ?? "";
+}
+
+export function TypeDatabasePanel({
+  activeType,
+  refreshKey,
+  selectedIds,
+  onChangeSelectedIds,
+  bulkBusy,
+  onSelectEntity,
+  onNewObjectForType,
+  onRequestBulkDelete,
+  onBulkArchive,
+  onBulkRemoveType,
+  onMutated,
+}: TypeDatabasePanelProps) {
+  const { tx } = useI18n();
+  const [dbView, setDbView] = useState<TypeDatabaseViewData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [viewMode, setViewMode] = useState<DbViewMode>("table");
+  const [query, setQuery] = useState("");
+  const [sortCol, setSortCol] = useState<string>("updated");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [visibleCount, setVisibleCount] = useState(PAGE_STEP);
+
+  // Column visibility
+  const [visiblePredIds, setVisiblePredIds] = useState<string[]>([]);
+  const [colsOpen, setColsOpen] = useState(false);
+
+  // Property filter
+  const [filterPredId, setFilterPredId] = useState<string>("");
+  const [filterVal, setFilterVal] = useState<string>("");
+
+  // Kanban state
+  const [kanbanPredId, setKanbanPredId] = useState<string>("");
+  const [dragEntityId, setDragEntityId] = useState<string | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<string | null>(null);
+  const [movingCardId, setMovingCardId] = useState<string | null>(null);
+  const [newColName, setNewColName] = useState("");
+  const [extraColumns, setExtraColumns] = useState<string[]>([]);
+
+  const lastClickedIdxRef = useRef<number | null>(null);
+
+  const loadDatabase = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await api.getTypeDatabaseView(activeType.id);
+      setDbView(data);
+      setVisiblePredIds((prev) => {
+        const validIds = new Set(data.predicates.map((p) => p.id));
+        const kept = prev.filter((id) => validIds.has(id));
+        if (kept.length > 0) return kept;
+        return data.predicates.slice(0, 5).map((p) => p.id);
+      });
+      setKanbanPredId((prev) => {
+        if (prev && data.predicates.some((p) => p.id === prev)) return prev;
+        return pickDefaultKanbanPredicate(data.predicates);
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [activeType.id]);
+
+  useEffect(() => {
+    setFilterPredId("");
+    setFilterVal("");
+    setQuery("");
+    setSortCol("updated");
+    setSortDir("desc");
+    setVisibleCount(PAGE_STEP);
+    setExtraColumns([]);
+    lastClickedIdxRef.current = null;
+    loadDatabase();
+  }, [activeType.id, loadDatabase]);
+
+  useEffect(() => {
+    if (refreshKey > 0) {
+      loadDatabase();
+    }
+  }, [refreshKey, loadDatabase]);
+
+  const predicates = dbView?.predicates ?? [];
+  const allRows = dbView?.rows ?? [];
+
+  const visiblePredicates = useMemo(
+    () => predicates.filter((p) => visiblePredIds.includes(p.id)),
+    [predicates, visiblePredIds],
+  );
+
+  const filterPred = useMemo(
+    () => predicates.find((p) => p.id === filterPredId) ?? null,
+    [predicates, filterPredId],
+  );
+
+  // Distinct options for property filter dropdown
+  const filterDistinctValues = useMemo(() => {
+    if (!filterPred) return [];
+    const seen = new Map<string, string>();
+    for (const row of allRows) {
+      const val = row.values[filterPred.id];
+      const text = formatPropValue(filterPred, val, tx);
+      if (text) seen.set(text.toLowerCase(), text);
+    }
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, "de"));
+  }, [filterPred, allRows, tx]);
+
+  const filteredAndSortedRows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const fv = filterVal.trim().toLowerCase();
+
+    const filtered = allRows.filter((row) => {
+      if (q) {
+        let matched = row.title.toLowerCase().includes(q);
+        if (!matched) {
+          for (const p of predicates) {
+            const formatted = formatPropValue(p, row.values[p.id], tx).toLowerCase();
+            if (formatted.includes(q)) {
+              matched = true;
+              break;
+            }
+          }
+        }
+        if (!matched) return false;
+      }
+      if (filterPred && fv) {
+        if (fv === EMPTY_GROUP_KEY) {
+          if (row.values[filterPred.id]) return false;
+        } else {
+          const text = formatPropValue(filterPred, row.values[filterPred.id], tx).toLowerCase();
+          if (!text.includes(fv)) return false;
+        }
+      }
+      return true;
+    });
+
+    const predById = new Map(predicates.map((p) => [p.id, p]));
+    const dir = sortDir === "asc" ? 1 : -1;
+
+    filtered.sort((a, b) => {
+      if (sortCol === "title") return a.title.localeCompare(b.title, "de") * dir;
+      if (sortCol === "facts") return (a.factCount - b.factCount) * dir;
+      if (sortCol === "updated") return a.updatedAt.localeCompare(b.updatedAt) * dir;
+
+      const pred = predById.get(sortCol);
+      if (!pred) return 0;
+      const va = a.values[pred.id];
+      const vb = b.values[pred.id];
+      if (!va && !vb) return 0;
+      if (!va) return 1; // always keep empty values at the bottom
+      if (!vb) return -1;
+
+      if (pred.valueType === "number") {
+        const na = va.valueNumber ?? Number.NEGATIVE_INFINITY;
+        const nb = vb.valueNumber ?? Number.NEGATIVE_INFINITY;
+        return (na - nb) * dir;
+      }
+      if (pred.valueType === "boolean") {
+        return (Number(Boolean(va.valueBool)) - Number(Boolean(vb.valueBool))) * dir;
+      }
+      const sa = formatPropValue(pred, va, tx);
+      const sb = formatPropValue(pred, vb, tx);
+      return sa.localeCompare(sb, "de") * dir;
+    });
+
+    return filtered;
+  }, [allRows, predicates, query, filterPred, filterVal, sortCol, sortDir, tx]);
+
+  const toggleSort = (col: string) => {
+    if (sortCol === col) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortCol(col);
+      setSortDir(col === "updated" || col === "facts" ? "desc" : "asc");
+    }
+  };
+
+  const handleToggleRowSelect = (idx: number, id: string, e: MouseEvent) => {
+    e.stopPropagation();
+    const next = new Set(selectedIds);
+    if (e.shiftKey && lastClickedIdxRef.current !== null) {
+      const start = Math.min(lastClickedIdxRef.current, idx);
+      const end = Math.max(lastClickedIdxRef.current, idx);
+      const shouldSelect = !selectedIds.has(id);
+      for (let i = start; i <= end; i += 1) {
+        const item = filteredAndSortedRows[i];
+        if (!item) continue;
+        if (shouldSelect) next.add(item.entityId);
+        else next.delete(item.entityId);
+      }
+    } else {
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+    }
+    onChangeSelectedIds(next);
+    lastClickedIdxRef.current = idx;
+  };
+
+  const filteredSelectedCount = useMemo(
+    () => filteredAndSortedRows.filter((r) => selectedIds.has(r.entityId)).length,
+    [filteredAndSortedRows, selectedIds],
+  );
+  const allFilteredSelected =
+    filteredAndSortedRows.length > 0 && filteredSelectedCount === filteredAndSortedRows.length;
+
+  const handleToggleSelectAllFiltered = () => {
+    const next = new Set(selectedIds);
+    if (allFilteredSelected) {
+      for (const r of filteredAndSortedRows) next.delete(r.entityId);
+    } else {
+      for (const r of filteredAndSortedRows) next.add(r.entityId);
+    }
+    onChangeSelectedIds(next);
+  };
+
+  // Kanban grouping
+  const kanbanPred = useMemo(
+    () => predicates.find((p) => p.id === kanbanPredId) ?? null,
+    [predicates, kanbanPredId],
+  );
+
+  const kanbanColumns = useMemo(() => {
+    if (!kanbanPred) return [];
+    const map = new Map<
+      string,
+      {
+        key: string;
+        label: string;
+        rawText?: string;
+        rawBool?: boolean;
+        rawEntityId?: string;
+        rows: TypeDatabaseRow[];
+      }
+    >();
+
+    if (kanbanPred.valueType === "boolean") {
+      map.set("true", { key: "true", label: tx("Ja", "Yes"), rawBool: true, rows: [] });
+      map.set("false", { key: "false", label: tx("Nein", "No"), rawBool: false, rows: [] });
+    }
+
+    for (const colName of extraColumns) {
+      const k = `txt:${colName.toLowerCase()}`;
+      if (!map.has(k)) {
+        map.set(k, { key: k, label: colName, rawText: colName, rows: [] });
+      }
+    }
+
+    for (const row of filteredAndSortedRows) {
+      const g = getGroupKey(kanbanPred, row.values[kanbanPred.id], tx);
+      if (!map.has(g.key)) {
+        map.set(g.key, { ...g, rows: [] });
+      }
+      map.get(g.key)!.rows.push(row);
+    }
+
+    const cols = Array.from(map.values());
+    cols.sort((a, b) => {
+      if (a.key === EMPTY_GROUP_KEY) return 1;
+      if (b.key === EMPTY_GROUP_KEY) return -1;
+      return a.label.localeCompare(b.label, "de");
+    });
+    return cols;
+  }, [kanbanPred, filteredAndSortedRows, extraColumns, tx]);
+
+  const handleMoveCardToColumn = async (
+    entityId: string,
+    col: { key: string; rawText?: string; rawBool?: boolean; rawEntityId?: string },
+  ) => {
+    if (!kanbanPred || col.key === EMPTY_GROUP_KEY || movingCardId) return;
+    setMovingCardId(entityId);
+    setError(null);
+    try {
+      await api.recordFact({
+        subjectId: entityId,
+        predicateId: kanbanPred.id,
+        valueText: col.rawText,
+        valueBool: col.rawBool,
+        valueEntityId: col.rawEntityId,
+      });
+      await loadDatabase();
+      onMutated?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMovingCardId(null);
+    }
+  };
+
+  const displayedRows = filteredAndSortedRows.slice(0, visibleCount);
+  const remainingRows = Math.max(0, filteredAndSortedRows.length - displayedRows.length);
+
+  return (
+    <div className="type-db-panel">
+      {/* Top Toolbar: View Switcher, Search, Property Filter, Columns */}
+      <div className="type-list-controls">
+        <div className="type-db-view-switcher" role="tablist" aria-label={tx("Ansicht", "View mode")}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "table"}
+            className="pill"
+            data-active={viewMode === "table"}
+            onClick={() => setViewMode("table")}
+          >
+            <Table2 size={13} />
+            <span>{tx("Tabelle", "Table")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "kanban"}
+            className="pill"
+            data-active={viewMode === "kanban"}
+            onClick={() => setViewMode("kanban")}
+          >
+            <Kanban size={13} />
+            <span>Kanban</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "cards"}
+            className="pill"
+            data-active={viewMode === "cards"}
+            onClick={() => setViewMode("cards")}
+          >
+            <LayoutGrid size={13} />
+            <span>{tx("Karten", "Cards")}</span>
+          </button>
+        </div>
+
+        <div className="search-input-wrap" style={{ flex: "1 1 200px", maxInlineSize: "340px" }}>
+          <Search size={15} className="search-input-icon" />
+          <input
+            className="input search-input"
+            value={query}
+            spellCheck={false}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setVisibleCount(PAGE_STEP);
+            }}
+            placeholder={tx(
+              `In „${activeType.title}“ suchen (Titel & Werte)…`,
+              `Search in "${activeType.title}" (title & values)…`,
+            )}
+            aria-label={tx("Objekte filtern", "Filter objects")}
+          />
+          {query && (
+            <button
+              type="button"
+              className="search-clear-btn"
+              aria-label={tx("Filter leeren", "Clear filter")}
+              onClick={() => setQuery("")}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+
+        {/* Property Filter */}
+        {predicates.length > 0 && (
+          <div className="type-db-prop-filter">
+            <Filter size={13} className="type-db-filter-icon" />
+            <select
+              className="select type-db-select"
+              value={filterPredId}
+              onChange={(e) => {
+                setFilterPredId(e.target.value);
+                setFilterVal("");
+                setVisibleCount(PAGE_STEP);
+              }}
+              aria-label={tx("Nach Eigenschaft filtern", "Filter by property")}
+            >
+              <option value="">{tx("Eigenschaft filtern…", "Filter property…")}</option>
+              {predicates.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.icon} {p.title}
+                </option>
+              ))}
+            </select>
+            {filterPred && (
+              <>
+                {filterDistinctValues.length > 0 && filterDistinctValues.length <= 40 ? (
+                  <select
+                    className="select type-db-select"
+                    value={filterVal}
+                    onChange={(e) => {
+                      setFilterVal(e.target.value);
+                      setVisibleCount(PAGE_STEP);
+                    }}
+                    aria-label={tx("Filterwert", "Filter value")}
+                  >
+                    <option value="">{tx("Alle Werte", "All values")}</option>
+                    <option value={EMPTY_GROUP_KEY}>{tx("Ohne Wert", "Empty")}</option>
+                    {filterDistinctValues.map((v) => (
+                      <option key={v} value={v}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    className="input type-db-filter-input"
+                    value={filterVal}
+                    onChange={(e) => {
+                      setFilterVal(e.target.value);
+                      setVisibleCount(PAGE_STEP);
+                    }}
+                    placeholder={tx("Wert enthält…", "Value contains…")}
+                  />
+                )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => {
+                    setFilterPredId("");
+                    setFilterVal("");
+                  }}
+                  title={tx("Eigenschaftsfilter entfernen", "Clear property filter")}
+                >
+                  <X size={13} />
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Columns Picker (Table / Cards) or Group-by Picker (Kanban) */}
+        {viewMode === "kanban" && predicates.length > 0 ? (
+          <div className="type-db-kanban-group">
+            <span className="type-db-kanban-label">{tx("Spalten nach:", "Group by:")}</span>
+            <select
+              className="select type-db-select"
+              value={kanbanPredId}
+              onChange={(e) => {
+                setKanbanPredId(e.target.value);
+                setExtraColumns([]);
+              }}
+              aria-label={tx("Kanban-Spalten-Eigenschaft", "Kanban group property")}
+            >
+              {predicates
+                .filter((p) => p.valueType !== "number")
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.icon} {p.title}
+                  </option>
+                ))}
+            </select>
+          </div>
+        ) : (
+          predicates.length > 0 && (
+            <div className="type-db-cols-wrap">
+              <button
+                type="button"
+                className="btn btn-sm"
+                data-active={colsOpen}
+                onClick={() => setColsOpen((v) => !v)}
+              >
+                <Columns3 size={13} />
+                <span>
+                  {tx(`Spalten (${visiblePredicates.length})`, `Columns (${visiblePredicates.length})`)}
+                </span>
+              </button>
+              {colsOpen && (
+                <div className="type-db-cols-popover">
+                  <div className="type-db-cols-head">
+                    <strong>{tx("Sichtbare Eigenschaften", "Visible properties")}</strong>
+                    <button type="button" className="icon-btn" onClick={() => setColsOpen(false)}>
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <div className="type-db-cols-list">
+                    {predicates.map((p) => {
+                      const active = visiblePredIds.includes(p.id);
+                      return (
+                        <label key={p.id} className="type-db-col-check">
+                          <input
+                            type="checkbox"
+                            checked={active}
+                            onChange={() => {
+                              setVisiblePredIds((prev) =>
+                                prev.includes(p.id)
+                                  ? prev.filter((id) => id !== p.id)
+                                  : [...prev, p.id],
+                              );
+                            }}
+                          />
+                          <span>
+                            {p.icon} {p.title}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )
+        )}
+
+        {viewMode !== "kanban" && filteredAndSortedRows.length > 0 && (
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={Boolean(bulkBusy)}
+            onClick={handleToggleSelectAllFiltered}
+          >
+            <CheckSquare size={14} />
+            {allFilteredSelected
+              ? tx("Auswahl aufheben", "Deselect all")
+              : tx(`Alle (${filteredAndSortedRows.length})`, `All (${filteredAndSortedRows.length})`)}
+          </button>
+        )}
+
+        {allRows.length > 0 && selectedIds.size === 0 && (
+          <button
+            type="button"
+            className="btn btn-sm btn-danger"
+            disabled={Boolean(bulkBusy)}
+            onClick={() => onRequestBulkDelete(filteredAndSortedRows.map((r) => r.entityId))}
+            title={tx("Alle sichtbaren Objekte löschen", "Delete all visible objects")}
+          >
+            <Trash2 size={13} />
+            <span>
+              {query.trim() || filterVal
+                ? tx(`Treffer löschen (${filteredAndSortedRows.length})`, `Delete matches (${filteredAndSortedRows.length})`)
+                : tx(`Alle löschen (${allRows.length})`, `Delete all (${allRows.length})`)}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {/* Bulk Action Bar */}
+      {(selectedIds.size > 0 || bulkBusy) && (
+        <div className="type-bulk-bar" role="region" aria-label={tx("Mehrfachauswahl-Aktionen", "Bulk actions")}>
+          {bulkBusy ? (
+            <div className="type-bulk-status">
+              {bulkBusy.label}… ({bulkBusy.done} / {bulkBusy.total})
+            </div>
+          ) : (
+            <>
+              <div className="type-bulk-status">
+                <strong>{selectedIds.size}</strong>{" "}
+                {selectedIds.size === 1
+                  ? tx("Objekt ausgewählt", "object selected")
+                  : tx("Objekte ausgewählt", "objects selected")}
+                <span className="type-bulk-hint"> {tx("(Umschalt+Klick für Bereich)", "(Shift+click for range)")}</span>
+              </div>
+              <div className="type-bulk-actions">
+                <button type="button" className="btn btn-sm" onClick={onBulkRemoveType}>
+                  <Unlink2 size={13} />
+                  {tx("Typ lösen", "Remove type")}
+                </button>
+                <button type="button" className="btn btn-sm" onClick={onBulkArchive}>
+                  <Archive size={13} />
+                  {tx("Archivieren", "Archive")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger-solid"
+                  onClick={() => onRequestBulkDelete(Array.from(selectedIds))}
+                >
+                  <Trash2 size={13} />
+                  {tx(`Löschen (${selectedIds.size})`, `Delete (${selectedIds.size})`)}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={tx("Auswahl aufheben", "Clear selection")}
+                  onClick={() => onChangeSelectedIds(new Set())}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div className="sync-banner" data-kind="err">
+          <span>{error}</span>
+        </div>
+      )}
+
+      {loading && !dbView ? (
+        <div className="empty-state">
+          <Loader2 size={18} className="spin" /> {tx("Lade Datenbank-Ansicht…", "Loading database view…")}
+        </div>
+      ) : allRows.length === 0 ? (
+        <div className="empty-state">
+          {tx("Keine Objekte mit dem Typ", "No objects with type")}{" "}
+          <strong>
+            {activeType.icon} {activeType.title}
+          </strong>{" "}
+          {tx("vorhanden.", "yet.")}
+        </div>
+      ) : filteredAndSortedRows.length === 0 ? (
+        <div className="empty-state">
+          {tx("Keine Objekte passen zum aktuellen Filter.", "No objects match the current filter.")}
+        </div>
+      ) : viewMode === "kanban" ? (
+        !kanbanPred ? (
+          <div className="empty-state">
+            {tx(
+              "Dieser Typ hat noch keine Text-, Ja/Nein- oder Verweis-Eigenschaft für Kanban-Spalten (z. B. Status oder Kategorie).",
+              "This type doesn't have a text, boolean, or relation property for Kanban columns yet (e.g., Status or Category).",
+            )}
+          </div>
+        ) : (
+          <div className="type-kanban-board">
+            {kanbanColumns.map((col) => (
+              <section
+                key={col.key}
+                className="type-kanban-col"
+                data-drag-over={dragOverCol === col.key}
+                onDragOver={(e) => {
+                  if (col.key === EMPTY_GROUP_KEY) return;
+                  e.preventDefault();
+                  setDragOverCol(col.key);
+                }}
+                onDragLeave={() => {
+                  if (dragOverCol === col.key) setDragOverCol(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverCol(null);
+                  const eid = e.dataTransfer.getData("text/plain") || dragEntityId;
+                  setDragEntityId(null);
+                  if (eid && col.key !== EMPTY_GROUP_KEY) {
+                    handleMoveCardToColumn(eid, col).catch(() => {});
+                  }
+                }}
+              >
+                <header className="type-kanban-col-head">
+                  <span className="type-kanban-col-title">{col.label}</span>
+                  <span className="type-kanban-col-count">{col.rows.length}</span>
+                </header>
+                <div className="type-kanban-cards">
+                  {col.rows.map((row) => (
+                    <article
+                      key={row.entityId}
+                      className="type-kanban-card"
+                      draggable={kanbanPred.valueType !== "number"}
+                      data-moving={movingCardId === row.entityId}
+                      onDragStart={(e) => {
+                        setDragEntityId(row.entityId);
+                        e.dataTransfer.setData("text/plain", row.entityId);
+                      }}
+                      onDragEnd={() => {
+                        setDragEntityId(null);
+                        setDragOverCol(null);
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="type-kanban-card-title"
+                        onClick={() => onSelectEntity(row.entityId)}
+                      >
+                        <span>{row.icon}</span>
+                        <span>{row.title}</span>
+                        {row.hasConflict && <span className="nav-item-conflict">⚡</span>}
+                      </button>
+
+                      <div className="type-kanban-card-props">
+                        {visiblePredicates
+                          .filter((p) => p.id !== kanbanPred.id)
+                          .slice(0, 3)
+                          .map((p) => {
+                            const txt = formatPropValue(p, row.values[p.id], tx);
+                            if (!txt) return null;
+                            return (
+                              <span key={p.id} className="type-kanban-prop-chip" title={p.title}>
+                                {p.icon} {txt}
+                              </span>
+                            );
+                          })}
+                      </div>
+
+                      {kanbanColumns.filter((c) => c.key !== EMPTY_GROUP_KEY).length > 1 && (
+                        <select
+                          className="select type-kanban-move-select"
+                          value={col.key}
+                          disabled={movingCardId === row.entityId}
+                          aria-label={tx("In Spalte verschieben", "Move to column")}
+                          onChange={(e) => {
+                            const target = kanbanColumns.find((c) => c.key === e.target.value);
+                            if (target && target.key !== EMPTY_GROUP_KEY) {
+                              handleMoveCardToColumn(row.entityId, target).catch(() => {});
+                            }
+                          }}
+                        >
+                          {col.key === EMPTY_GROUP_KEY && (
+                            <option value={EMPTY_GROUP_KEY}>{tx("Spalte zuweisen…", "Assign column…")}</option>
+                          )}
+                          {kanbanColumns
+                            .filter((c) => c.key !== EMPTY_GROUP_KEY)
+                            .map((c) => (
+                              <option key={c.key} value={c.key}>
+                                → {c.label}
+                              </option>
+                            ))}
+                        </select>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              </section>
+            ))}
+
+            {kanbanPred.valueType === "text" && (
+              <form
+                className="type-kanban-add-col"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const name = newColName.trim();
+                  if (!name) return;
+                  setExtraColumns((prev) => (prev.includes(name) ? prev : [...prev, name]));
+                  setNewColName("");
+                }}
+              >
+                <input
+                  className="input"
+                  value={newColName}
+                  onChange={(e) => setNewColName(e.target.value)}
+                  placeholder={tx("+ Neue Spalte (z. B. In Arbeit)…", "+ New column (e.g. In Progress)…")}
+                />
+                <button type="submit" className="btn btn-sm" disabled={!newColName.trim()}>
+                  <Plus size={13} />
+                  {tx("Spalte", "Column")}
+                </button>
+              </form>
+            )}
+          </div>
+        )
+      ) : viewMode === "cards" ? (
+        <div className="type-cards-gallery">
+          {displayedRows.map((row, idx) => {
+            const checked = selectedIds.has(row.entityId);
+            return (
+              <article
+                key={row.entityId}
+                className="type-gallery-card"
+                data-selected={checked}
+              >
+                <div className="type-gallery-card-head">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onClick={(e) => handleToggleRowSelect(idx, row.entityId, e)}
+                    onChange={() => {}}
+                    aria-label={tx(`„${row.title}“ auswählen`, `Select "${row.title}"`)}
+                  />
+                  <button
+                    type="button"
+                    className="type-obj-link"
+                    onClick={() => onSelectEntity(row.entityId)}
+                  >
+                    <span className="type-obj-icon">{row.icon}</span>
+                    <span className="type-obj-title-text">{row.title}</span>
+                    {row.hasConflict && <span className="nav-item-conflict">⚡</span>}
+                  </button>
+                </div>
+                <div className="type-gallery-card-props">
+                  {visiblePredicates.map((p) => {
+                    const txt = formatPropValue(p, row.values[p.id], tx);
+                    if (!txt) return null;
+                    return (
+                      <div key={p.id} className="type-gallery-prop-row">
+                        <span className="type-gallery-prop-key">
+                          {p.icon} {p.title}
+                        </span>
+                        <span className="type-gallery-prop-val">{txt}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="type-gallery-card-foot">
+                  <span className="prop-table-meta">{formatDateTime(row.updatedAt)}</span>
+                  <span className="prop-table-meta">{row.factCount} Facts</span>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="type-obj-table-wrap">
+          <table className="type-obj-table type-db-table">
+            <thead>
+              <tr>
+                <th scope="col" className="type-obj-col-check">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={handleToggleSelectAllFiltered}
+                    aria-label={tx("Alle sichtbaren Objekte auswählen", "Select all visible objects")}
+                  />
+                </th>
+                <th scope="col" className="type-obj-col-title">
+                  <button type="button" className="type-db-sort-th" onClick={() => toggleSort("title")}>
+                    <span>{tx("Objekt", "Object")}</span>
+                    {sortCol === "title" && (sortDir === "asc" ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+                  </button>
+                </th>
+                {visiblePredicates.map((p) => (
+                  <th key={p.id} scope="col" className="type-db-col-prop">
+                    <button type="button" className="type-db-sort-th" onClick={() => toggleSort(p.id)}>
+                      <span>
+                        {p.icon} {p.title}
+                      </span>
+                      {sortCol === p.id && (sortDir === "asc" ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+                    </button>
+                  </th>
+                ))}
+                <th scope="col" className="type-obj-col-updated">
+                  <button type="button" className="type-db-sort-th" onClick={() => toggleSort("updated")}>
+                    <span>{tx("Geändert", "Modified")}</span>
+                    {sortCol === "updated" && (sortDir === "asc" ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+                  </button>
+                </th>
+                <th scope="col" className="type-obj-col-actions">
+                  <span className="sr-only">{tx("Aktionen", "Actions")}</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {displayedRows.map((row, idx) => {
+                const checked = selectedIds.has(row.entityId);
+                return (
+                  <tr key={row.entityId} className="type-obj-row" data-selected={checked}>
+                    <td
+                      className="type-obj-col-check"
+                      onClick={(e) => handleToggleRowSelect(idx, row.entityId, e)}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {}}
+                        aria-label={tx(`„${row.title}“ auswählen`, `Select "${row.title}"`)}
+                      />
+                    </td>
+                    <td className="type-obj-col-title">
+                      <button
+                        type="button"
+                        className="type-obj-link"
+                        onClick={() => onSelectEntity(row.entityId)}
+                      >
+                        <span className="type-obj-icon">{row.icon}</span>
+                        <span className="type-obj-title-text">{row.title}</span>
+                        {row.hasConflict && <span className="nav-item-conflict">⚡</span>}
+                      </button>
+                    </td>
+                    {visiblePredicates.map((p) => {
+                      const val = row.values[p.id];
+                      const formatted = formatPropValue(p, val, tx);
+                      return (
+                        <td key={p.id} className="type-db-col-prop">
+                          {val?.valueEntityId ? (
+                            <button
+                              type="button"
+                              className="nc-task-entity-chip"
+                              onClick={() => onSelectEntity(val.valueEntityId!)}
+                            >
+                              <span>{val.valueEntityIcon ?? "📄"}</span>
+                              <span>{val.valueEntityTitle ?? val.valueEntityId}</span>
+                            </button>
+                          ) : formatted ? (
+                            <span
+                              className={
+                                p.valueType === "number"
+                                  ? "type-db-num-cell"
+                                  : p.valueType === "boolean"
+                                    ? "mode-badge"
+                                    : "type-db-text-cell"
+                              }
+                            >
+                              {formatted}
+                            </span>
+                          ) : (
+                            <span className="prop-table-meta">—</span>
+                          )}
+                        </td>
+                      );
+                    })}
+                    <td className="type-obj-col-updated">
+                      <span className="prop-table-meta">{formatDateTime(row.updatedAt)}</span>
+                    </td>
+                    <td className="type-obj-col-actions">
+                      <button
+                        type="button"
+                        className="icon-btn btn-danger"
+                        disabled={Boolean(bulkBusy)}
+                        title={tx(`„${row.title}“ löschen`, `Delete "${row.title}"`)}
+                        onClick={() => onRequestBulkDelete([row.entityId])}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+
+          {remainingRows > 0 && (
+            <div className="type-obj-more-bar">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setVisibleCount((n) => n + PAGE_STEP)}
+              >
+                {tx(
+                  `+ ${Math.min(PAGE_STEP, remainingRows)} weitere anzeigen (${remainingRows} übrig)`,
+                  `+ Show ${Math.min(PAGE_STEP, remainingRows)} more (${remainingRows} remaining)`,
+                )}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setVisibleCount(filteredAndSortedRows.length)}
+              >
+                {tx(`Alle ${filteredAndSortedRows.length} anzeigen`, `Show all ${filteredAndSortedRows.length}`)}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {viewMode === "cards" && remainingRows > 0 && (
+        <div className="type-obj-more-bar">
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setVisibleCount((n) => n + PAGE_STEP)}
+          >
+            {tx(`+ ${Math.min(PAGE_STEP, remainingRows)} weitere`, `+ ${Math.min(PAGE_STEP, remainingRows)} more`)}
+          </button>
+        </div>
+      )}
+
+      {allRows.length === 0 && (
+        <div style={{ display: "flex", justifyContent: "center", marginBlockStart: "0.75rem" }}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => onNewObjectForType(activeType.id)}
+          >
+            <Plus size={14} />
+            {tx("Erstes Objekt anlegen", "Create first object")}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

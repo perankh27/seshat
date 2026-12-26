@@ -207,6 +207,10 @@ pub fn build_router(state: ServerState) -> Router {
             post(web_archive_entity_handler),
         )
         .route(
+            "/api/v1/web/types/{id}/database",
+            get(web_type_database_handler),
+        )
+        .route(
             "/api/v1/web/entities/{id}/types/{type_id}",
             post(web_toggle_type_handler),
         )
@@ -745,6 +749,24 @@ async fn web_resolve_entity_conflict_handler(
             }
             Json(ent).into_response()
         }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_type_database_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.get_type_database_view(&id) {
+        Ok(db_view) => Json(db_view).into_response(),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
 }

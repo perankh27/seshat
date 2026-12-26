@@ -1,16 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
-  CheckSquare,
   Link2,
   List,
   Pencil,
   Plus,
   Search,
   Trash2,
-  Unlink2,
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
@@ -21,10 +19,10 @@ import type {
   PredicateDef,
   UpdatePredicateInput,
 } from "../types";
-import { formatDateTime } from "../utils/format";
 import { EmojiPicker } from "./EmojiPicker";
 import { ModalDialog } from "./ModalDialog";
 import { PredicateDialog } from "./PredicateDialog";
+import { TypeDatabasePanel } from "./TypeDatabaseView";
 
 interface TypesViewProps {
   types: EntityRefBadge[];
@@ -61,9 +59,6 @@ interface TypesViewProps {
 }
 
 const CARD_PREVIEW_LIMIT = 8;
-const LIST_PAGE_STEP = 100;
-
-type SortMode = "updated" | "title" | "facts";
 
 export function TypesView({
   types,
@@ -96,13 +91,10 @@ export function TypesView({
   const [deleteTypeWithEntities, setDeleteTypeWithEntities] = useState(false);
   const [deletingTypeBusy, setDeletingTypeBusy] = useState(false);
 
-  // Drill-down: Type Objects List View with multi-select & bulk delete
+  // Drill-down: Type Database View (Table, Kanban, Cards) with multi-select & bulk delete
   const [activeListTypeId, setActiveListTypeId] = useState<string | null>(null);
-  const [listQuery, setListQuery] = useState("");
-  const [listSort, setListSort] = useState<SortMode>("updated");
-  const [listVisibleCount, setListVisibleCount] = useState(LIST_PAGE_STEP);
+  const [dbRefreshKey, setDbRefreshKey] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const lastClickedIdxRef = useRef<number | null>(null);
   const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState<{
     ids: string[];
     titles: string[];
@@ -137,10 +129,7 @@ export function TypesView({
 
   const openTypeObjectList = (typeId: string) => {
     setActiveListTypeId(typeId);
-    setListQuery("");
-    setListVisibleCount(LIST_PAGE_STEP);
     setSelectedIds(new Set());
-    lastClickedIdxRef.current = null;
   };
 
   const visibleTypes = typeFilterQuery.trim()
@@ -154,21 +143,12 @@ export function TypesView({
     return entities.filter((e) => e.types.some((et) => et.id === activeListType.id));
   }, [entities, activeListType]);
 
-  const listFilteredEntities = useMemo(() => {
-    const q = listQuery.trim().toLowerCase();
-    const filtered = q
-      ? listAllEntities.filter((e) => e.title.toLowerCase().includes(q))
-      : listAllEntities.slice();
-    filtered.sort((a, b) => {
-      if (listSort === "title") return a.title.localeCompare(b.title, "de");
-      if (listSort === "facts") {
-        if (b.factCount !== a.factCount) return b.factCount - a.factCount;
-        return a.title.localeCompare(b.title, "de");
-      }
-      return b.updatedAt.localeCompare(a.updatedAt);
-    });
-    return filtered;
-  }, [listAllEntities, listQuery, listSort]);
+  // Refresh TypeDatabasePanel whenever entities or predicates mutate
+  useEffect(() => {
+    if (activeListTypeId) {
+      setDbRefreshKey((k) => k + 1);
+    }
+  }, [entities, predicates, activeListTypeId]);
 
   // Prune selection when entities change
   useEffect(() => {
@@ -205,55 +185,6 @@ export function TypesView({
       setEditingType(null);
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleToggleRowSelect = (idx: number, id: string, e: MouseEvent) => {
-    e.stopPropagation();
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (e.shiftKey && lastClickedIdxRef.current !== null) {
-        const start = Math.min(lastClickedIdxRef.current, idx);
-        const end = Math.max(lastClickedIdxRef.current, idx);
-        const shouldSelect = !prev.has(id);
-        for (let i = start; i <= end; i += 1) {
-          const item = listFilteredEntities[i];
-          if (!item) continue;
-          if (shouldSelect) next.add(item.id);
-          else next.delete(item.id);
-        }
-      } else {
-        if (next.has(id)) next.delete(id);
-        else next.add(id);
-      }
-      return next;
-    });
-    lastClickedIdxRef.current = idx;
-  };
-
-  const filteredSelectedCount = useMemo(
-    () => listFilteredEntities.filter((e) => selectedIds.has(e.id)).length,
-    [listFilteredEntities, selectedIds],
-  );
-  const allFilteredSelected =
-    listFilteredEntities.length > 0 && filteredSelectedCount === listFilteredEntities.length;
-
-  const handleToggleSelectAllFiltered = () => {
-    if (allFilteredSelected) {
-      const filteredSet = new Set(listFilteredEntities.map((e) => e.id));
-      setSelectedIds((prev) => {
-        const next = new Set<string>();
-        for (const id of prev) {
-          if (!filteredSet.has(id)) next.add(id);
-        }
-        return next;
-      });
-    } else {
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        for (const e of listFilteredEntities) next.add(e.id);
-        return next;
-      });
     }
   };
 
@@ -327,11 +258,8 @@ export function TypesView({
     [deleteTarget, entities],
   );
 
-  // ==================== Drill-Down: Type Objects List View ====================
+  // ==================== Drill-Down: Type Database View (Table, Kanban, Cards) ====================
   if (activeListType) {
-    const displayedRows = listFilteredEntities.slice(0, listVisibleCount);
-    const remainingRows = Math.max(0, listFilteredEntities.length - displayedRows.length);
-
     return (
       <div className="main-inner">
         <div className="type-list-header">
@@ -387,265 +315,19 @@ export function TypesView({
           </div>
         </div>
 
-        {/* Filter & Sort Controls */}
-        <div className="type-list-controls">
-          <div className="search-input-wrap" style={{ flex: "1 1 240px", maxInlineSize: "380px" }}>
-            <Search size={15} className="search-input-icon" />
-            <input
-              className="input search-input"
-              value={listQuery}
-              spellCheck={false}
-              onChange={(e) => {
-                setListQuery(e.target.value);
-                setListVisibleCount(LIST_PAGE_STEP);
-              }}
-              placeholder={tx(`Objekte in „${activeListType.title}“ filtern…`, `Filter objects in "${activeListType.title}"…`)}
-              aria-label={tx("Objekte filtern", "Filter objects")}
-            />
-            {listQuery && (
-              <button
-                type="button"
-                className="search-clear-btn"
-                aria-label={tx("Filter leeren", "Clear filter")}
-                onClick={() => setListQuery("")}
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-
-          <select
-            className="select type-list-sort"
-            value={listSort}
-            onChange={(e) => setListSort(e.target.value as SortMode)}
-            aria-label={tx("Sortierung", "Sort order")}
-          >
-            <option value="updated">{tx("Zuletzt geändert", "Recently modified")}</option>
-            <option value="title">{tx("Name (A–Z)", "Name (A–Z)")}</option>
-            <option value="facts">{tx("Meiste Facts", "Most facts")}</option>
-          </select>
-
-          {listFilteredEntities.length > 0 && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={Boolean(bulkBusy)}
-              onClick={handleToggleSelectAllFiltered}
-            >
-              <CheckSquare size={14} />
-              {allFilteredSelected
-                ? tx("Auswahl aufheben", "Deselect all")
-                : listQuery.trim()
-                  ? tx(`Alle Treffer auswählen (${listFilteredEntities.length})`, `Select all matches (${listFilteredEntities.length})`)
-                  : tx(`Alle auswählen (${listFilteredEntities.length})`, `Select all (${listFilteredEntities.length})`)}
-            </button>
-          )}
-
-          {listAllEntities.length > 0 && selectedIds.size === 0 && (
-            <button
-              type="button"
-              className="btn btn-sm btn-danger"
-              disabled={Boolean(bulkBusy)}
-              onClick={() => requestBulkDelete(listFilteredEntities.map((e) => e.id))}
-              title={
-                listQuery.trim()
-                  ? tx("Alle gefilterten Objekte löschen", "Delete all filtered objects")
-                  : tx("Alle Objekte dieses Typs löschen", "Delete all objects of this type")
-              }
-            >
-              <Trash2 size={13} />
-              {listQuery.trim()
-                ? tx(`Alle Treffer löschen (${listFilteredEntities.length})`, `Delete matches (${listFilteredEntities.length})`)
-                : tx(`Alle löschen (${listAllEntities.length})`, `Delete all (${listAllEntities.length})`)}
-            </button>
-          )}
-        </div>
-
-        {/* Bulk Action Bar */}
-        {(selectedIds.size > 0 || bulkBusy) && (
-          <div className="type-bulk-bar" role="region" aria-label={tx("Mehrfachauswahl-Aktionen", "Bulk actions")}>
-            {bulkBusy ? (
-              <div className="type-bulk-status">
-                {bulkBusy.label}… ({bulkBusy.done} / {bulkBusy.total})
-              </div>
-            ) : (
-              <>
-                <div className="type-bulk-status">
-                  <strong>{selectedIds.size}</strong>{" "}
-                  {selectedIds.size === 1 ? tx("Objekt ausgewählt", "object selected") : tx("Objekte ausgewählt", "objects selected")}
-                  <span className="type-bulk-hint"> {tx("(Umschalt+Klick für Bereich)", "(Shift+click for range)")}</span>
-                </div>
-                <div className="type-bulk-actions">
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={handleBulkRemoveType}
-                    title={tx(`Typ „${activeListType.title}“ von den ausgewählten Objekten entfernen`, `Remove type "${activeListType.title}" from selected objects`)}
-                  >
-                    <Unlink2 size={13} />
-                    {tx("Typ lösen", "Remove type")}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={handleBulkArchive}
-                  >
-                    <Archive size={13} />
-                    {tx("Archivieren", "Archive")}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger-solid"
-                    onClick={() => requestBulkDelete(Array.from(selectedIds))}
-                  >
-                    <Trash2 size={13} />
-                    {tx(`Löschen (${selectedIds.size})`, `Delete (${selectedIds.size})`)}
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title={tx("Auswahl aufheben", "Clear selection")}
-                    aria-label={tx("Auswahl aufheben", "Clear selection")}
-                    onClick={() => setSelectedIds(new Set())}
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        {/* Objects Table */}
-        {listAllEntities.length === 0 ? (
-          <div className="empty-state">
-            {tx("Keine Objekte mit dem Typ", "No objects with type")} <strong>{activeListType.icon} {activeListType.title}</strong> {tx("vorhanden.", "yet.")}
-          </div>
-        ) : listFilteredEntities.length === 0 ? (
-          <div className="empty-state">
-            {tx(`Keine Objekte passen zu „${listQuery.trim()}“.`, `No objects match "${listQuery.trim()}".`)}
-          </div>
-        ) : (
-          <div className="type-obj-table-wrap">
-            <table className="type-obj-table">
-              <thead>
-                <tr>
-                  <th scope="col" className="type-obj-col-check">
-                    <input
-                      type="checkbox"
-                      checked={allFilteredSelected}
-                      onChange={handleToggleSelectAllFiltered}
-                      aria-label={tx("Alle sichtbaren Objekte auswählen", "Select all visible objects")}
-                    />
-                  </th>
-                  <th scope="col" className="type-obj-col-title">
-                    {tx("Objekt", "Object")}
-                  </th>
-                  <th scope="col" className="type-obj-col-types">
-                    {tx("Weitere Typen", "Other types")}
-                  </th>
-                  <th scope="col" className="type-obj-col-facts">
-                    Facts
-                  </th>
-                  <th scope="col" className="type-obj-col-updated">
-                    {tx("Geändert", "Modified")}
-                  </th>
-                  <th scope="col" className="type-obj-col-actions">
-                    <span className="sr-only">{tx("Aktionen", "Actions")}</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {displayedRows.map((ent, idx) => {
-                  const checked = selectedIds.has(ent.id);
-                  const otherTypes = ent.types.filter((t) => t.id !== activeListType.id);
-                  return (
-                    <tr
-                      key={ent.id}
-                      className="type-obj-row"
-                      data-selected={checked}
-                    >
-                      <td
-                        className="type-obj-col-check"
-                        onClick={(e) => handleToggleRowSelect(idx, ent.id, e)}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => {}}
-                          aria-label={tx(`„${ent.title}“ auswählen`, `Select "${ent.title}"`)}
-                        />
-                      </td>
-                      <td className="type-obj-col-title">
-                        <button
-                          type="button"
-                          className="type-obj-link"
-                          onClick={() => onSelectEntity(ent.id)}
-                        >
-                          <span className="type-obj-icon">{ent.icon}</span>
-                          <span className="type-obj-title-text">{ent.title}</span>
-                        </button>
-                      </td>
-                      <td className="type-obj-col-types">
-                        {otherTypes.length > 0 ? (
-                          <div className="type-obj-other-types">
-                            {otherTypes.map((ot) => (
-                              <span key={ot.id} className="mode-badge">
-                                {ot.icon} {ot.title}
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <span className="prop-table-meta">—</span>
-                        )}
-                      </td>
-                      <td className="type-obj-col-facts">
-                        <span className="prop-table-meta">{ent.factCount}</span>
-                      </td>
-                      <td className="type-obj-col-updated">
-                        <span className="prop-table-meta">{formatDateTime(ent.updatedAt)}</span>
-                      </td>
-                      <td className="type-obj-col-actions">
-                        <button
-                          type="button"
-                          className="icon-btn btn-danger"
-                          disabled={Boolean(bulkBusy)}
-                          title={tx(`„${ent.title}“ löschen`, `Delete "${ent.title}"`)}
-                          aria-label={tx(`„${ent.title}“ löschen`, `Delete "${ent.title}"`)}
-                          onClick={() => requestBulkDelete([ent.id])}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-
-            {remainingRows > 0 && (
-              <div className="type-obj-more-bar">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setListVisibleCount((n) => n + LIST_PAGE_STEP)}
-                >
-                  {tx(
-                    `+ ${Math.min(LIST_PAGE_STEP, remainingRows)} weitere anzeigen (${remainingRows} übrig)`,
-                    `+ Show ${Math.min(LIST_PAGE_STEP, remainingRows)} more (${remainingRows} remaining)`,
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setListVisibleCount(listFilteredEntities.length)}
-                >
-                  {tx(`Alle ${listFilteredEntities.length} anzeigen`, `Show all ${listFilteredEntities.length}`)}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
+        <TypeDatabasePanel
+          activeType={activeListType}
+          refreshKey={dbRefreshKey}
+          selectedIds={selectedIds}
+          onChangeSelectedIds={setSelectedIds}
+          bulkBusy={bulkBusy}
+          onSelectEntity={onSelectEntity}
+          onNewObjectForType={onNewObjectForType}
+          onRequestBulkDelete={requestBulkDelete}
+          onBulkArchive={handleBulkArchive}
+          onBulkRemoveType={handleBulkRemoveType}
+          onMutated={() => setDbRefreshKey((k) => k + 1)}
+        />
 
         {/* Shared Modals */}
         <ModalDialog

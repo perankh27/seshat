@@ -6,7 +6,7 @@ use seshat_core::models::{
     AddAttachmentInput, AttachmentData, AttachmentMeta, CreateEntityInput, CreatePredicateInput,
     Entity, EntityDetail, EntityRefBadge, EntityRevision, Fact, JournalNoteEntry, PredicateDef,
     QuickCapturePreview, RecordFactInput, SearchHit, TimelineEntry, TimelineFilter,
-    UpdateEntityInput, UpdatePredicateInput, WorkspaceOverview, ZipExportResult,
+    TypeDatabaseView, UpdateEntityInput, UpdatePredicateInput, WorkspaceOverview, ZipExportResult,
 };
 use seshat_core::sync::{HealthResponse, SyncConfig, SyncRunResult, SyncStatus};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -119,6 +119,16 @@ pub fn set_entity_archived(
 pub fn delete_entity(state: State<'_, AppState>, entity_id: String) -> Result<(), String> {
     lock_db(&state)?
         .delete_entity(&entity_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_type_database_view(
+    state: State<'_, AppState>,
+    type_id: String,
+) -> Result<TypeDatabaseView, String> {
+    lock_db(&state)?
+        .get_type_database_view(&type_id)
         .map_err(|e| e.to_string())
 }
 

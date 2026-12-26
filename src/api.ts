@@ -37,6 +37,7 @@ import type {
   TimelineEntry,
   TimelineFilter,
   ToggleNextcloudTaskResult,
+  TypeDatabaseView,
   UpdateEntityInput,
   UpdatePredicateInput,
   UpdateServerSettingsInput,
@@ -180,6 +181,15 @@ export const api = {
   getWorkspaceOverview(): Promise<WorkspaceOverview> {
     if (isTauriRuntime()) return invoke<WorkspaceOverview>("get_workspace_overview");
     return webFetch<WorkspaceOverview>("/api/v1/web/overview");
+  },
+
+  getTypeDatabaseView(typeId: string): Promise<TypeDatabaseView> {
+    if (isTauriRuntime()) {
+      return invoke<TypeDatabaseView>("get_type_database_view", { typeId });
+    }
+    return webFetch<TypeDatabaseView>(
+      `/api/v1/web/types/${encodeURIComponent(typeId)}/database`,
+    );
   },
 
   getEntityDetail(entityId: string): Promise<EntityDetail> {

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
@@ -357,6 +359,40 @@ pub struct QuickCapturePreview {
     pub note: Option<String>,
     pub ready: bool,
     pub hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeTablePropertyValue {
+    pub predicate_id: String,
+    pub value_number: Option<f64>,
+    pub value_text: Option<String>,
+    pub value_bool: Option<bool>,
+    pub value_entity_id: Option<String>,
+    pub value_entity_title: Option<String>,
+    pub value_entity_icon: Option<String>,
+    pub observed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeDatabaseRow {
+    pub entity_id: String,
+    pub title: String,
+    pub icon: String,
+    pub updated_at: String,
+    pub fact_count: i64,
+    pub has_conflict: bool,
+    pub other_types: Vec<EntityRefBadge>,
+    pub values: HashMap<String, TypeTablePropertyValue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeDatabaseView {
+    pub type_id: String,
+    pub predicates: Vec<PredicateDef>,
+    pub rows: Vec<TypeDatabaseRow>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

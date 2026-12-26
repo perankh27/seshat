@@ -13,7 +13,8 @@ use crate::models::{
     EntityConflictBranch, EntityDetail, EntityKind, EntityListItem, EntityRefBadge,
     EntityRevision, Fact, PredicateDef, PropertySummary, QuickCapturePreview, RecordFactInput,
     SearchHit, SearchHitKind, SeriesPoint, TemporalMode, TimelineEntry, TimelineFilter,
-    UpdateEntityInput, UpdatePredicateInput, ValueType, WorkspaceOverview,
+    TypeDatabaseRow, TypeDatabaseView, TypeTablePropertyValue, UpdateEntityInput,
+    UpdatePredicateInput, ValueType, WorkspaceOverview,
 };
 use crate::parser::parse_quick_capture;
 use crate::sync::{AckedOp, SyncConfig, SyncOp, SyncOpPayload, SyncStatus};
@@ -434,6 +435,134 @@ impl SeshatDb {
             items.push(item);
         }
         Ok(items)
+    }
+
+    /// Returns a fast, N+1-free database table/Kanban projection for all active objects of `type_id`,
+    /// including all default & used predicates and each object's latest property values.
+    pub fn get_type_database_view(&self, type_id: &str) -> Result<TypeDatabaseView> {
+        let mut ent_stmt = self.conn.prepare(
+            "SELECT e.id, e.title, e.icon, e.updated_at,
+                    (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count,
+                    EXISTS(SELECT 1 FROM entity_conflicts ec WHERE ec.entity_id = e.id) as has_conflict
+             FROM entities e
+             JOIN entity_types et ON et.entity_id = e.id
+             WHERE et.type_id = ?1 AND e.archived = 0 AND e.kind = 'object'
+             ORDER BY e.updated_at DESC",
+        )?;
+        let raw_rows: Vec<(String, String, String, String, i64, bool)> = ent_stmt
+            .query_map(params![type_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get::<_, i64>(5).unwrap_or(0) != 0,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(ent_stmt);
+
+        // Fetch latest active facts for all entities of this type in a single query
+        let mut fact_stmt = self.conn.prepare(
+            "SELECT f.subject_id, f.predicate_id, f.value_number, f.value_text, f.value_bool,
+                    f.value_entity_id, ve.title, ve.icon, f.observed_at
+             FROM facts f
+             JOIN entity_types et ON et.entity_id = f.subject_id
+             JOIN entities e ON e.id = f.subject_id
+             LEFT JOIN entities ve ON ve.id = f.value_entity_id
+             WHERE et.type_id = ?1 AND e.archived = 0 AND f.retracted_at IS NULL
+             ORDER BY f.observed_at DESC, f.recorded_at DESC",
+        )?;
+        let mut values_by_entity: HashMap<String, HashMap<String, TypeTablePropertyValue>> =
+            HashMap::new();
+        let mut used_pred_ids: HashSet<String> = HashSet::new();
+
+        let mut fact_rows = fact_stmt.query(params![type_id])?;
+        while let Some(r) = fact_rows.next()? {
+            let subject_id: String = r.get(0)?;
+            let predicate_id: String = r.get(1)?;
+            let entry = values_by_entity.entry(subject_id).or_default();
+            if entry.contains_key(&predicate_id) {
+                continue;
+            }
+            used_pred_ids.insert(predicate_id.clone());
+            entry.insert(
+                predicate_id.clone(),
+                TypeTablePropertyValue {
+                    predicate_id,
+                    value_number: r.get(2)?,
+                    value_text: r.get(3)?,
+                    value_bool: r.get::<_, Option<i64>>(4)?.map(|v| v != 0),
+                    value_entity_id: r.get(5)?,
+                    value_entity_title: r.get(6)?,
+                    value_entity_icon: r.get(7)?,
+                    observed_at: r.get(8)?,
+                },
+            );
+        }
+        drop(fact_rows);
+        drop(fact_stmt);
+
+        // Load all predicates: default predicates for this type first, then any used predicates
+        let all_preds = self.list_predicates()?;
+        let mut predicates: Vec<PredicateDef> = Vec::new();
+        let mut seen_preds: HashSet<String> = HashSet::new();
+        for p in &all_preds {
+            let is_default = p.default_for_type_ids.iter().any(|tid| tid == type_id)
+                || p.default_for_type_id.as_deref() == Some(type_id);
+            if is_default && seen_preds.insert(p.id.clone()) {
+                predicates.push(p.clone());
+            }
+        }
+        for p in &all_preds {
+            if used_pred_ids.contains(&p.id) && seen_preds.insert(p.id.clone()) {
+                predicates.push(p.clone());
+            }
+        }
+
+        // Load other types per entity in one batched query
+        let mut ot_stmt = self.conn.prepare(
+            "SELECT et_all.entity_id, t.id, t.title, t.icon, t.color
+             FROM entity_types et_filter
+             JOIN entity_types et_all ON et_all.entity_id = et_filter.entity_id
+             JOIN entities t ON t.id = et_all.type_id
+             WHERE et_filter.type_id = ?1 AND et_all.type_id != ?1 AND t.archived = 0
+             ORDER BY t.title ASC",
+        )?;
+        let mut other_types_map: HashMap<String, Vec<EntityRefBadge>> = HashMap::new();
+        let mut ot_rows = ot_stmt.query(params![type_id])?;
+        while let Some(r) = ot_rows.next()? {
+            let eid: String = r.get(0)?;
+            other_types_map.entry(eid).or_default().push(EntityRefBadge {
+                id: r.get(1)?,
+                title: r.get(2)?,
+                icon: r.get(3)?,
+                color: r.get(4)?,
+            });
+        }
+        drop(ot_rows);
+        drop(ot_stmt);
+
+        let rows = raw_rows
+            .into_iter()
+            .map(|(id, title, icon, updated_at, fact_count, has_conflict)| TypeDatabaseRow {
+                other_types: other_types_map.remove(&id).unwrap_or_default(),
+                values: values_by_entity.remove(&id).unwrap_or_default(),
+                entity_id: id,
+                title,
+                icon,
+                updated_at,
+                fact_count,
+                has_conflict,
+            })
+            .collect();
+
+        Ok(TypeDatabaseView {
+            type_id: type_id.to_string(),
+            predicates,
+            rows,
+        })
     }
 
     pub fn list_type_badges(&self) -> Result<Vec<EntityRefBadge>> {
@@ -4500,5 +4629,115 @@ mod tests {
         let d_phone_after = dev_phone.get_entity_detail(&note.id).unwrap();
         assert!(d_phone_after.conflict.is_none());
         assert_eq!(d_phone_after.entity.doc_json, resolved.doc_json);
+    }
+
+    #[test]
+    fn type_database_view_returns_latest_property_values_and_predicates() {
+        let db = SeshatDb::open_in_memory().unwrap();
+        let t_item = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Type,
+                title: "Artikel".into(),
+                icon: Some("🛒".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+        let p_status = db
+            .create_predicate(CreatePredicateInput {
+                title: "Status".into(),
+                icon: Some("🏷️".into()),
+                color: None,
+                slug: Some("status".into()),
+                value_type: ValueType::Text,
+                temporal_mode: TemporalMode::Snapshot,
+                unit: None,
+                default_for_type_id: Some(t_item.id.clone()),
+                default_for_type_ids: None,
+                target_type_id: None,
+            })
+            .unwrap();
+        let p_price = db
+            .create_predicate(CreatePredicateInput {
+                title: "Preis".into(),
+                icon: Some("💶".into()),
+                color: None,
+                slug: Some("preis".into()),
+                value_type: ValueType::Number,
+                temporal_mode: TemporalMode::Snapshot,
+                unit: Some("€".into()),
+                default_for_type_id: Some(t_item.id.clone()),
+                default_for_type_ids: None,
+                target_type_id: None,
+            })
+            .unwrap();
+        let obj = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Wintermantel".into(),
+                icon: Some("🧥".into()),
+                color: None,
+                type_ids: Some(vec![t_item.id.clone()]),
+                doc_json: None,
+            })
+            .unwrap();
+        db.record_fact(RecordFactInput {
+            subject_id: obj.id.clone(),
+            predicate_id: p_status.id.clone(),
+            value_number: None,
+            value_text: Some("Bestellt".into()),
+            value_bool: None,
+            value_entity_id: None,
+            observed_at: Some("2026-12-20T10:00:00Z".into()),
+            note: None,
+            meta_json: None,
+            supersedes_fact_id: None,
+        })
+        .unwrap();
+        db.record_fact(RecordFactInput {
+            subject_id: obj.id.clone(),
+            predicate_id: p_status.id.clone(),
+            value_number: None,
+            value_text: Some("Geliefert".into()),
+            value_bool: None,
+            value_entity_id: None,
+            observed_at: Some("2026-12-25T10:00:00Z".into()),
+            note: None,
+            meta_json: None,
+            supersedes_fact_id: None,
+        })
+        .unwrap();
+        db.record_fact(RecordFactInput {
+            subject_id: obj.id.clone(),
+            predicate_id: p_price.id.clone(),
+            value_number: Some(49.9),
+            value_text: None,
+            value_bool: None,
+            value_entity_id: None,
+            observed_at: Some("2026-12-20T10:00:00Z".into()),
+            note: None,
+            meta_json: None,
+            supersedes_fact_id: None,
+        })
+        .unwrap();
+
+        let view = db.get_type_database_view(&t_item.id).unwrap();
+        assert_eq!(view.predicates.len(), 2);
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(
+            view.rows[0]
+                .values
+                .get(&p_status.id)
+                .and_then(|v| v.value_text.as_deref()),
+            Some("Geliefert")
+        );
+        assert_eq!(
+            view.rows[0]
+                .values
+                .get(&p_price.id)
+                .and_then(|v| v.value_number),
+            Some(49.9)
+        );
     }
 }

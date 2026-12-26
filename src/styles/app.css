@@ -7211,6 +7211,328 @@ dialog::backdrop {
   border-block-start: 1px solid var(--border);
 }
 
+/* ==================== Type Database View (Table, Kanban, Cards) ==================== */
+.type-db-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.type-db-view-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+}
+
+.type-db-prop-filter,
+.type-db-kanban-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.type-db-filter-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.type-db-kanban-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.type-db-select {
+  max-inline-size: 190px;
+  font-size: 0.8rem;
+  padding-block: 0.32rem;
+}
+
+.type-db-filter-input {
+  max-inline-size: 160px;
+  font-size: 0.8rem;
+  padding-block: 0.32rem;
+}
+
+.type-db-cols-wrap {
+  position: relative;
+}
+
+.type-db-cols-popover {
+  position: absolute;
+  inset-block-start: calc(100% + 0.35rem);
+  inset-inline-end: 0;
+  z-index: 25;
+  min-inline-size: 220px;
+  max-block-size: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem 0.7rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-lg, 0 12px 28px rgba(0, 0, 0, 0.22));
+}
+
+.type-db-cols-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.78rem;
+}
+
+.type-db-cols-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  overflow-y: auto;
+}
+
+.type-db-col-check {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.type-db-table {
+  min-inline-size: 640px;
+}
+
+.type-db-sort-th {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  padding: 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.type-db-sort-th:hover {
+  color: var(--accent);
+}
+
+.type-db-col-prop {
+  max-inline-size: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.type-db-num-cell {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+
+.type-db-text-cell {
+  font-size: 0.83rem;
+}
+
+/* Kanban Board */
+.type-kanban-board {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  overflow-x: auto;
+  padding-block-end: 0.5rem;
+}
+
+.type-kanban-col {
+  flex: 0 0 270px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.6rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  min-block-size: 160px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.type-kanban-col[data-drag-over="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.type-kanban-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding-inline: 0.15rem;
+}
+
+.type-kanban-col-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.type-kanban-col-count {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.05rem 0.42rem;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.type-kanban-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.type-kanban-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem 0.68rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-sm);
+  cursor: grab;
+}
+
+.type-kanban-card[data-moving="true"] {
+  opacity: 0.55;
+}
+
+.type-kanban-card-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.38rem;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.86rem;
+  font-weight: 600;
+  text-align: start;
+  padding: 0;
+  cursor: pointer;
+}
+
+.type-kanban-card-title:hover {
+  color: var(--accent);
+}
+
+.type-kanban-card-props {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.28rem;
+}
+
+.type-kanban-prop-chip {
+  font-size: 0.72rem;
+  padding: 0.08rem 0.4rem;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.type-kanban-move-select {
+  font-size: 0.74rem;
+  padding: 0.18rem 0.35rem;
+  color: var(--text-muted);
+}
+
+.type-kanban-add-col {
+  flex: 0 0 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-subtle);
+}
+
+/* Cards Gallery View */
+.type-cards-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 0.7rem;
+}
+
+.type-gallery-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 0.85rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.type-gallery-card[data-selected="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-elevated));
+}
+
+.type-gallery-card-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.type-gallery-card-props {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  flex: 1 1 auto;
+}
+
+.type-gallery-prop-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+}
+
+.type-gallery-prop-key {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.type-gallery-prop-val {
+  color: var(--text);
+  font-weight: 500;
+  text-align: end;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.type-gallery-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-block-start: 0.35rem;
+  border-block-start: 1px solid var(--border);
+}
+
 /* ==================== Built-in AI Assistant Drawer ==================== */
 .assistant-sparkle-icon {
   color: var(--accent);

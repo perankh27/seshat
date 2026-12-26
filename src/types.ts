@@ -158,6 +158,34 @@ export interface QuickCapturePreview {
   hint: string;
 }
 
+export interface TypeTablePropertyValue {
+  predicateId: string;
+  valueNumber: number | null;
+  valueText: string | null;
+  valueBool: boolean | null;
+  valueEntityId: string | null;
+  valueEntityTitle: string | null;
+  valueEntityIcon: string | null;
+  observedAt: string;
+}
+
+export interface TypeDatabaseRow {
+  entityId: string;
+  title: string;
+  icon: string;
+  updatedAt: string;
+  factCount: number;
+  hasConflict: boolean;
+  otherTypes: EntityRefBadge[];
+  values: Record<string, TypeTablePropertyValue>;
+}
+
+export interface TypeDatabaseView {
+  typeId: string;
+  predicates: PredicateDef[];
+  rows: TypeDatabaseRow[];
+}
+
 export interface WorkspaceOverview {
   entities: EntityListItem[];
   types: EntityRefBadge[];
