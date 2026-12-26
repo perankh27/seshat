@@ -444,7 +444,7 @@ export function RichEditor({
         }),
         TaskList,
         TaskItem.configure({ nested: true }),
-        Table.configure({ resizable: false }),
+        Table.configure({ resizable: true, cellMinWidth: 96 }),
         TableRow,
         TableHeader,
         TableCell,
@@ -2130,49 +2130,90 @@ export function RichEditor({
             <Table2 size={13} />
             {tx("Tabelle", "Table")}
           </span>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.chain().focus().addRowAfter().run()}
-          >
-            {tx("+ Zeile", "+ Row")}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.chain().focus().deleteRow().run()}
-          >
-            {tx("− Zeile", "− Row")}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.chain().focus().addColumnAfter().run()}
-          >
-            {tx("+ Spalte", "+ Col")}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.chain().focus().deleteColumn().run()}
-          >
-            {tx("− Spalte", "− Col")}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.chain().focus().toggleHeaderRow().run()}
-          >
-            {tx("Kopfzeile", "Header")}
-          </button>
+          <div className="editor-table-bar-group">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().addRowBefore().run()}
+              title={tx("Zeile oberhalb einfügen", "Insert row above")}
+            >
+              {tx("↑ +Zeile", "↑ +Row")}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().addRowAfter().run()}
+              title={tx("Zeile unterhalb einfügen", "Insert row below")}
+            >
+              {tx("↓ +Zeile", "↓ +Row")}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().deleteRow().run()}
+              title={tx("Aktuelle Zeile entfernen", "Delete current row")}
+            >
+              {tx("− Zeile", "− Row")}
+            </button>
+          </div>
+          <span className="toolbar-sep" />
+          <div className="editor-table-bar-group">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().addColumnBefore().run()}
+              title={tx("Spalte links einfügen", "Insert column left")}
+            >
+              {tx("← +Spalte", "← +Col")}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().addColumnAfter().run()}
+              title={tx("Spalte rechts einfügen", "Insert column right")}
+            >
+              {tx("→ +Spalte", "→ +Col")}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().deleteColumn().run()}
+              title={tx("Aktuelle Spalte entfernen", "Delete current column")}
+            >
+              {tx("− Spalte", "− Col")}
+            </button>
+          </div>
+          <span className="toolbar-sep" />
+          <div className="editor-table-bar-group">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().toggleHeaderRow().run()}
+              title={tx("Erste Zeile als Kopfzeile umschalten", "Toggle header row")}
+            >
+              {tx("Kopfzeile", "Header")}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().mergeOrSplit().run()}
+              title={tx("Markierte Zellen verbinden oder verbundene Zelle teilen", "Merge selected cells or split merged cell")}
+            >
+              {tx("Verbinden/Teilen", "Merge/Split")}
+            </button>
+          </div>
           <button
             type="button"
             className="btn btn-sm btn-danger"
+            style={{ marginInlineStart: "auto" }}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => editor.chain().focus().deleteTable().run()}
           >

@@ -8161,45 +8161,111 @@ button.assistant-action-chip:hover {
   background: color-mix(in srgb, var(--accent-soft) 35%, var(--bg-subtle));
 }
 
+.editor-table-bar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
 .editor-table-bar-label {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
   font-size: 0.76rem;
-  font-weight: 600;
-  color: var(--text-muted);
-  margin-inline-end: 0.2rem;
+  font-weight: 650;
+  color: var(--accent);
+  margin-inline-end: 0.15rem;
+}
+
+/* TipTap tableWrapper (enabled by resizable: true) + Read-Only wrap */
+.tiptap-wrap .ProseMirror .tableWrapper,
+.journal-ro-table-wrap {
+  margin: 0.85rem 0;
+  overflow-x: auto;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong, var(--border));
+  background: var(--bg-elevated);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
 }
 
 .tiptap-wrap .ProseMirror table,
 .journal-ro-table {
   width: 100%;
-  border-collapse: collapse;
-  table-layout: auto;
-  margin: 0.75rem 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  margin: 0;
   font-size: 0.9rem;
+  line-height: 1.48;
+  background: var(--bg-elevated);
+}
+
+/* Fallback if a table renders without .tableWrapper */
+.tiptap-wrap .ProseMirror > table {
+  margin: 0.85rem 0;
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: var(--radius-md);
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
 }
 
 .tiptap-wrap .ProseMirror th,
 .tiptap-wrap .ProseMirror td,
 .journal-ro-table th,
 .journal-ro-table td {
-  border: 1px solid var(--border);
-  padding: 0.48rem 0.65rem;
+  border-inline-end: 1px solid var(--border);
+  border-block-end: 1px solid var(--border);
+  padding: 0.56rem 0.78rem;
   text-align: start;
   vertical-align: top;
-  min-inline-size: 72px;
+  min-inline-size: 96px;
   position: relative;
+  word-break: break-word;
+  transition: background-color 110ms ease;
+}
+
+.tiptap-wrap .ProseMirror tr > th:last-child,
+.tiptap-wrap .ProseMirror tr > td:last-child,
+.journal-ro-table tr > th:last-child,
+.journal-ro-table tr > td:last-child {
+  border-inline-end: none;
+}
+
+.tiptap-wrap .ProseMirror tbody > tr:last-child > td,
+.tiptap-wrap .ProseMirror tbody > tr:last-child > th,
+.journal-ro-table tbody > tr:last-child > td,
+.journal-ro-table tbody > tr:last-child > th {
+  border-block-end: none;
 }
 
 .tiptap-wrap .ProseMirror th,
 .journal-ro-table th {
-  background: var(--bg-subtle);
-  font-weight: 600;
+  background: color-mix(in srgb, var(--bg-subtle) 88%, var(--bg-elevated));
+  border-block-end: 1.5px solid var(--border-strong, var(--border));
+  font-weight: 650;
+  font-size: 0.84rem;
+  letter-spacing: 0.01em;
   color: var(--text);
+  min-block-size: 2.3rem;
+}
+
+/* Subtle zebra striping & row hover for high scanability */
+.tiptap-wrap .ProseMirror tbody > tr:nth-child(even) > td,
+.journal-ro-table tbody > tr:nth-child(even) > td {
+  background: color-mix(in srgb, var(--bg-subtle) 38%, var(--bg-elevated));
+}
+
+.tiptap-wrap .ProseMirror tbody > tr:hover > td,
+.journal-ro-table tbody > tr:hover > td {
+  background: color-mix(in srgb, var(--accent-soft) 32%, var(--bg-elevated));
+}
+
+/* Crisp active-cell highlight when editing */
+.tiptap-wrap .ProseMirror td:focus-within,
+.tiptap-wrap .ProseMirror th:focus-within {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent-soft) 24%, var(--bg-elevated));
+  z-index: 1;
 }
 
 .tiptap-wrap .ProseMirror td p,
@@ -8207,17 +8273,35 @@ button.assistant-action-chip:hover {
   margin: 0;
 }
 
+.tiptap-wrap .ProseMirror td p + p,
+.tiptap-wrap .ProseMirror th p + p {
+  margin-block-start: 0.35rem;
+}
+
 .tiptap-wrap .ProseMirror .selectedCell::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
   pointer-events: none;
+  z-index: 2;
 }
 
-.journal-ro-table-wrap {
-  overflow-x: auto;
-  margin: 0.5rem 0;
+/* Draggable column resize handle */
+.tiptap-wrap .ProseMirror .column-resize-handle {
+  position: absolute;
+  inset-inline-end: -2px;
+  inset-block: 0;
+  inline-size: 4px;
+  background: var(--accent);
+  opacity: 0.8;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.tiptap-wrap .ProseMirror.resize-cursor {
+  cursor: col-resize;
 }
 
 /* Collapsible Toggle Block */
