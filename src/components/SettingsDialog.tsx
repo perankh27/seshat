@@ -1,16 +1,22 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertCircle,
   Calendar,
   Check,
   Loader2,
   PlugZap,
+  RefreshCw,
   Sparkles,
   Trash2,
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import type { IntegrationTestResult, PublicServerSettings } from "../types";
+import type {
+  AiModelOption,
+  IntegrationTestResult,
+  PublicServerSettings,
+  UpdateServerSettingsInput,
+} from "../types";
 import { ModalDialog } from "./ModalDialog";
 
 interface SettingsDialogProps {
@@ -21,9 +27,19 @@ interface SettingsDialogProps {
 
 type SettingsTab = "ai" | "caldav";
 
+const CUSTOM_MODEL_SENTINEL = "__custom__";
+
 const AI_PROVIDER_PRESETS: Record<
   string,
-  { labelDe: string; labelEn: string; defaultModel: string; defaultBaseUrl: string; needsKey: boolean; showBaseUrl: boolean }
+  {
+    labelDe: string;
+    labelEn: string;
+    defaultModel: string;
+    defaultBaseUrl: string;
+    needsKey: boolean;
+    showBaseUrl: boolean;
+    models: AiModelOption[];
+  }
 > = {
   gemini: {
     labelDe: "Google Gemini API",
@@ -32,6 +48,16 @@ const AI_PROVIDER_PRESETS: Record<
     defaultBaseUrl: "",
     needsKey: true,
     showBaseUrl: false,
+    models: [
+      { id: "gemini-4-helium", label: "Gemini 4 Helium (Empfohlen · schnell & stark)" },
+      { id: "gemini-4-neon", label: "Gemini 4 Neon (Flaggschiff · tiefes Reasoning)" },
+      { id: "gemini-4-carbon", label: "Gemini 4 Carbon (Frontier)" },
+      { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash (schnell & modern)" },
+      { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
+      { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (ultra-günstig / Free Tier)" },
+      { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+      { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+    ],
   },
   openai: {
     labelDe: "OpenAI (ChatGPT API)",
@@ -40,6 +66,13 @@ const AI_PROVIDER_PRESETS: Record<
     defaultBaseUrl: "https://api.openai.com/v1",
     needsKey: true,
     showBaseUrl: true,
+    models: [
+      { id: "gpt-4o-mini", label: "GPT-4o mini (schnell & günstig)" },
+      { id: "gpt-4o", label: "GPT-4o" },
+      { id: "gpt-4.1-mini", label: "GPT-4.1 mini" },
+      { id: "gpt-4.1", label: "GPT-4.1" },
+      { id: "o3-mini", label: "o3-mini (Reasoning)" },
+    ],
   },
   openrouter: {
     labelDe: "OpenRouter (alle Modelle)",
@@ -48,6 +81,12 @@ const AI_PROVIDER_PRESETS: Record<
     defaultBaseUrl: "https://openrouter.ai/api/v1",
     needsKey: true,
     showBaseUrl: true,
+    models: [
+      { id: "google/gemini-2.5-flash", label: "Gemini 2.5 Flash (OpenRouter)" },
+      { id: "google/gemini-2.5-pro", label: "Gemini 2.5 Pro (OpenRouter)" },
+      { id: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4 (OpenRouter)" },
+      { id: "openai/gpt-4o-mini", label: "GPT-4o mini (OpenRouter)" },
+    ],
   },
   ollama: {
     labelDe: "Ollama (lokal & privat)",
@@ -56,6 +95,12 @@ const AI_PROVIDER_PRESETS: Record<
     defaultBaseUrl: "http://localhost:11434/v1",
     needsKey: false,
     showBaseUrl: true,
+    models: [
+      { id: "llama3.2", label: "Llama 3.2" },
+      { id: "qwen2.5", label: "Qwen 2.5" },
+      { id: "gemma3", label: "Gemma 3" },
+      { id: "mistral", label: "Mistral" },
+    ],
   },
   anthropic: {
     labelDe: "Anthropic Claude API",
@@ -64,6 +109,11 @@ const AI_PROVIDER_PRESETS: Record<
     defaultBaseUrl: "https://api.anthropic.com",
     needsKey: true,
     showBaseUrl: false,
+    models: [
+      { id: "claude-sonnet-4-20250514", label: "Claude Sonnet 4" },
+      { id: "claude-3-7-sonnet-latest", label: "Claude 3.7 Sonnet" },
+      { id: "claude-3-5-haiku-latest", label: "Claude 3.5 Haiku (schnell)" },
+    ],
   },
   custom: {
     labelDe: "Benutzerdefiniert (OpenAI-kompatibel)",
@@ -72,6 +122,7 @@ const AI_PROVIDER_PRESETS: Record<
     defaultBaseUrl: "",
     needsKey: false,
     showBaseUrl: true,
+    models: [],
   },
 };
 
@@ -92,6 +143,9 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
   const [aiBaseUrl, setAiBaseUrl] = useState("");
   const [aiApiKey, setAiApiKey] = useState("");
   const [clearAiKey, setClearAiKey] = useState(false);
+  const [liveModels, setLiveModels] = useState<AiModelOption[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [customModelMode, setCustomModelMode] = useState(false);
 
   // CalDAV fields
   const [calMode, setCalMode] = useState<"nextcloud" | "custom">("nextcloud");
@@ -152,12 +206,44 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
 
   const handleProviderChange = (nextProvider: string) => {
     setAiProvider(nextProvider);
+    setLiveModels([]);
+    setCustomModelMode(nextProvider === "custom");
     const preset = AI_PROVIDER_PRESETS[nextProvider];
     if (preset) {
       setAiModel(preset.defaultModel);
       setAiBaseUrl(preset.defaultBaseUrl);
     }
     setTestResult(null);
+  };
+
+  const buildDraftPayload = (): UpdateServerSettingsInput => {
+    const intervalNum = Math.max(30, Number.parseInt(calSyncInterval, 10) || 900);
+    return {
+      ai: {
+        provider: aiProvider,
+        model: aiModel.trim(),
+        baseUrl: aiBaseUrl.trim(),
+        apiKey: aiApiKey.trim() || undefined,
+        clearApiKey: clearAiKey,
+      },
+      caldav: {
+        mode: calMode,
+        baseUrl: calBaseUrl.trim(),
+        publicUrl: calPublicUrl.trim(),
+        username: calUsername.trim(),
+        password: calPassword.trim() || undefined,
+        clearPassword: clearCalPassword,
+        calendar: calCalendar.trim(),
+        calendarLabel: calCalendarLabel.trim(),
+        tasksCalendar: calTasksCalendar.trim(),
+        eventsCalendarUrl: calEventsUrl.trim(),
+        tasksCalendarUrl: calTasksUrl.trim(),
+        webTasksUrl: calWebTasksUrl.trim(),
+        webCalendarUrl: calWebCalendarUrl.trim(),
+        seshatPublicUrl: calSeshatPublicUrl.trim(),
+        syncIntervalSecs: intervalNum,
+      },
+    };
   };
 
   const handleSave = async (e: FormEvent) => {
@@ -168,33 +254,7 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     setSaveNotice(null);
     setTestResult(null);
     try {
-      const intervalNum = Math.max(30, Number.parseInt(calSyncInterval, 10) || 900);
-      const updated = await api.updateServerSettings({
-        ai: {
-          provider: aiProvider,
-          model: aiModel.trim(),
-          baseUrl: aiBaseUrl.trim(),
-          apiKey: aiApiKey.trim() || undefined,
-          clearApiKey: clearAiKey,
-        },
-        caldav: {
-          mode: calMode,
-          baseUrl: calBaseUrl.trim(),
-          publicUrl: calPublicUrl.trim(),
-          username: calUsername.trim(),
-          password: calPassword.trim() || undefined,
-          clearPassword: clearCalPassword,
-          calendar: calCalendar.trim(),
-          calendarLabel: calCalendarLabel.trim(),
-          tasksCalendar: calTasksCalendar.trim(),
-          eventsCalendarUrl: calEventsUrl.trim(),
-          tasksCalendarUrl: calTasksUrl.trim(),
-          webTasksUrl: calWebTasksUrl.trim(),
-          webCalendarUrl: calWebCalendarUrl.trim(),
-          seshatPublicUrl: calSeshatPublicUrl.trim(),
-          syncIntervalSecs: intervalNum,
-        },
-      });
+      const updated = await api.updateServerSettings(buildDraftPayload());
       hydrateFromServer(updated);
       setSaveNotice(tx("Einstellungen auf dem Server gespeichert.", "Settings saved on server."));
       onSaved?.();
@@ -210,7 +270,7 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     setError(null);
     setTestResult(null);
     try {
-      const res = await api.testServerIntegration(kind);
+      const res = await api.testServerIntegration(kind, buildDraftPayload());
       setTestResult(res);
     } catch (err) {
       setTestResult({
@@ -222,7 +282,48 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     }
   };
 
+  const handleFetchModels = async () => {
+    if (loadingModels) return;
+    setLoadingModels(true);
+    setError(null);
+    try {
+      const models = await api.listAiModels(buildDraftPayload());
+      setLiveModels(models);
+      if (models.length > 0 && customModelMode && models.some((m) => m.id === aiModel.trim())) {
+        setCustomModelMode(false);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
   const activePreset = AI_PROVIDER_PRESETS[aiProvider] ?? AI_PROVIDER_PRESETS.gemini;
+
+  const modelOptions = useMemo(() => {
+    const merged: AiModelOption[] = [];
+    const seen = new Set<string>();
+    for (const m of activePreset.models) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        merged.push(m);
+      }
+    }
+    for (const m of liveModels) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        merged.push(m);
+      }
+    }
+    return merged;
+  }, [activePreset.models, liveModels]);
+
+  const trimmedModel = aiModel.trim();
+  const isModelInOptions =
+    trimmedModel === "" || modelOptions.some((m) => m.id === trimmedModel);
+  const showCustomModelInput =
+    customModelMode || modelOptions.length === 0 || !isModelInOptions;
 
   return (
     <ModalDialog
@@ -312,14 +413,83 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
               </div>
 
               <div className="field">
-                <label htmlFor="set-ai-model">{tx("Modell", "Model")}</label>
-                <input
-                  id="set-ai-model"
-                  className="input"
-                  value={aiModel}
-                  onChange={(e) => setAiModel(e.target.value)}
-                  placeholder={activePreset.defaultModel}
-                />
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem" }}>
+                  <label htmlFor="set-ai-model">{tx("Modell", "Model")}</label>
+                  <button
+                    type="button"
+                    className="link-btn"
+                    disabled={loadingModels}
+                    onClick={handleFetchModels}
+                    title={tx(
+                      "Verfügbare Modelle live vom Anbieter laden",
+                      "Load available models live from provider",
+                    )}
+                    style={{ display: "inline-flex", alignItems: "center", gap: "0.25rem", fontSize: "0.75rem" }}
+                  >
+                    <RefreshCw size={12} className={loadingModels ? "spin" : undefined} />
+                    <span>
+                      {loadingModels
+                        ? tx("Lädt…", "Loading…")
+                        : liveModels.length > 0
+                          ? tx(`Alle geladen (${modelOptions.length})`, `Loaded (${modelOptions.length})`)
+                          : tx("Live-Liste laden", "Load live list")}
+                    </span>
+                  </button>
+                </div>
+                {showCustomModelInput ? (
+                  <div style={{ display: "flex", gap: "0.35rem" }}>
+                    <input
+                      id="set-ai-model"
+                      className="input"
+                      style={{ flex: 1, minInlineSize: 0 }}
+                      value={aiModel}
+                      onChange={(e) => {
+                        setAiModel(e.target.value);
+                        setTestResult(null);
+                      }}
+                      placeholder={activePreset.defaultModel}
+                    />
+                    {modelOptions.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          setCustomModelMode(false);
+                          if (!modelOptions.some((m) => m.id === aiModel.trim())) {
+                            setAiModel(modelOptions[0].id);
+                            setTestResult(null);
+                          }
+                        }}
+                      >
+                        {tx("Liste", "List")}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <select
+                    id="set-ai-model"
+                    className="select"
+                    value={trimmedModel || activePreset.defaultModel}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (next === CUSTOM_MODEL_SENTINEL) {
+                        setCustomModelMode(true);
+                        return;
+                      }
+                      setAiModel(next);
+                      setTestResult(null);
+                    }}
+                  >
+                    {modelOptions.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_MODEL_SENTINEL}>
+                      {tx("✏️ Eigenes Modell eingeben…", "✏️ Enter custom model…")}
+                    </option>
+                  </select>
+                )}
               </div>
 
               <div className="field">

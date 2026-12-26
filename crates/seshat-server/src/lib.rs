@@ -327,6 +327,10 @@ pub fn build_router(state: ServerState) -> Router {
             post(web_test_ai_settings_handler),
         )
         .route(
+            "/api/v1/web/settings/ai-models",
+            post(web_list_ai_models_handler),
+        )
+        .route(
             "/api/v1/web/settings/test-caldav",
             post(web_test_caldav_settings_handler),
         );
@@ -1833,14 +1837,31 @@ async fn web_update_settings_handler(
     (StatusCode::OK, Json(pub_settings)).into_response()
 }
 
+fn resolve_settings_with_draft(
+    state: &ServerState,
+    draft: Option<settings::UpdateServerSettingsInput>,
+) -> settings::StoredServerSettings {
+    let mut snapshot = state
+        .settings
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if let Some(input) = draft {
+        settings::apply_update(&mut snapshot, input);
+    }
+    snapshot
+}
+
 async fn web_test_ai_settings_handler(
     State(state): State<ServerState>,
     headers: HeaderMap,
+    body: Option<Json<settings::UpdateServerSettingsInput>>,
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers, None) {
         return resp;
     }
-    let Some(cfg) = assistant::AssistantConfig::resolve_from_state(&state) else {
+    let effective = resolve_settings_with_draft(&state, body.map(|Json(v)| v));
+    let Some(cfg) = assistant::AssistantConfig::resolve(&effective) else {
         return (
             StatusCode::OK,
             Json(settings::IntegrationTestResult {
@@ -1854,14 +1875,37 @@ async fn web_test_ai_settings_handler(
     (StatusCode::OK, Json(res)).into_response()
 }
 
-async fn web_test_caldav_settings_handler(
+async fn web_list_ai_models_handler(
     State(state): State<ServerState>,
     headers: HeaderMap,
+    body: Option<Json<settings::UpdateServerSettingsInput>>,
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers, None) {
         return resp;
     }
-    let Some(cfg) = nextcloud_caldav::NextcloudCaldavConfig::resolve_from_state(&state) else {
+    let effective = resolve_settings_with_draft(&state, body.map(|Json(v)| v));
+    let Some(cfg) = assistant::AssistantConfig::resolve(&effective) else {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "Bitte zuerst Anbieter und API-Key (bzw. Ollama-URL) angeben.",
+        );
+    };
+    match assistant::list_available_models(&cfg).await {
+        Ok(models) => (StatusCode::OK, Json(models)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_test_caldav_settings_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    body: Option<Json<settings::UpdateServerSettingsInput>>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let effective = resolve_settings_with_draft(&state, body.map(|Json(v)| v));
+    let Some(cfg) = nextcloud_caldav::NextcloudCaldavConfig::resolve(&effective) else {
         return (
             StatusCode::OK,
             Json(settings::IntegrationTestResult {

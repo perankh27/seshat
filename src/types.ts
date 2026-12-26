@@ -552,6 +552,11 @@ export interface IntegrationTestResult {
   message: string;
 }
 
+export interface AiModelOption {
+  id: string;
+  label: string;
+}
+
 export interface AnytypeTypeSummary {
   anytypeId: string;
   name: string;

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getLocale, tx } from "./i18n";
 import type {
   AddAttachmentInput,
+  AiModelOption,
   AnytypeImportInput,
   AnytypeImportResult,
   AnytypePreview,
@@ -761,13 +762,32 @@ export const api = {
     return invoke<PublicServerSettings>("update_server_settings", { payload });
   },
 
-  testServerIntegration(kind: "ai" | "caldav"): Promise<IntegrationTestResult> {
+  testServerIntegration(
+    kind: "ai" | "caldav",
+    draft?: UpdateServerSettingsInput,
+  ): Promise<IntegrationTestResult> {
     if (!isTauriRuntime()) {
       return webFetch<IntegrationTestResult>(
         kind === "ai" ? "/api/v1/web/settings/test-ai" : "/api/v1/web/settings/test-caldav",
-        { method: "POST" },
+        {
+          method: "POST",
+          body: draft ? JSON.stringify(draft) : undefined,
+        },
       );
     }
-    return invoke<IntegrationTestResult>("test_server_integration", { kind });
+    return invoke<IntegrationTestResult>("test_server_integration", {
+      kind,
+      draft: draft ?? null,
+    });
+  },
+
+  listAiModels(draft?: UpdateServerSettingsInput): Promise<AiModelOption[]> {
+    if (!isTauriRuntime()) {
+      return webFetch<AiModelOption[]>("/api/v1/web/settings/ai-models", {
+        method: "POST",
+        body: draft ? JSON.stringify(draft) : undefined,
+      });
+    }
+    return invoke<AiModelOption[]>("list_ai_models", { draft: draft ?? null });
   },
 };

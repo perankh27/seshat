@@ -739,9 +739,21 @@ pub async fn update_server_settings(
 pub async fn test_server_integration(
     state: State<'_, AppState>,
     kind: String,
+    draft: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     let cfg = lock_db(&state)?
         .get_sync_config()
         .map_err(|e| e.to_string())?;
-    sync_client::test_server_integration(&cfg, &kind).await
+    sync_client::test_server_integration(&cfg, &kind, draft.as_ref()).await
+}
+
+#[tauri::command]
+pub async fn list_ai_models(
+    state: State<'_, AppState>,
+    draft: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::list_ai_models(&cfg, draft.as_ref()).await
 }

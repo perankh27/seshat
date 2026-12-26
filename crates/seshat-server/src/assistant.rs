@@ -545,6 +545,159 @@ fn build_system_instruction(req: &AssistantChatRequest) -> String {
     prompt
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiModelOption {
+    pub id: String,
+    pub label: String,
+}
+
+pub async fn list_available_models(cfg: &AssistantConfig) -> Result<Vec<AiModelOption>, String> {
+    let client = Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("HTTP-Client Fehler: {e}"))?;
+
+    match cfg.kind {
+        AiProviderKind::Gemini => {
+            let url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100";
+            let resp = client
+                .get(url)
+                .header("x-goog-api-key", &cfg.api_key)
+                .send()
+                .await
+                .map_err(|e| format!("Gemini Modelle nicht abrufbar: {e}"))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("Gemini HTTP {status}: {}", text.chars().take(180).collect::<String>()));
+            }
+            let parsed: JsonValue =
+                serde_json::from_str(&text).map_err(|e| format!("Ungültige JSON-Antwort: {e}"))?;
+            let mut out = Vec::new();
+            if let Some(arr) = parsed.get("models").and_then(|v| v.as_array()) {
+                for m in arr {
+                    let methods = m
+                        .get("supportedGenerationMethods")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>())
+                        .unwrap_or_default();
+                    if !methods.iter().any(|s| *s == "generateContent") {
+                        continue;
+                    }
+                    let id = m
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim_start_matches("models/")
+                        .to_string();
+                    let low = id.to_lowercase();
+                    if !low.contains("gemini")
+                        || low.contains("tts")
+                        || low.contains("image")
+                        || low.contains("transcribe")
+                        || low.contains("robotics")
+                        || low.contains("computer-use")
+                        || low.contains("nano-banana")
+                        || low.contains("embedding")
+                    {
+                        continue;
+                    }
+                    let display = m
+                        .get("displayName")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&id)
+                        .trim()
+                        .to_string();
+                    out.push(AiModelOption {
+                        id: id.clone(),
+                        label: if display.is_empty() || display == id {
+                            id
+                        } else {
+                            format!("{display} ({id})")
+                        },
+                    });
+                }
+            }
+            out.reverse();
+            Ok(out)
+        }
+        AiProviderKind::Anthropic => {
+            let url = format!("{}/v1/models", cfg.base_url.trim_end_matches('/'));
+            let resp = client
+                .get(&url)
+                .header("x-api-key", &cfg.api_key)
+                .header("anthropic-version", "2023-06-01")
+                .send()
+                .await
+                .map_err(|e| format!("Anthropic Modelle nicht abrufbar: {e}"))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("Anthropic HTTP {status}"));
+            }
+            let parsed: JsonValue =
+                serde_json::from_str(&text).map_err(|e| format!("Ungültige JSON-Antwort: {e}"))?;
+            let mut out = Vec::new();
+            if let Some(arr) = parsed.get("data").and_then(|v| v.as_array()) {
+                for m in arr {
+                    if let Some(id) = m.get("id").and_then(|v| v.as_str()) {
+                        let display = m
+                            .get("display_name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(id);
+                        out.push(AiModelOption {
+                            id: id.to_string(),
+                            label: if display == id {
+                                id.to_string()
+                            } else {
+                                format!("{display} ({id})")
+                            },
+                        });
+                    }
+                }
+            }
+            Ok(out)
+        }
+        AiProviderKind::OpenAiCompatible => {
+            let url = format!("{}/models", cfg.base_url.trim_end_matches('/'));
+            let mut req = client.get(&url);
+            if !cfg.api_key.is_empty() {
+                req = req.bearer_auth(&cfg.api_key);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("Modelle nicht abrufbar: {e}"))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("HTTP {status}"));
+            }
+            let parsed: JsonValue =
+                serde_json::from_str(&text).map_err(|e| format!("Ungültige JSON-Antwort: {e}"))?;
+            let mut out = Vec::new();
+            if let Some(arr) = parsed.get("data").and_then(|v| v.as_array()) {
+                for m in arr.iter().take(120) {
+                    if let Some(id) = m.get("id").and_then(|v| v.as_str()) {
+                        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+                        out.push(AiModelOption {
+                            id: id.to_string(),
+                            label: if name == id {
+                                id.to_string()
+                            } else {
+                                format!("{name} ({id})")
+                            },
+                        });
+                    }
+                }
+            }
+            out.sort_by(|a, b| a.id.cmp(&b.id));
+            Ok(out)
+        }
+    }
+}
+
 pub async fn test_connection(cfg: &AssistantConfig) -> IntegrationTestResult {
     let client = match Client::builder().timeout(Duration::from_secs(20)).build() {
         Ok(c) => c,

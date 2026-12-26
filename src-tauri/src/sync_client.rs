@@ -966,6 +966,7 @@ pub async fn update_server_settings(
 pub async fn test_server_integration(
     cfg: &SyncConfig,
     kind: &str,
+    draft: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     let endpoint = resolve_endpoint(cfg).await?;
     let token = cfg.token.trim();
@@ -977,17 +978,51 @@ pub async fn test_server_integration(
     } else {
         "/api/v1/web/settings/test-caldav"
     };
-    let client = http_client(25)?;
+    let client = http_client(30)?;
     let url = format!("{endpoint}{path}");
-    let resp = client
-        .post(&url)
-        .bearer_auth(token)
+    let mut req = client.post(&url).bearer_auth(token);
+    if let Some(payload) = draft {
+        req = req.json(payload);
+    }
+    let resp = req
         .send()
         .await
         .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
+        return Err(format!("Server-Fehler (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn list_ai_models(
+    cfg: &SyncConfig,
+    draft: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(25)?;
+    let url = format!("{endpoint}/api/v1/web/settings/ai-models");
+    let mut req = client.post(&url).bearer_auth(token);
+    if let Some(payload) = draft {
+        req = req.json(payload);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
         return Err(format!("Server-Fehler (HTTP {status})"));
     }
     serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))

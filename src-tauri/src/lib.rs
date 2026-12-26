@@ -118,6 +118,7 @@ pub fn run() {
             commands::get_server_settings,
             commands::update_server_settings,
             commands::test_server_integration,
+            commands::list_ai_models,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Seshat");
