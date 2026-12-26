@@ -1,6 +1,6 @@
 [package]
 name = "seshat-core"
-version = "0.1.35"
+version = "0.2.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 description = "Local-first bitemporal object & fact engine for Seshat"
