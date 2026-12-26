@@ -16,6 +16,7 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  History,
   Loader2,
   Paperclip,
   Pencil,
@@ -33,6 +34,7 @@ import type {
   JournalNoteEntry,
 } from "../types";
 import { toLocalDayKey } from "../utils/format";
+import { NoteHistoryDialog } from "./NoteHistoryDialog";
 import { hasMeaningfulNoteContent, ReadOnlyDocView } from "./ReadOnlyDocView";
 import { RichEditor } from "./RichEditor";
 
@@ -103,6 +105,7 @@ interface JournalStreamViewProps {
   onSelectEntity: (entityId: string) => void;
   onEnsureJournalDay: (dayKey: string) => Promise<Entity | null>;
   onSaveEntityDoc: (entityId: string, docJson: Record<string, unknown>) => Promise<void>;
+  onRevisionRestored?: (entity: Entity) => Promise<void>;
   onAddAttachment: (input: AddAttachmentInput) => Promise<AttachmentMeta>;
   onQuickCreateEntity?: (
     title: string,
@@ -123,6 +126,7 @@ export function JournalStreamView({
   onSelectEntity,
   onEnsureJournalDay,
   onSaveEntityDoc,
+  onRevisionRestored,
   onAddAttachment,
   onQuickCreateEntity,
   onOpenTasksTab,
@@ -146,7 +150,16 @@ export function JournalStreamView({
   const [streamFindQuery, setStreamFindQuery] = useState("");
   const [streamFindIdx, setStreamFindIdx] = useState(0);
   const [streamFindFocusTick, setStreamFindFocusTick] = useState(0);
+  const [historyTarget, setHistoryTarget] = useState<{
+    entityId: string;
+    title: string;
+    icon: string;
+  } | null>(null);
+  const [docOverrides, setDocOverrides] = useState<
+    Record<string, { tick: number; docJson: Record<string, unknown> }>
+  >({});
   const streamFindInputRef = useRef<HTMLInputElement | null>(null);
+  const flushActiveSaveRef = useRef<(() => Promise<void>) | null>(null);
   const lastFindTickRef = useRef(findInNoteTick);
 
   const todayKey = toLocalDayKey(new Date());
@@ -798,6 +811,30 @@ export function JournalStreamView({
                       <button
                         type="button"
                         className="icon-btn"
+                        onClick={() => {
+                          Promise.resolve(
+                            isActive ? flushActiveSaveRef.current?.() : undefined,
+                          )
+                            .catch(() => {})
+                            .finally(() =>
+                              setHistoryTarget({
+                                entityId: entry.entityId,
+                                title: entry.title,
+                                icon: entry.icon,
+                              }),
+                            );
+                        }}
+                        title={tx("Änderungshistorie & frühere Versionen dieses Tages", "Revision history & previous versions of this day")}
+                        aria-label={tx("Änderungshistorie", "Revision history")}
+                      >
+                        <History size={13} />
+                      </button>
+                    )}
+
+                    {entry && (
+                      <button
+                        type="button"
+                        className="icon-btn"
                         onClick={() => onSelectEntity(entry.entityId)}
                         title={tx("Vollansicht öffnen (Bilder, Eigenschaften, Backlinks)", "Open full view (media, properties, backlinks)")}
                         aria-label={tx("Vollansicht öffnen", "Open full view")}
@@ -818,6 +855,19 @@ export function JournalStreamView({
                       autoFocus={autoFocusActive}
                       className="journal-stream-editor"
                       onSaveDoc={(doc) => handleSaveDayDoc(entry.entityId, doc)}
+                      flushSaveRef={flushActiveSaveRef}
+                      externalDocOverride={docOverrides[entry.entityId] ?? null}
+                      onOpenHistory={() => {
+                        Promise.resolve(flushActiveSaveRef.current?.())
+                          .catch(() => {})
+                          .finally(() =>
+                            setHistoryTarget({
+                              entityId: entry.entityId,
+                              title: entry.title,
+                              icon: entry.icon,
+                            }),
+                          );
+                      }}
                       onSelectEntity={onSelectEntity}
                       onQuickCreateEntity={onQuickCreateEntity}
                       onUploadInlineImage={(file, dataBase64) =>
@@ -887,6 +937,33 @@ export function JournalStreamView({
 
           {newestFirst && loadOlderButton}
         </div>
+      )}
+
+      {historyTarget && (
+        <NoteHistoryDialog
+          open={Boolean(historyTarget)}
+          entityId={historyTarget.entityId}
+          entityTitle={historyTarget.title}
+          entityIcon={historyTarget.icon}
+          onClose={() => setHistoryTarget(null)}
+          onSelectEntity={onSelectEntity}
+          onRestored={(restored) => {
+            localSavedDocsRef.current.set(restored.id, {
+              docJson: restored.docJson,
+              savedAt: Date.now(),
+            });
+            setNotes((prev) =>
+              prev.map((n) =>
+                n.entityId === restored.id ? { ...n, docJson: restored.docJson } : n,
+              ),
+            );
+            setDocOverrides((prev) => ({
+              ...prev,
+              [restored.id]: { tick: Date.now(), docJson: restored.docJson },
+            }));
+            onRevisionRestored?.(restored).catch(() => {});
+          }}
+        />
       )}
     </div>
   );

@@ -6765,6 +6765,292 @@ dialog::backdrop {
   border: 1px solid var(--border);
 }
 
+/* ==================== Note Revision History & Diff Modal ==================== */
+.note-history-dialog {
+  inline-size: min(980px, 95vw);
+  max-block-size: min(86dvh, 780px);
+}
+
+.note-history-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  min-block-size: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  padding: 0.85rem 1rem 1rem;
+}
+
+.note-history-split {
+  display: grid;
+  grid-template-columns: minmax(225px, 280px) minmax(0, 1fr);
+  gap: 0.85rem;
+  min-block-size: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.note-history-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-block-size: 0;
+  border-inline-end: 1px solid var(--border);
+  padding-inline-end: 0.75rem;
+}
+
+.note-history-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.note-history-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.note-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  overflow-y: auto;
+  min-block-size: 0;
+  padding-inline-end: 0.15rem;
+}
+
+.note-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  text-align: start;
+  padding: 0.5rem 0.6rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.note-history-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.note-history-item[data-selected="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.note-history-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+}
+
+.note-history-item-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.77rem;
+  font-weight: 600;
+  font-family: var(--font-mono);
+}
+
+.note-history-badge-current {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 0.05rem 0.38rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.note-history-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.note-history-delta {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 0.72rem;
+  padding: 0.04rem 0.36rem;
+  border-radius: 999px;
+}
+
+.note-history-delta[data-tone="add"] {
+  background: color-mix(in srgb, #16a34a 14%, transparent);
+  color: #15803d;
+}
+
+.note-history-delta[data-tone="del"] {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+
+.note-history-delta[data-tone="zero"] {
+  background: var(--bg-subtle);
+  color: var(--text-faint);
+}
+
+.note-history-device {
+  font-size: 0.68rem;
+  padding: 0.04rem 0.34rem;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-faint);
+}
+
+.note-history-item-title-diff {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.note-history-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+.note-history-viewer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.note-history-mode-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.note-history-diff-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.note-history-viewer-content {
+  flex: 1 1 auto;
+  min-block-size: 220px;
+  overflow-y: auto;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.note-history-preview-wrap {
+  padding: 0.85rem 1rem;
+}
+
+.note-history-diff-view {
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  padding-block: 0.35rem;
+}
+
+.diff-line {
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr);
+  padding-inline: 0.55rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diff-gutter {
+  user-select: none;
+  opacity: 0.7;
+  font-weight: 700;
+}
+
+.diff-line-add {
+  background: color-mix(in srgb, #16a34a 14%, transparent);
+  color: var(--text);
+}
+
+.diff-line-add .diff-gutter {
+  color: #15803d;
+}
+
+.diff-line-del {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--text);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--danger) 55%, transparent);
+}
+
+.diff-line-del .diff-gutter {
+  color: var(--danger);
+}
+
+.diff-line-same {
+  color: var(--text-muted);
+}
+
+.note-history-viewer-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-block-start: 0.35rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.note-history-foot-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.note-history-title-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+@media (max-width: 760px) {
+  .note-history-split {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(140px, 34%) minmax(0, 1fr);
+  }
+
+  .note-history-sidebar {
+    border-inline-end: none;
+    border-block-end: 1px solid var(--border);
+    padding-inline-end: 0;
+    padding-block-end: 0.55rem;
+  }
+}
+
 /* ==================== Built-in AI Assistant Drawer ==================== */
 .assistant-sparkle-icon {
   color: var(--accent);

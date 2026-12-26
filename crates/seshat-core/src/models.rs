@@ -107,6 +107,24 @@ pub struct Entity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct EntityRevision {
+    pub op_id: String,
+    pub entity_id: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub device_id: String,
+    pub is_current_device: bool,
+    pub title: String,
+    pub icon: String,
+    pub doc_json: JsonValue,
+    pub plain_text: String,
+    pub char_count: usize,
+    pub line_count: usize,
+    pub delta_chars: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EntityRefBadge {
     pub id: String,
     pub title: String,

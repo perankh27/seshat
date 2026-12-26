@@ -4,7 +4,7 @@ use seshat_core::db::SeshatDb;
 use seshat_core::import_anytype::{AnytypeImportInput, AnytypeImportResult, AnytypePreview};
 use seshat_core::models::{
     AddAttachmentInput, AttachmentData, AttachmentMeta, CreateEntityInput, CreatePredicateInput,
-    Entity, EntityDetail, EntityRefBadge, Fact, JournalNoteEntry, PredicateDef,
+    Entity, EntityDetail, EntityRefBadge, EntityRevision, Fact, JournalNoteEntry, PredicateDef,
     QuickCapturePreview, RecordFactInput, SearchHit, TimelineEntry, TimelineFilter,
     UpdateEntityInput, UpdatePredicateInput, WorkspaceOverview, ZipExportResult,
 };
@@ -60,6 +60,29 @@ pub fn update_entity(
 ) -> Result<Entity, String> {
     lock_db(&state)?
         .update_entity(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_entity_revisions(
+    state: State<'_, AppState>,
+    entity_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<EntityRevision>, String> {
+    lock_db(&state)?
+        .list_entity_revisions(&entity_id, limit.unwrap_or(150))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn restore_entity_revision(
+    state: State<'_, AppState>,
+    entity_id: String,
+    op_id: String,
+    restore_title: Option<bool>,
+) -> Result<Entity, String> {
+    lock_db(&state)?
+        .restore_entity_revision(&entity_id, &op_id, restore_title.unwrap_or(false))
         .map_err(|e| e.to_string())
 }
 

@@ -14,6 +14,22 @@ export interface Entity {
   archived: boolean;
 }
 
+export interface EntityRevision {
+  opId: string;
+  entityId: string;
+  createdAt: string;
+  updatedAt: string;
+  deviceId: string;
+  isCurrentDevice: boolean;
+  title: string;
+  icon: string;
+  docJson: Record<string, unknown>;
+  plainText: string;
+  charCount: number;
+  lineCount: number;
+  deltaChars: number;
+}
+
 export interface EntityRefBadge {
   id: string;
   title: string;

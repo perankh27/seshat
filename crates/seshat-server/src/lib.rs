@@ -211,6 +211,14 @@ pub fn build_router(state: ServerState) -> Router {
             post(web_toggle_type_handler),
         )
         .route(
+            "/api/v1/web/entities/{id}/revisions",
+            get(web_list_entity_revisions_handler),
+        )
+        .route(
+            "/api/v1/web/entities/{id}/revisions/restore",
+            post(web_restore_entity_revision_handler),
+        )
+        .route(
             "/api/v1/web/entities/{id}/nextcloud-birthday",
             get(web_get_nextcloud_birthday_handler)
                 .post(web_upsert_nextcloud_birthday_handler)
@@ -625,6 +633,66 @@ async fn web_update_entity_handler(
         view.update_entity(input)
     };
     match updated {
+        Ok(ent) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(ent).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RevisionsQuery {
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreRevisionRequest {
+    op_id: String,
+    #[serde(default)]
+    restore_title: bool,
+}
+
+async fn web_list_entity_revisions_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<RevisionsQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let limit = q.limit.unwrap_or(150);
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.list_entity_revisions(&id, limit) {
+        Ok(revs) => Json(revs).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_restore_entity_revision_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<RestoreRevisionRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let restored = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.restore_entity_revision(&id, &req.op_id, req.restore_title)
+    };
+    match restored {
         Ok(ent) => {
             if let Err(e) = state.flush_web_ops_to_store() {
                 return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);

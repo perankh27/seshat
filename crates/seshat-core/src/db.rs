@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::models::{
     AddAttachmentInput, AttachmentData, AttachmentMeta, BacklinkItem, BacklinkSourceKind,
     CreateEntityInput, CreatePredicateInput, DailyBucket, Entity, EntityDetail, EntityKind,
-    EntityListItem, EntityRefBadge, Fact, PredicateDef, PropertySummary, QuickCapturePreview,
+    EntityListItem, EntityRefBadge, EntityRevision, Fact, PredicateDef, PropertySummary, QuickCapturePreview,
     RecordFactInput, SearchHit, SearchHitKind, SeriesPoint, TemporalMode, TimelineEntry,
     TimelineFilter, UpdateEntityInput, UpdatePredicateInput, ValueType, WorkspaceOverview,
 };
@@ -200,6 +200,12 @@ impl SeshatDb {
                AND TRIM(default_for_type_id) != ''
                AND default_for_type_id IN (SELECT id FROM entities)",
             [],
+        )?;
+        // Partial expression index for fast per-entity note revision history queries over sync_ops
+        self.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_sync_ops_entity_revisions
+                ON sync_ops (json_extract(payload_json, '$.id'), created_at DESC)
+                WHERE json_extract(payload_json, '$.type') = 'upsert_entity';",
         )?;
         Ok(())
     }
@@ -589,6 +595,145 @@ impl SeshatDb {
             color: None,
             doc_json: None,
             archived: Some(archived),
+        })
+    }
+
+    /// Returns deduplicated historical snapshots of an entity's note (`doc_json` / `title`),
+    /// newest first, derived directly from the append-only `sync_ops` log.
+    pub fn list_entity_revisions(
+        &self,
+        entity_id: &str,
+        limit: usize,
+    ) -> Result<Vec<EntityRevision>> {
+        let clamped_limit = limit.clamp(1, 500);
+        let fetch_limit = (clamped_limit.saturating_mul(4)).max(50) as i64;
+        let current_device_id = self.device_id().unwrap_or_default();
+
+        let mut stmt = self.conn.prepare(
+            "SELECT op_id, device_id, payload_json, created_at
+             FROM sync_ops
+             WHERE json_extract(payload_json, '$.type') = 'upsert_entity'
+               AND json_extract(payload_json, '$.id') = ?1
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?2",
+        )?;
+
+        let mut rows = stmt.query(params![entity_id, fetch_limit])?;
+        let mut revisions: Vec<EntityRevision> = Vec::new();
+
+        while let Some(row) = rows.next()? {
+            let op_id: String = row.get(0)?;
+            let device_id: String = row.get(1)?;
+            let payload_str: String = row.get(2)?;
+            let created_at: String = row.get(3)?;
+
+            let Ok(SyncOpPayload::UpsertEntity {
+                id,
+                title,
+                icon,
+                doc_json,
+                updated_at,
+                ..
+            }) = serde_json::from_str::<SyncOpPayload>(&payload_str)
+            else {
+                continue;
+            };
+            if id != entity_id {
+                continue;
+            }
+
+            // Skip consecutive snapshots with identical title & document JSON
+            if let Some(prev) = revisions.last() {
+                if prev.title == title && prev.doc_json == doc_json {
+                    continue;
+                }
+            }
+
+            let plain_text = extract_doc_text(&doc_json);
+            let char_count = plain_text.chars().count();
+            let line_count = if plain_text.is_empty() {
+                0
+            } else {
+                plain_text.lines().count()
+            };
+
+            revisions.push(EntityRevision {
+                op_id,
+                entity_id: id,
+                created_at,
+                updated_at,
+                is_current_device: !current_device_id.is_empty() && device_id == current_device_id,
+                device_id,
+                title,
+                icon,
+                doc_json,
+                plain_text,
+                char_count,
+                line_count,
+                delta_chars: 0,
+            });
+
+            if revisions.len() >= clamped_limit {
+                break;
+            }
+        }
+
+        // Compute character deltas relative to the immediately older revision
+        for i in 0..revisions.len() {
+            let prev_chars = if i + 1 < revisions.len() {
+                revisions[i + 1].char_count as i64
+            } else {
+                0
+            };
+            revisions[i].delta_chars = revisions[i].char_count as i64 - prev_chars;
+        }
+
+        Ok(revisions)
+    }
+
+    /// Restores an entity's document (and optionally title) from a historical `sync_ops` snapshot.
+    /// The pre-restore state remains permanently preserved as a revision in `sync_ops`.
+    pub fn restore_entity_revision(
+        &self,
+        entity_id: &str,
+        op_id: &str,
+        restore_title: bool,
+    ) -> Result<Entity> {
+        let payload_str: String = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM sync_ops WHERE op_id = ?1",
+                params![op_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::NotFound(format!("Revision not found: {op_id}")))?;
+
+        let SyncOpPayload::UpsertEntity {
+            id,
+            title,
+            doc_json,
+            ..
+        } = serde_json::from_str::<SyncOpPayload>(&payload_str)?
+        else {
+            return Err(CoreError::InvalidInput(
+                "Operation is not an entity revision".into(),
+            ));
+        };
+
+        if id != entity_id {
+            return Err(CoreError::InvalidInput(
+                "Revision belongs to a different entity".into(),
+            ));
+        }
+
+        self.update_entity(UpdateEntityInput {
+            id: entity_id.to_string(),
+            title: if restore_title { Some(title) } else { None },
+            icon: None,
+            color: None,
+            doc_json: Some(doc_json),
+            archived: None,
         })
     }
 
@@ -3517,5 +3662,84 @@ mod tests {
         assert_eq!(synced.default_for_type_ids.len(), 2);
         assert!(synced.default_for_type_ids.contains(&t_seller.id));
         assert!(synced.default_for_type_ids.contains(&t_place.id));
+    }
+
+    #[test]
+    fn entity_revision_history_lists_deduplicates_and_restores_cleanly() {
+        let db = SeshatDb::open_in_memory().unwrap();
+        let ent = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Journal Test".into(),
+                icon: Some("📅".into()),
+                color: None,
+                type_ids: None,
+                doc_json: Some(json!({
+                    "type": "doc",
+                    "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Erste Zeile" }] }]
+                })),
+            })
+            .unwrap();
+
+        // Update 1: add second line
+        db.update_entity(UpdateEntityInput {
+            id: ent.id.clone(),
+            title: None,
+            icon: None,
+            color: None,
+            doc_json: Some(json!({
+                "type": "doc",
+                "content": [
+                    { "type": "paragraph", "content": [{ "type": "text", "text": "Erste Zeile" }] },
+                    { "type": "paragraph", "content": [{ "type": "text", "text": "Wichtige Notiz" }] }
+                ]
+            })),
+            archived: None,
+        })
+        .unwrap();
+
+        // Update 2: identical doc (e.g., icon change only) should be deduplicated
+        db.update_entity(UpdateEntityInput {
+            id: ent.id.clone(),
+            title: None,
+            icon: Some("📝".into()),
+            color: None,
+            doc_json: None,
+            archived: None,
+        })
+        .unwrap();
+
+        // Update 3: accidental deletion
+        db.update_entity(UpdateEntityInput {
+            id: ent.id.clone(),
+            title: None,
+            icon: None,
+            color: None,
+            doc_json: Some(json!({
+                "type": "doc",
+                "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Leer" }] }]
+            })),
+            archived: None,
+        })
+        .unwrap();
+
+        let revs = db.list_entity_revisions(&ent.id, 50).unwrap();
+        assert_eq!(revs.len(), 3);
+        assert_eq!(revs[0].plain_text, "Leer");
+        assert!(revs[0].delta_chars < 0);
+        assert!(revs[1].plain_text.contains("Wichtige Notiz"));
+        assert_eq!(revs[2].plain_text, "Erste Zeile");
+
+        // Restore version 1 (with "Wichtige Notiz")
+        let restored = db
+            .restore_entity_revision(&ent.id, &revs[1].op_id, false)
+            .unwrap();
+        assert!(extract_doc_text(&restored.doc_json).contains("Wichtige Notiz"));
+
+        // Pre-restore state ("Leer") is still preserved in history
+        let revs_after = db.list_entity_revisions(&ent.id, 50).unwrap();
+        assert_eq!(revs_after.len(), 4);
+        assert!(revs_after[0].plain_text.contains("Wichtige Notiz"));
+        assert_eq!(revs_after[1].plain_text, "Leer");
     }
 }

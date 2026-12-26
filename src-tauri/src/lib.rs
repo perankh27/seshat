@@ -69,6 +69,8 @@ pub fn run() {
             commands::get_entity_detail,
             commands::create_entity,
             commands::update_entity,
+            commands::list_entity_revisions,
+            commands::restore_entity_revision,
             commands::set_entity_archived,
             commands::delete_entity,
             commands::toggle_entity_type,
