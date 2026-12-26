@@ -3,11 +3,23 @@ const STORAGE_KEYS = {
   serverUrl: "seshatServerUrl",
   syncToken: "seshatSyncToken",
   recent: "seshatRecentArchives",
+  clipType: "seshatLastClipType",
 };
 
 const hostLabel = document.getElementById("hostLabel");
 const siteWarn = document.getElementById("siteWarn");
 const tokenWarn = document.getElementById("tokenWarn");
+const modeClipBtn = document.getElementById("modeClipBtn");
+const modeOrderBtn = document.getElementById("modeOrderBtn");
+const clipPane = document.getElementById("clipPane");
+const orderPane = document.getElementById("orderPane");
+const clipTitleInput = document.getElementById("clipTitleInput");
+const clipTypeSelect = document.getElementById("clipTypeSelect");
+const clipScopeSelect = document.getElementById("clipScopeSelect");
+const clipSelectionOpt = document.getElementById("clipSelectionOpt");
+const clipImagesCheck = document.getElementById("clipImagesCheck");
+const clipExcerpt = document.getElementById("clipExcerpt");
+const clipBtn = document.getElementById("clipBtn");
 const archiveBtn = document.getElementById("archiveBtn");
 const statusEl = document.getElementById("status");
 const resultCard = document.getElementById("resultCard");
@@ -26,17 +38,35 @@ const testConnBtn = document.getElementById("testConnBtn");
 const saveSettingsBtn = document.getElementById("saveSettingsBtn");
 
 let activeTab = null;
+let extractedPreview = null;
+
+function setMode(mode) {
+  const isClip = mode === "clip";
+  modeClipBtn.dataset.active = isClip ? "true" : "false";
+  modeClipBtn.setAttribute("aria-selected", String(isClip));
+  modeOrderBtn.dataset.active = !isClip ? "true" : "false";
+  modeOrderBtn.setAttribute("aria-selected", String(!isClip));
+  clipPane.hidden = !isClip;
+  orderPane.hidden = isClip;
+  resultCard.hidden = true;
+  setStatus("");
+}
+
+modeClipBtn.addEventListener("click", () => setMode("clip"));
+modeOrderBtn.addEventListener("click", () => setMode("order"));
 
 async function getConfig() {
   const stored = await chrome.storage.local.get([
     STORAGE_KEYS.serverUrl,
     STORAGE_KEYS.syncToken,
     STORAGE_KEYS.recent,
+    STORAGE_KEYS.clipType,
   ]);
   return {
     serverUrl: (stored[STORAGE_KEYS.serverUrl] || DEFAULT_SERVER_URL).replace(/\/+$/, ""),
     syncToken: (stored[STORAGE_KEYS.syncToken] || "").trim(),
     recent: Array.isArray(stored[STORAGE_KEYS.recent]) ? stored[STORAGE_KEYS.recent] : [],
+    clipType: stored[STORAGE_KEYS.clipType] || "Webclip",
   };
 }
 
@@ -68,12 +98,12 @@ function renderRecent(recent, serverUrl) {
     titleSpan.className = "recent-item-title";
     titleSpan.textContent = item.title || "(ohne Titel)";
 
-    const priceSpan = document.createElement("span");
-    priceSpan.className = "recent-item-price";
-    priceSpan.textContent = item.total && item.total !== "0.00 EUR" ? item.total : item.source || "";
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "recent-item-price";
+    metaSpan.textContent = item.total && item.total !== "0.00 EUR" ? item.total : item.source || "";
 
     a.appendChild(titleSpan);
-    a.appendChild(priceSpan);
+    a.appendChild(metaSpan);
     li.appendChild(a);
     recentList.appendChild(li);
   }
@@ -97,6 +127,135 @@ async function ensureHostPermission(serverUrl) {
   }
 }
 
+/**
+ * Executed inside the active tab to extract clean readable article content
+ * (lightweight Readability heuristic without external dependencies).
+ */
+function extractReadablePageInTab() {
+  const getMeta = (names) => {
+    for (const n of names) {
+      const el =
+        document.querySelector(`meta[property="${n}"]`) ||
+        document.querySelector(`meta[name="${n}"]`);
+      const val = el?.getAttribute("content")?.trim();
+      if (val) return val;
+    }
+    return "";
+  };
+
+  const title =
+    getMeta(["og:title", "twitter:title"]) ||
+    document.querySelector("article h1, main h1, h1")?.textContent?.trim() ||
+    document.title ||
+    "";
+  const author = getMeta(["author", "article:author", "twitter:creator"]);
+  const siteName = getMeta(["og:site_name", "application-name"]) || location.hostname.replace(/^www\./, "");
+  const excerpt = getMeta(["description", "og:description", "twitter:description"]);
+
+  // Check if user highlighted specific text
+  const sel = window.getSelection();
+  let selectionHtml = "";
+  let selectionText = "";
+  if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+    selectionText = sel.toString().trim();
+    if (selectionText.length > 0) {
+      const frag = sel.getRangeAt(0).cloneContents();
+      const div = document.createElement("div");
+      div.appendChild(frag);
+      selectionHtml = div.innerHTML;
+    }
+  }
+
+  // Pick best main content container
+  const candidates = [
+    document.querySelector("article"),
+    document.querySelector('[role="main"]'),
+    document.querySelector("main"),
+    document.querySelector(".post-content, .article-content, .entry-content, #content, #main-content"),
+  ].filter(Boolean);
+
+  let root = candidates.find((el) => (el.textContent || "").trim().length > 220) || null;
+  if (!root) {
+    // Score paragraphs' parent blocks to find main article body
+    const scores = new Map();
+    for (const p of document.querySelectorAll("p")) {
+      const len = (p.textContent || "").trim().length;
+      if (len < 40) continue;
+      const parent = p.parentElement;
+      if (!parent) continue;
+      scores.set(parent, (scores.get(parent) || 0) + len);
+    }
+    let bestEl = null;
+    let bestScore = 0;
+    for (const [el, sc] of scores.entries()) {
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestEl = el;
+      }
+    }
+    root = bestEl || document.body;
+  }
+
+  const clone = root.cloneNode(true);
+  const noisySelectors = [
+    "script", "style", "noscript", "svg", "iframe", "form", "nav", "footer", "aside",
+    "[role='navigation']", "[role='banner']", "[role='complementary']", "[role='dialog']",
+    ".sidebar", ".comments", ".comment-section", ".related-posts", ".share-buttons",
+    ".newsletter", ".cookie-banner", ".advertisement", ".ad", "[aria-hidden='true']",
+  ];
+  for (const selStr of noisySelectors) {
+    clone.querySelectorAll(selStr).forEach((el) => el.remove());
+  }
+
+  // Resolve relative links to absolute URLs
+  clone.querySelectorAll("a[href]").forEach((a) => {
+    try {
+      const abs = new URL(a.getAttribute("href"), location.href).href;
+      a.setAttribute("href", abs);
+    } catch {
+      // ignore invalid URLs
+    }
+  });
+
+  // Collect clean content image URLs (skip tiny icons / tracking pixels)
+  const imageUrls = [];
+  const seenImg = new Set();
+  const ogImage = getMeta(["og:image"]);
+  if (ogImage && /^https?:\/\//i.test(ogImage)) {
+    seenImg.add(ogImage);
+    imageUrls.push(ogImage);
+  }
+  root.querySelectorAll("img").forEach((img) => {
+    const w = img.naturalWidth || img.width || 0;
+    const h = img.naturalHeight || img.height || 0;
+    if ((w > 0 && w < 120) || (h > 0 && h < 80)) return;
+    const raw = img.currentSrc || img.getAttribute("src") || img.getAttribute("data-src") || "";
+    if (!raw || raw.startsWith("data:")) return;
+    try {
+      const abs = new URL(raw, location.href).href;
+      if (/^https?:\/\//i.test(abs) && !seenImg.has(abs)) {
+        seenImg.add(abs);
+        imageUrls.push(abs);
+      }
+    } catch {
+      // ignore
+    }
+  });
+
+  return {
+    url: location.href,
+    title: title.slice(0, 200),
+    author: author.slice(0, 120),
+    siteName: siteName.slice(0, 100),
+    excerpt: excerpt.slice(0, 320),
+    articleHtml: clone.innerHTML,
+    articleText: (clone.innerText || clone.textContent || "").trim(),
+    selectionHtml,
+    selectionText,
+    imageUrls: imageUrls.slice(0, 8),
+  };
+}
+
 async function init() {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -112,11 +271,15 @@ async function init() {
 
     const looksLikeShop = /(?:^|\.)ebay\.|(?:^|\.)etsy\./i.test(host);
     siteWarn.classList.toggle("show", host !== "" && !looksLikeShop);
+    setMode(looksLikeShop ? "order" : "clip");
 
     const cfg = await getConfig();
     baseUrlInput.value = cfg.serverUrl;
     tokenInput.value = cfg.syncToken;
     seshatHomeLink.href = cfg.serverUrl;
+    if (cfg.clipType) {
+      clipTypeSelect.value = cfg.clipType;
+    }
 
     const missingToken = !cfg.syncToken;
     tokenWarn.classList.toggle("show", missingToken);
@@ -125,10 +288,140 @@ async function init() {
     }
 
     renderRecent(cfg.recent, cfg.serverUrl);
+
+    // Pre-extract page metadata & selection for instant Web Clipper preview
+    if (activeTab?.id && activeTab.url && /^https?:\/\//i.test(activeTab.url)) {
+      try {
+        const res = await chrome.scripting.executeScript({
+          target: { tabId: activeTab.id },
+          func: extractReadablePageInTab,
+        });
+        extractedPreview = res?.[0]?.result || null;
+        if (extractedPreview) {
+          clipTitleInput.value = extractedPreview.title || activeTab.title || "";
+          if (extractedPreview.excerpt) {
+            clipExcerpt.textContent = extractedPreview.excerpt;
+            clipExcerpt.hidden = false;
+          }
+          if (extractedPreview.selectionText && extractedPreview.selectionText.length > 0) {
+            clipSelectionOpt.disabled = false;
+            clipSelectionOpt.textContent = `Nur Markierung (${extractedPreview.selectionText.length} Zeichen)`;
+            clipScopeSelect.value = "selection";
+          }
+        }
+      } catch {
+        clipTitleInput.value = activeTab.title || "";
+      }
+    } else if (activeTab?.title) {
+      clipTitleInput.value = activeTab.title;
+    }
   } catch (err) {
     setStatus(`Initialisierungsfehler: ${err.message}`, "err");
   }
 }
+
+clipBtn.addEventListener("click", async () => {
+  if (!activeTab || !activeTab.id) {
+    setStatus("Kein aktiver Tab gefunden.", "err");
+    return;
+  }
+  const cfg = await getConfig();
+  if (!cfg.syncToken) {
+    settingsPanel.hidden = false;
+    tokenWarn.classList.add("show");
+    setStatus("Bitte zuerst das Seshat Sync-Token speichern.", "err");
+    return;
+  }
+
+  clipBtn.disabled = true;
+  resultCard.hidden = true;
+  setStatus("Extrahiere Seiteninhalt …", "busy");
+
+  try {
+    await ensureHostPermission(cfg.serverUrl);
+
+    let dataObj = extractedPreview;
+    if (!dataObj) {
+      const res = await chrome.scripting.executeScript({
+        target: { tabId: activeTab.id },
+        func: extractReadablePageInTab,
+      });
+      dataObj = res?.[0]?.result;
+    }
+    if (!dataObj) {
+      throw new Error("Seiteninhalt konnte nicht gelesen werden.");
+    }
+
+    const useSelection = clipScopeSelect.value === "selection" && dataObj.selectionText;
+    const chosenType = clipTypeSelect.value || "Webclip";
+    await chrome.storage.local.set({ [STORAGE_KEYS.clipType]: chosenType });
+
+    setStatus("Speichere Webclip in Seshat …", "busy");
+
+    const response = await fetch(`${cfg.serverUrl}/api/v1/web/clip-page`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cfg.syncToken}`,
+      },
+      body: JSON.stringify({
+        url: dataObj.url || activeTab.url || "",
+        title: clipTitleInput.value.trim() || dataObj.title || activeTab.title || "",
+        author: dataObj.author || undefined,
+        siteName: dataObj.siteName || undefined,
+        excerpt: useSelection ? undefined : dataObj.excerpt || undefined,
+        contentHtml: useSelection ? dataObj.selectionHtml : dataObj.articleHtml,
+        contentText: useSelection ? dataObj.selectionText : dataObj.articleText,
+        typeName: chosenType,
+        imageUrls: clipImagesCheck.checked && !useSelection ? dataObj.imageUrls || [] : [],
+        downloadImages: Boolean(clipImagesCheck.checked && !useSelection),
+      }),
+    });
+
+    const text = await response.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    if (!response.ok) {
+      throw new Error(data?.error || `HTTP ${response.status}`);
+    }
+
+    resultBadge.textContent = `${data.updated ? "Aktualisiert" : "Geclippt"} · ${data.typeName}`;
+    resultTitle.textContent = data.title || "(ohne Titel)";
+    const metaParts = [data.typeName];
+    if (data.attachmentsCreated > 0) {
+      metaParts.push(`${data.attachmentsCreated} Bild${data.attachmentsCreated === 1 ? "" : "er"}`);
+    }
+    if (data.blockCount > 0) {
+      metaParts.push(`${data.blockCount} Blöcke`);
+    }
+    resultMeta.textContent = metaParts.join(" · ");
+    openEntityLink.href = entityUrl(cfg.serverUrl, data.entityId);
+    resultCard.hidden = false;
+
+    const nextRecent = [
+      {
+        entityId: data.entityId,
+        title: data.title,
+        total: "",
+        source: data.typeName,
+        archivedAt: Date.now(),
+      },
+      ...cfg.recent.filter((r) => r.entityId !== data.entityId),
+    ].slice(0, 8);
+    await chrome.storage.local.set({ [STORAGE_KEYS.recent]: nextRecent });
+    renderRecent(nextRecent, cfg.serverUrl);
+
+    setStatus("Webseite erfolgreich in Seshat geclippt ✓", "ok");
+  } catch (err) {
+    setStatus(`Fehler: ${err.message}`, "err");
+  } finally {
+    clipBtn.disabled = false;
+  }
+});
 
 archiveBtn.addEventListener("click", async () => {
   if (!activeTab || !activeTab.id) {

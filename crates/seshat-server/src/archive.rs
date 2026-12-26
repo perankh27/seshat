@@ -48,6 +48,43 @@ pub struct ArchiveOrderResponse {
     pub warnings: Vec<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipPageRequest {
+    pub url: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub site_name: Option<String>,
+    #[serde(default)]
+    pub excerpt: Option<String>,
+    #[serde(default)]
+    pub content_html: Option<String>,
+    #[serde(default)]
+    pub content_text: Option<String>,
+    #[serde(default)]
+    pub type_name: Option<String>,
+    #[serde(default)]
+    pub image_urls: Vec<String>,
+    #[serde(default = "default_true")]
+    pub download_images: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipPageResponse {
+    pub entity_id: String,
+    pub title: String,
+    pub type_name: String,
+    pub url: String,
+    pub updated: bool,
+    pub attachments_created: usize,
+    pub block_count: usize,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ParsedOrder {
     pub source: String, // "ebay" | "etsy"
@@ -1324,6 +1361,506 @@ fn build_order_tiptap_doc(order: &ParsedOrder, attached_images: &[(String, Strin
     })
 }
 
+// ==================== Generic Web Page Clipper ====================
+
+pub fn save_clipped_page_to_seshat(
+    db: &SeshatDb,
+    req: &ClipPageRequest,
+    images: &[DownloadedImage],
+    mut warnings: Vec<String>,
+) -> Result<ClipPageResponse, String> {
+    let url = req.url.trim().to_string();
+    let requested_type = req
+        .type_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Webclip");
+    let (type_id, type_title, type_icon) = find_or_create_clip_type(db, requested_type)?;
+
+    let pred_url = find_or_create_pred(db, &["url", "link"], "URL", "🔗", ValueType::Text, None, &type_id)?;
+    let pred_source = find_or_create_pred(
+        db,
+        &["quelle", "source", "website"],
+        "Quelle",
+        "🌐",
+        ValueType::Text,
+        None,
+        &type_id,
+    )?;
+    let pred_author = find_or_create_pred(
+        db,
+        &["autor", "author", "verfasser"],
+        "Autor",
+        "✍️",
+        ValueType::Text,
+        None,
+        &type_id,
+    )?;
+
+    let title = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            url.trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .chars()
+                .take(80)
+                .collect()
+        });
+
+    let site_name = req
+        .site_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| extract_host_from_url(&url));
+
+    let existing_id = find_existing_entity_by_url(db, &pred_url.id, &url)?;
+    let (entity_id, updated) = if let Some(eid) = existing_id {
+        // Ensure target type is attached
+        if let Ok(detail) = db.get_entity_detail(&eid) {
+            if !detail.types.iter().any(|t| t.id == type_id) {
+                let _ = db.toggle_entity_type(&eid, &type_id);
+            }
+        }
+        (eid, true)
+    } else {
+        let created = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: title.clone(),
+                icon: Some(type_icon),
+                color: None,
+                type_ids: Some(vec![type_id.clone()]),
+                doc_json: None,
+            })
+            .map_err(|e| e.to_string())?;
+        (created.id, false)
+    };
+
+    // Upload images as deduplicated attachments
+    let mut existing_att_hashes: HashSet<String> = HashSet::new();
+    let mut attached_images: Vec<(String, String)> = Vec::new();
+    if updated {
+        if let Ok(detail) = db.get_entity_detail(&entity_id) {
+            for att in &detail.attachments {
+                if let Ok(data) = db.get_attachment_data(&att.id) {
+                    if let Ok(raw) = seshat_core::util::base64_decode(&data.data_base64) {
+                        existing_att_hashes.insert(sha256_hex(&raw));
+                    }
+                }
+                if att.mime_type.starts_with("image/") {
+                    attached_images.push((att.id.clone(), att.filename.clone()));
+                }
+            }
+        }
+    }
+
+    let mut attachments_created = 0usize;
+    for img in images {
+        if existing_att_hashes.contains(&img.sha256) {
+            continue;
+        }
+        match db.add_attachment(AddAttachmentInput {
+            entity_id: entity_id.clone(),
+            fact_id: None,
+            filename: img.filename.clone(),
+            mime_type: img.mime_type.clone(),
+            data_base64: base64_encode(&img.bytes),
+            note: None,
+        }) {
+            Ok(meta) => {
+                attachments_created += 1;
+                attached_images.push((meta.id, meta.filename));
+            }
+            Err(e) => warnings.push(format!("Bildanhang fehlgeschlagen ({}): {e}", img.filename)),
+        }
+    }
+
+    // Build rich TipTap document from clipped HTML or plain text
+    let mut blocks: Vec<JsonValue> = Vec::new();
+
+    // Source metadata callout at top
+    let mut meta_inline: Vec<JsonValue> = vec![
+        json!({ "type": "text", "text": "Quelle: ", "marks": [{ "type": "bold" }] }),
+        json!({
+            "type": "text",
+            "text": site_name.as_deref().unwrap_or(&url),
+            "marks": [{ "type": "link", "attrs": { "href": url, "target": "_blank", "rel": "noopener noreferrer" } }]
+        }),
+    ];
+    if let Some(author) = req.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        meta_inline.push(json!({ "type": "text", "text": format!(" · Autor: {author}") }));
+    }
+    let today_str = Local::now().format("%d.%m.%Y").to_string();
+    meta_inline.push(json!({ "type": "text", "text": format!(" · Geclippt am {today_str}") }));
+
+    blocks.push(json!({
+        "type": "seshatCallout",
+        "attrs": { "tone": "info", "emoji": "🌐" },
+        "content": [{ "type": "paragraph", "content": meta_inline }]
+    }));
+
+    if let Some(excerpt) = req.excerpt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        blocks.push(json!({
+            "type": "blockquote",
+            "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": excerpt }] }]
+        }));
+    }
+
+    let mut content_blocks = if let Some(html) = req.content_html.as_deref().filter(|s| !s.trim().is_empty()) {
+        html_to_tiptap_blocks(html)
+    } else {
+        Vec::new()
+    };
+
+    if content_blocks.is_empty() {
+        if let Some(text) = req.content_text.as_deref().filter(|s| !s.trim().is_empty()) {
+            for para in text.split("\n\n") {
+                let cleaned = collapse_ws(para);
+                if !cleaned.is_empty() {
+                    content_blocks.push(json!({
+                        "type": "paragraph",
+                        "content": [{ "type": "text", "text": cleaned }]
+                    }));
+                }
+            }
+        }
+    }
+
+    blocks.extend(content_blocks);
+
+    if !attached_images.is_empty() {
+        blocks.push(json!({
+            "type": "heading",
+            "attrs": { "level": 3 },
+            "content": [{ "type": "text", "text": "Bilder" }]
+        }));
+        for (att_id, filename) in &attached_images {
+            blocks.push(json!({
+                "type": "seshatImage",
+                "attrs": {
+                    "attachmentId": att_id,
+                    "filename": filename,
+                    "caption": ""
+                }
+            }));
+        }
+    }
+
+    blocks.push(json!({ "type": "paragraph" }));
+    let block_count = blocks.len();
+
+    db.update_entity(UpdateEntityInput {
+        id: entity_id.clone(),
+        title: Some(title.clone()),
+        icon: None,
+        color: None,
+        doc_json: Some(json!({ "type": "doc", "content": blocks })),
+        archived: None,
+    })
+    .map_err(|e| e.to_string())?;
+
+    record_text_fact(db, &entity_id, &pred_url.id, &url, None);
+    if let Some(ref src) = site_name {
+        record_text_fact(db, &entity_id, &pred_source.id, src, None);
+    }
+    if let Some(author) = req.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        record_text_fact(db, &entity_id, &pred_author.id, author, None);
+    }
+
+    Ok(ClipPageResponse {
+        entity_id,
+        title,
+        type_name: type_title,
+        url,
+        updated,
+        attachments_created,
+        block_count,
+        warnings,
+    })
+}
+
+fn find_or_create_clip_type(db: &SeshatDb, name: &str) -> Result<(String, String, String), String> {
+    let types = db.list_type_badges().map_err(|e| e.to_string())?;
+    if let Some(found) = types.iter().find(|t| t.title.eq_ignore_ascii_case(name)) {
+        return Ok((found.id.clone(), found.title.clone(), found.icon.clone()));
+    }
+    let icon = match name.to_lowercase().as_str() {
+        "page" => "📄",
+        "rezept" | "recipe" => "🍳",
+        "artikel" | "article" => "📰",
+        _ => "🌐",
+    };
+    let created = db
+        .create_entity(CreateEntityInput {
+            kind: EntityKind::Type,
+            title: name.to_string(),
+            icon: Some(icon.into()),
+            color: None,
+            type_ids: None,
+            doc_json: None,
+        })
+        .map_err(|e| e.to_string())?;
+    Ok((created.id, created.title, created.icon))
+}
+
+fn find_existing_entity_by_url(
+    db: &SeshatDb,
+    pred_url_id: &str,
+    url: &str,
+) -> Result<Option<String>, String> {
+    let norm = url.trim().trim_end_matches('/');
+    if norm.is_empty() {
+        return Ok(None);
+    }
+    let entities = db
+        .list_entities(Some(EntityKind::Object))
+        .map_err(|e| e.to_string())?;
+    for ent in entities {
+        if let Ok(detail) = db.get_entity_detail(&ent.id) {
+            if detail.properties.iter().any(|p| {
+                p.predicate.id == pred_url_id
+                    && p.latest_fact
+                        .as_ref()
+                        .and_then(|f| f.value_text.as_deref())
+                        .map(|v| v.trim().trim_end_matches('/') == norm)
+                        .unwrap_or(false)
+            }) {
+                return Ok(Some(ent.id));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn collapse_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn extract_host_from_url(url: &str) -> Option<String> {
+    let without_proto = url
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| url.trim().strip_prefix("http://"))?;
+    let host = without_proto.split('/').next()?.split(':').next()?.trim();
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.trim_start_matches("www.").to_string())
+    }
+}
+
+fn html_to_tiptap_blocks(html: &str) -> Vec<JsonValue> {
+    let doc = Html::parse_fragment(html);
+    let mut blocks = Vec::new();
+    for child in doc.tree.root().children() {
+        if let Some(el) = ElementRef::wrap(child) {
+            collect_html_blocks(el, &mut blocks, 0);
+        }
+    }
+    blocks
+}
+
+fn collect_html_blocks(el: ElementRef<'_>, out: &mut Vec<JsonValue>, depth: usize) {
+    if depth > 24 || out.len() >= 400 {
+        return;
+    }
+    let tag = el.value().name().to_lowercase();
+    if matches!(
+        tag.as_str(),
+        "script" | "style" | "noscript" | "svg" | "iframe" | "form" | "nav" | "footer" | "button" | "input"
+    ) {
+        return;
+    }
+
+    match tag.as_str() {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            let level = tag[1..].parse::<u64>().unwrap_or(2).clamp(1, 3);
+            let txt = clean_element_text(el);
+            if !txt.is_empty() {
+                out.push(json!({
+                    "type": "heading",
+                    "attrs": { "level": level },
+                    "content": [{ "type": "text", "text": txt }]
+                }));
+            }
+        }
+        "p" => {
+            let inlines = collect_html_inlines(el, &[]);
+            if !inlines.is_empty() {
+                out.push(json!({ "type": "paragraph", "content": inlines }));
+            }
+        }
+        "ul" | "ol" => {
+            let li_sel = Selector::parse("li").unwrap();
+            let mut items = Vec::new();
+            for li in el.children().filter_map(ElementRef::wrap) {
+                if li.value().name().eq_ignore_ascii_case("li") {
+                    let inlines = collect_html_inlines(li, &[]);
+                    if !inlines.is_empty() {
+                        items.push(json!({
+                            "type": "listItem",
+                            "content": [{ "type": "paragraph", "content": inlines }]
+                        }));
+                    }
+                }
+            }
+            if items.is_empty() {
+                for li in el.select(&li_sel) {
+                    let inlines = collect_html_inlines(li, &[]);
+                    if !inlines.is_empty() {
+                        items.push(json!({
+                            "type": "listItem",
+                            "content": [{ "type": "paragraph", "content": inlines }]
+                        }));
+                    }
+                }
+            }
+            if !items.is_empty() {
+                let list_type = if tag == "ol" { "orderedList" } else { "bulletList" };
+                out.push(json!({ "type": list_type, "content": items }));
+            }
+        }
+        "blockquote" => {
+            let txt = clean_element_text(el);
+            if !txt.is_empty() {
+                out.push(json!({
+                    "type": "blockquote",
+                    "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": txt }] }]
+                }));
+            }
+        }
+        "pre" => {
+            let code_txt = el.text().collect::<String>();
+            let trimmed = code_txt.trim_matches('\n');
+            if !trimmed.trim().is_empty() {
+                out.push(json!({
+                    "type": "codeBlock",
+                    "content": [{ "type": "text", "text": trimmed }]
+                }));
+            }
+        }
+        "hr" => {
+            out.push(json!({ "type": "horizontalRule" }));
+        }
+        "table" => {
+            let tr_sel = Selector::parse("tr").unwrap();
+            let mut rows = Vec::new();
+            for tr in el.select(&tr_sel).take(80) {
+                let mut cells = Vec::new();
+                for cell in tr.children().filter_map(ElementRef::wrap) {
+                    let cname = cell.value().name().to_lowercase();
+                    if cname == "th" || cname == "td" {
+                        let txt = clean_element_text(cell);
+                        let cell_type = if cname == "th" { "tableHeader" } else { "tableCell" };
+                        let content = if txt.is_empty() {
+                            vec![json!({ "type": "paragraph" })]
+                        } else {
+                            vec![json!({ "type": "paragraph", "content": [{ "type": "text", "text": txt }] })]
+                        };
+                        cells.push(json!({ "type": cell_type, "content": content }));
+                    }
+                }
+                if !cells.is_empty() {
+                    rows.push(json!({ "type": "tableRow", "content": cells }));
+                }
+            }
+            if !rows.is_empty() {
+                out.push(json!({ "type": "table", "content": rows }));
+            }
+        }
+        _ => {
+            let mut has_block_child = false;
+            for child in el.children().filter_map(ElementRef::wrap) {
+                let cname = child.value().name().to_lowercase();
+                if matches!(
+                    cname.as_str(),
+                    "p" | "div" | "section" | "article" | "main" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                        | "ul" | "ol" | "blockquote" | "pre" | "table" | "figure" | "hr"
+                ) {
+                    has_block_child = true;
+                    break;
+                }
+            }
+            if has_block_child {
+                for child in el.children().filter_map(ElementRef::wrap) {
+                    collect_html_blocks(child, out, depth + 1);
+                }
+            } else {
+                let inlines = collect_html_inlines(el, &[]);
+                if !inlines.is_empty() {
+                    out.push(json!({ "type": "paragraph", "content": inlines }));
+                }
+            }
+        }
+    }
+}
+
+fn collect_html_inlines(el: ElementRef<'_>, marks: &[JsonValue]) -> Vec<JsonValue> {
+    let mut out = Vec::new();
+    for child in el.children() {
+        match child.value() {
+            scraper::node::Node::Text(t) => {
+                let collapsed = collapse_ws(t);
+                if !collapsed.is_empty() {
+                    let prefix_space = if !out.is_empty() && t.starts_with(char::is_whitespace) {
+                        " "
+                    } else {
+                        ""
+                    };
+                    let suffix_space = if t.ends_with(char::is_whitespace) { " " } else { "" };
+                    let text_val = format!("{prefix_space}{collapsed}{suffix_space}");
+                    if marks.is_empty() {
+                        out.push(json!({ "type": "text", "text": text_val }));
+                    } else {
+                        out.push(json!({ "type": "text", "text": text_val, "marks": marks }));
+                    }
+                }
+            }
+            scraper::node::Node::Element(elem) => {
+                let Some(child_el) = ElementRef::wrap(child) else {
+                    continue;
+                };
+                let tag = elem.name().to_lowercase();
+                if matches!(tag.as_str(), "script" | "style" | "noscript" | "svg" | "button") {
+                    continue;
+                }
+                if tag == "br" {
+                    out.push(json!({ "type": "hardBreak" }));
+                    continue;
+                }
+                let mut next_marks = marks.to_vec();
+                match tag.as_str() {
+                    "strong" | "b" => next_marks.push(json!({ "type": "bold" })),
+                    "em" | "i" => next_marks.push(json!({ "type": "italic" })),
+                    "s" | "del" | "strike" => next_marks.push(json!({ "type": "strike" })),
+                    "code" => next_marks.push(json!({ "type": "code" })),
+                    "a" => {
+                        if let Some(href) = elem.attr("href").map(str::trim) {
+                            if href.starts_with("https://") || href.starts_with("http://") {
+                                next_marks.push(json!({
+                                    "type": "link",
+                                    "attrs": { "href": href, "target": "_blank", "rel": "noopener noreferrer" }
+                                }));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                out.extend(collect_html_inlines(child_el, &next_marks));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1394,6 +1931,51 @@ mod tests {
 
         // Archiving the same order again updates the existing Artikel instead of creating a duplicate
         let second = save_order_to_seshat(&db, &order, &[], vec![]).unwrap();
+        assert!(second.updated);
+        assert_eq!(first.entity_id, second.entity_id);
+    }
+
+    #[test]
+    fn clip_web_page_converts_html_and_deduplicates_by_url() {
+        let db = SeshatDb::open_in_memory().unwrap();
+        let req = ClipPageRequest {
+            url: "https://example.org/posts/seshat-guide".into(),
+            title: Some("Seshat Architektur Guide".into()),
+            author: Some("Ada Lovelace".into()),
+            site_name: Some("Example Engineering".into()),
+            excerpt: Some("Kurzüberblick über Local-First Sync.".into()),
+            content_html: Some(
+                r#"
+                <article>
+                  <h2>Warum Local-First?</h2>
+                  <p>Mit <strong>SQLite</strong> und <a href="https://example.org/docs">Op-Log</a> bleibt alles schnell.</p>
+                  <ul><li>Offline-fähig</li><li>Kein Vendor Lock-in</li></ul>
+                  <blockquote>Daten gehören dir.</blockquote>
+                  <script>alert('ignored')</script>
+                </article>
+                "#
+                .into(),
+            ),
+            content_text: None,
+            type_name: Some("Webclip".into()),
+            image_urls: vec![],
+            download_images: false,
+        };
+
+        let first = save_clipped_page_to_seshat(&db, &req, &[], vec![]).unwrap();
+        assert!(!first.updated);
+        assert_eq!(first.type_name, "Webclip");
+        assert!(first.block_count >= 5);
+
+        let detail = db.get_entity_detail(&first.entity_id).unwrap();
+        let plain = seshat_core::util::extract_doc_text(&detail.entity.doc_json);
+        assert!(plain.contains("Warum Local-First?"));
+        assert!(plain.contains("SQLite"));
+        assert!(plain.contains("Offline-fähig"));
+        assert!(!plain.contains("alert('ignored')"));
+
+        // Clipping the same URL again updates cleanly instead of duplicating
+        let second = save_clipped_page_to_seshat(&db, &req, &[], vec![]).unwrap();
         assert!(second.updated);
         assert_eq!(first.entity_id, second.entity_id);
     }

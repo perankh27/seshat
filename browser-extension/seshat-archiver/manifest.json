@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "Seshat eBay/Etsy Archiver",
-  "version": "1.0.0",
-  "description": "Archiviert die aktuell geöffnete eBay- oder Etsy-Bestellseite direkt als Artikel-Objekt inkl. Fotos in Seshat.",
+  "name": "Seshat Web Clipper & Archiver",
+  "version": "1.1.0",
+  "description": "Clippt beliebige Webseiten & Artikel bereinigt nach Seshat und archiviert eBay-/Etsy-Bestellungen inkl. Fotos.",
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Seshat Archiver",
+    "default_title": "Seshat Web Clipper & Archiver",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

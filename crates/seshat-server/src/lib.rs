@@ -269,6 +269,7 @@ pub fn build_router(state: ServerState) -> Router {
         )
         .route("/api/v1/web/export/csv", get(web_export_csv_handler))
         .route("/api/v1/web/archive/order", post(web_archive_order_handler))
+        .route("/api/v1/web/clip-page", post(web_clip_page_handler))
         .route("/api/v1/web/parcels/orders", get(web_parcels_orders_handler))
         .route("/api/v1/web/parcels/list", get(web_parcels_list_handler))
         .route("/api/v1/web/parcels/item", post(web_parcels_item_handler))
@@ -1348,6 +1349,43 @@ async fn web_archive_order_handler(
         Ok(resp) => {
             if let Err(e) = state.flush_web_ops_to_store() {
                 tracing::error!("flush_web_ops_to_store after archive failed: {e}");
+            }
+            (StatusCode::OK, Json(resp)).into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn web_clip_page_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<archive::ClipPageRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    if req.url.trim().is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "url darf nicht leer sein");
+    }
+
+    let (images, warnings) = if req.download_images && !req.image_urls.is_empty() {
+        archive::download_order_images(&req.image_urls).await
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let result = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        archive::save_clipped_page_to_seshat(&view, &req, &images, warnings)
+    };
+
+    match result {
+        Ok(resp) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                tracing::error!("flush_web_ops_to_store after clip-page failed: {e}");
             }
             (StatusCode::OK, Json(resp)).into_response()
         }

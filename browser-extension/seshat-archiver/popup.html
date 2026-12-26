@@ -2,14 +2,14 @@
 <html lang="de">
 <head>
   <meta charset="UTF-8">
-  <title>Seshat Archiver</title>
+  <title>Seshat Web Clipper & Archiver</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <header class="hdr">
     <div class="hdr-brand">
       <img src="icons/icon48.png" alt="" width="20" height="20" class="hdr-icon">
-      <span>Seshat Archiver</span>
+      <span>Seshat Clipper</span>
     </div>
     <button type="button" class="icon-btn" id="settingsToggle" title="Einstellungen" aria-label="Einstellungen">⚙</button>
   </header>
@@ -17,26 +17,72 @@
   <main class="main">
     <div class="site-card">
       <div class="site-row">
-        <span class="site-label">Aktuelle Seite:</span>
+        <span class="site-label">Seite:</span>
         <span class="site-host" id="hostLabel">–</span>
       </div>
-      <div class="site-warn" id="siteWarn">
-        Sieht nicht nach eBay/Etsy aus — Archivieren ist trotzdem möglich, falls Bestelldetails sichtbar sind.
-      </div>
+    </div>
+
+    <div class="mode-tabs" role="tablist" aria-label="Modus">
+      <button type="button" class="mode-tab" id="modeClipBtn" role="tab" aria-selected="true" data-active="true">
+        🌐 Webseite clippen
+      </button>
+      <button type="button" class="mode-tab" id="modeOrderBtn" role="tab" aria-selected="false" data-active="false">
+        🛒 eBay / Etsy
+      </button>
     </div>
 
     <div class="token-warn" id="tokenWarn">
       Noch kein Seshat Sync-Token hinterlegt. Bitte oben rechts über <strong>⚙</strong> eintragen.
     </div>
 
-    <button type="button" class="btn-primary" id="archiveBtn">
-      In Seshat archivieren
-    </button>
+    <!-- Generic Web Clipper Mode -->
+    <section id="clipPane" class="mode-pane">
+      <div class="field">
+        <label for="clipTitleInput">Titel</label>
+        <input type="text" id="clipTitleInput" placeholder="Seitentitel…">
+      </div>
+      <div class="clip-row">
+        <div class="field clip-row-grow">
+          <label for="clipTypeSelect">Ziel-Typ</label>
+          <select id="clipTypeSelect">
+            <option value="Webclip">🌐 Webclip</option>
+            <option value="Page">📄 Page</option>
+            <option value="Artikel">📰 Artikel</option>
+            <option value="Rezept">🍳 Rezept</option>
+          </select>
+        </div>
+        <div class="field clip-row-grow">
+          <label for="clipScopeSelect">Umfang</label>
+          <select id="clipScopeSelect">
+            <option value="article">Bereinigter Artikel</option>
+            <option value="selection" id="clipSelectionOpt" disabled>Nur Markierung</option>
+          </select>
+        </div>
+      </div>
+      <label class="check-row">
+        <input type="checkbox" id="clipImagesCheck" checked>
+        <span>Artikel-Bilder mit in Seshat speichern</span>
+      </label>
+      <div class="clip-excerpt" id="clipExcerpt" hidden></div>
+      <button type="button" class="btn-primary" id="clipBtn">
+        🌐 In Seshat clippen
+      </button>
+    </section>
+
+    <!-- eBay / Etsy Order Archiver Mode -->
+    <section id="orderPane" class="mode-pane" hidden>
+      <div class="site-warn" id="siteWarn">
+        Sieht nicht nach eBay/Etsy aus — Archivieren ist trotzdem möglich, falls Bestelldetails sichtbar sind.
+      </div>
+      <button type="button" class="btn-primary" id="archiveBtn">
+        🛒 Bestellung in Seshat archivieren
+      </button>
+    </section>
 
     <div class="status" id="status" role="status" aria-live="polite"></div>
 
     <section class="result-card" id="resultCard" hidden>
-      <div class="result-badge" id="resultBadge">Archiviert</div>
+      <div class="result-badge" id="resultBadge">Gespeichert</div>
       <div class="result-title" id="resultTitle"></div>
       <div class="result-meta" id="resultMeta"></div>
       <a href="#" id="openEntityLink" class="result-link" target="_blank" rel="noopener">
@@ -45,7 +91,7 @@
     </section>
 
     <section class="recent-section" id="recentSection" hidden>
-      <div class="recent-head">Zuletzt archiviert</div>
+      <div class="recent-head">Zuletzt gespeichert</div>
       <ul class="recent-list" id="recentList"></ul>
     </section>
 
