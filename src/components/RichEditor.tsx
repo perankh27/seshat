@@ -532,6 +532,12 @@ export function RichEditor({
 
   editorRef.current = editor;
 
+  // Re-evaluate TipTap placeholder decoration immediately when switching DE <-> EN
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    editor.view.dispatch(editor.state.tr.setMeta("seshatLocaleChanged", locale));
+  }, [editor, locale]);
+
   // Allow parent views (e.g. before opening Note History / restoring a version) to flush unsaved edits immediately
   useEffect(() => {
     if (!flushSaveRef) return;

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { api } from "../api";
-import { tx } from "../i18n";
+import { useI18n } from "../i18n";
 
 interface TipTapMark {
   type?: string;
@@ -128,6 +128,7 @@ interface ReadOnlyDocViewProps {
 }
 
 export function ReadOnlyDocView({ docJson, onSelectEntity }: ReadOnlyDocViewProps) {
+  const { tx } = useI18n();
   const renderMarks = (text: string, marks: TipTapMark[] | undefined, key: string): ReactNode => {
     let el: ReactNode = text;
     if (!marks || marks.length === 0) return el;
