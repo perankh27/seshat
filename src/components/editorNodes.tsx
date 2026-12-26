@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import {
   mergeAttributes,
   Node,
+  NodeViewContent,
   NodeViewWrapper,
   ReactNodeViewRenderer,
   type NodeViewProps,
 } from "@tiptap/react";
-import { Image as ImageIcon, Maximize2, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Image as ImageIcon, Maximize2, Trash2 } from "lucide-react";
 import { api, isTauriRuntime } from "../api";
 import { useI18n } from "../i18n";
 import type { EntityListItem } from "../types";
@@ -262,5 +263,194 @@ export const SeshatImageNode = Node.create<SeshatImageOptions>({
 
   addNodeView() {
     return ReactNodeViewRenderer(ImageNodeView);
+  },
+});
+
+// ==================== Collapsible Toggle Block Node ====================
+
+function ToggleNodeView({ node, updateAttributes, deleteNode }: NodeViewProps) {
+  const { tx } = useI18n();
+  const summary = String(node.attrs.summary ?? "");
+  const isOpen = node.attrs.open !== false;
+
+  return (
+    <NodeViewWrapper className="editor-toggle-block" data-open={isOpen ? "true" : "false"}>
+      <div className="editor-toggle-head" contentEditable={false}>
+        <button
+          type="button"
+          className="editor-toggle-btn"
+          onClick={() => updateAttributes({ open: !isOpen })}
+          title={isOpen ? tx("Einklappen", "Collapse") : tx("Ausklappen", "Expand")}
+          aria-expanded={isOpen}
+        >
+          {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+        </button>
+        <input
+          className="editor-toggle-summary"
+          value={summary}
+          placeholder={tx("Toggle-Überschrift…", "Toggle heading…")}
+          onChange={(e) => updateAttributes({ summary: e.target.value })}
+          onMouseDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        />
+        <button
+          type="button"
+          className="editor-block-inline-del"
+          title={tx("Toggle-Block entfernen", "Remove toggle block")}
+          aria-label={tx("Toggle-Block entfernen", "Remove toggle block")}
+          onClick={() => deleteNode()}
+        >
+          <Trash2 size={13} />
+        </button>
+      </div>
+      <div className="editor-toggle-body" style={{ display: isOpen ? undefined : "none" }}>
+        <NodeViewContent className="editor-toggle-content" />
+      </div>
+    </NodeViewWrapper>
+  );
+}
+
+export const SeshatToggleNode = Node.create({
+  name: "seshatToggle",
+  group: "block",
+  content: "block+",
+  defining: true,
+
+  addAttributes() {
+    return {
+      summary: { default: "" },
+      open: { default: true },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'details[data-type="seshat-toggle"]',
+        getAttrs: (el) => {
+          const dom = el as HTMLElement;
+          return {
+            summary: dom.getAttribute("data-summary") ?? "",
+            open: dom.hasAttribute("open"),
+          };
+        },
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      "details",
+      mergeAttributes(
+        {
+          "data-type": "seshat-toggle",
+          "data-summary": HTMLAttributes.summary ?? "",
+          ...(HTMLAttributes.open !== false ? { open: "open" } : {}),
+        },
+      ),
+      0,
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(ToggleNodeView);
+  },
+});
+
+// ==================== Callout / Highlight Box Node ====================
+
+export type CalloutTone = "info" | "tip" | "warning" | "note";
+
+const CALLOUT_TONES: { tone: CalloutTone; emoji: string; labelDe: string; labelEn: string }[] = [
+  { tone: "info", emoji: "ℹ️", labelDe: "Info", labelEn: "Info" },
+  { tone: "tip", emoji: "💡", labelDe: "Tipp", labelEn: "Tip" },
+  { tone: "warning", emoji: "⚠️", labelDe: "Warnung", labelEn: "Warning" },
+  { tone: "note", emoji: "📌", labelDe: "Hinweis", labelEn: "Note" },
+];
+
+function CalloutNodeView({ node, updateAttributes, deleteNode }: NodeViewProps) {
+  const { tx } = useI18n();
+  const rawTone = String(node.attrs.tone ?? "info") as CalloutTone;
+  const activeTone = CALLOUT_TONES.find((t) => t.tone === rawTone) ?? CALLOUT_TONES[0];
+  const emoji = String(node.attrs.emoji || activeTone.emoji);
+
+  const cycleTone = () => {
+    const idx = CALLOUT_TONES.findIndex((t) => t.tone === activeTone.tone);
+    const next = CALLOUT_TONES[(idx + 1) % CALLOUT_TONES.length];
+    updateAttributes({ tone: next.tone, emoji: next.emoji });
+  };
+
+  return (
+    <NodeViewWrapper className="editor-callout-block" data-tone={activeTone.tone}>
+      <div className="editor-callout-gutter" contentEditable={false}>
+        <button
+          type="button"
+          className="editor-callout-tone-btn"
+          onClick={cycleTone}
+          title={tx(
+            `${activeTone.labelDe} — klicken zum Wechseln (Info / Tipp / Warnung / Hinweis)`,
+            `${activeTone.labelEn} — click to cycle (Info / Tip / Warning / Note)`,
+          )}
+        >
+          <span>{emoji}</span>
+        </button>
+      </div>
+      <NodeViewContent className="editor-callout-content" />
+      <button
+        type="button"
+        className="editor-block-inline-del editor-callout-del"
+        contentEditable={false}
+        title={tx("Callout entfernen", "Remove callout")}
+        aria-label={tx("Callout entfernen", "Remove callout")}
+        onClick={() => deleteNode()}
+      >
+        <Trash2 size={13} />
+      </button>
+    </NodeViewWrapper>
+  );
+}
+
+export const SeshatCalloutNode = Node.create({
+  name: "seshatCallout",
+  group: "block",
+  content: "block+",
+  defining: true,
+
+  addAttributes() {
+    return {
+      tone: { default: "info" },
+      emoji: { default: "💡" },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'aside[data-type="seshat-callout"]',
+        getAttrs: (el) => {
+          const dom = el as HTMLElement;
+          return {
+            tone: dom.getAttribute("data-tone") ?? "info",
+            emoji: dom.getAttribute("data-emoji") ?? "💡",
+          };
+        },
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      "aside",
+      mergeAttributes({
+        "data-type": "seshat-callout",
+        "data-tone": HTMLAttributes.tone ?? "info",
+        "data-emoji": HTMLAttributes.emoji ?? "💡",
+      }),
+      0,
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(CalloutNodeView);
   },
 });

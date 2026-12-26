@@ -31,6 +31,10 @@ function collectNodeText(node: TipTapNode, parts: string[]): void {
     if (label) parts.push(label);
     return;
   }
+  if (node.type === "seshatToggle") {
+    const summary = typeof node.attrs?.summary === "string" ? node.attrs.summary : "";
+    if (summary) parts.push(summary);
+  }
   if (Array.isArray(node.content)) {
     for (const child of node.content) {
       collectNodeText(child, parts);
@@ -53,6 +57,13 @@ export function hasMeaningfulNoteContent(docJson: Record<string, unknown>): bool
   const children = Array.isArray(doc.content) ? doc.content : [];
   for (const child of children) {
     if (child.type === "seshatImage") continue;
+    if (
+      child.type === "table" ||
+      child.type === "seshatToggle" ||
+      child.type === "seshatCallout"
+    ) {
+      return true;
+    }
     const parts: string[] = [];
     collectNodeText(child, parts);
     const txt = parts.join(" ").trim();
@@ -215,6 +226,43 @@ export function ReadOnlyDocView({ docJson, onSelectEntity }: ReadOnlyDocViewProp
             <code>{children}</code>
           </pre>
         );
+      case "table":
+        return (
+          <div key={key} className="journal-ro-table-wrap">
+            <table className="journal-ro-table">
+              <tbody>{children}</tbody>
+            </table>
+          </div>
+        );
+      case "tableRow":
+        return <tr key={key}>{children}</tr>;
+      case "tableHeader":
+        return <th key={key}>{children}</th>;
+      case "tableCell":
+        return <td key={key}>{children}</td>;
+      case "seshatToggle": {
+        const summary =
+          typeof node.attrs?.summary === "string" && node.attrs.summary.trim()
+            ? node.attrs.summary.trim()
+            : tx("Details", "Details");
+        const isOpen = node.attrs?.open !== false;
+        return (
+          <details key={key} className="journal-ro-toggle" open={isOpen}>
+            <summary>{summary}</summary>
+            <div className="journal-ro-toggle-body">{children}</div>
+          </details>
+        );
+      }
+      case "seshatCallout": {
+        const tone = typeof node.attrs?.tone === "string" ? node.attrs.tone : "info";
+        const emoji = typeof node.attrs?.emoji === "string" && node.attrs.emoji ? node.attrs.emoji : "💡";
+        return (
+          <aside key={key} className="journal-ro-callout" data-tone={tone}>
+            <span className="journal-ro-callout-emoji">{emoji}</span>
+            <div className="journal-ro-callout-body">{children}</div>
+          </aside>
+        );
+      }
       case "horizontalRule":
         return <hr key={key} />;
       case "seshatMention": {

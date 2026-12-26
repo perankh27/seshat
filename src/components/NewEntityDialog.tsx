@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { Calendar, ChevronDown, Plus, RotateCcw, Search, X } from "lucide-react";
+import { Calendar, ChevronDown, FileText, Plus, RotateCcw, Search, X } from "lucide-react";
+import { api } from "../api";
 import { useI18n } from "../i18n";
 import type {
   CreateEntityInput,
@@ -13,6 +14,7 @@ import { getMonthOptions, getSmartPickerKind, getYearOptions } from "../utils/pr
 import { EmojiPicker } from "./EmojiPicker";
 import { EntityPicker } from "./EntityPicker";
 import { ModalDialog } from "./ModalDialog";
+import { extractDocPlainText, hasMeaningfulNoteContent } from "./ReadOnlyDocView";
 
 export interface InitialFactDraft {
   predicateId: string;
@@ -76,6 +78,8 @@ export function NewEntityDialog({
   const [extraPredIds, setExtraPredIds] = useState<string[]>([]);
   const [propDrafts, setPropDrafts] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [templateCache, setTemplateCache] = useState<Record<string, Record<string, unknown> | null>>({});
+  const [applyTypeTemplate, setApplyTypeTemplate] = useState(true);
 
   const typeSearchRef = useRef<HTMLInputElement>(null);
 
@@ -94,6 +98,8 @@ export function NewEntityDialog({
     setExtraPredIds([]);
     setPropDrafts({});
     setIconManuallyEdited(false);
+    setApplyTypeTemplate(true);
+    setTemplateCache({});
     if (kind === "object" && initialTypeIds.length > 0) {
       const matched = types.find((t) => t.id === initialTypeIds[0]);
       setIcon(matched?.icon || "📄");
@@ -107,6 +113,40 @@ export function NewEntityDialog({
       requestAnimationFrame(() => typeSearchRef.current?.focus());
     }
   }, [allTypesOpen]);
+
+  const primaryTypeId = kind === "object" && selectedTypes.length > 0 ? selectedTypes[0] : null;
+  const primaryTypeBadge = useMemo(
+    () => (primaryTypeId ? types.find((t) => t.id === primaryTypeId) ?? null : null),
+    [primaryTypeId, types],
+  );
+
+  useEffect(() => {
+    if (!open || !primaryTypeId) return;
+    if (Object.prototype.hasOwnProperty.call(templateCache, primaryTypeId)) return;
+    let cancelled = false;
+    api
+      .getEntityDetail(primaryTypeId)
+      .then((detail) => {
+        if (cancelled) return;
+        const doc = detail.entity.docJson;
+        const usable = doc && hasMeaningfulNoteContent(doc) ? doc : null;
+        setTemplateCache((prev) => ({ ...prev, [primaryTypeId]: usable }));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setTemplateCache((prev) => ({ ...prev, [primaryTypeId]: null }));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, primaryTypeId, templateCache]);
+
+  const activeTemplateDoc = primaryTypeId ? templateCache[primaryTypeId] ?? null : null;
+  const activeTemplatePreview = useMemo(() => {
+    if (!activeTemplateDoc) return "";
+    const txt = extractDocPlainText(activeTemplateDoc);
+    return txt.length > 90 ? `${txt.slice(0, 89)}…` : txt;
+  }, [activeTemplateDoc]);
 
   const typeUsageCount = useMemo(() => {
     const counts = new Map<string, number>();
@@ -296,6 +336,10 @@ export function NewEntityDialog({
           title: title.trim(),
           icon: icon.trim() || defaultIcon,
           typeIds: kind === "object" ? selectedTypes : undefined,
+          docJson:
+            kind === "object" && applyTypeTemplate && activeTemplateDoc
+              ? activeTemplateDoc
+              : undefined,
         },
         initialFacts.length > 0 ? initialFacts : undefined,
       );
@@ -719,6 +763,28 @@ export function NewEntityDialog({
                 </div>
               )}
             </div>
+          )}
+
+          {kind === "object" && activeTemplateDoc && primaryTypeBadge && (
+            <label className="new-ent-template-banner">
+              <input
+                type="checkbox"
+                checked={applyTypeTemplate}
+                onChange={(e) => setApplyTypeTemplate(e.target.checked)}
+              />
+              <FileText size={15} className="new-ent-template-icon" />
+              <div className="new-ent-template-text">
+                <strong>
+                  {tx(
+                    `Typ-Vorlage von „${primaryTypeBadge.title}“ übernehmen`,
+                    `Apply "${primaryTypeBadge.title}" template`,
+                  )}
+                </strong>
+                {activeTemplatePreview && (
+                  <span className="new-ent-template-preview">{activeTemplatePreview}</span>
+                )}
+              </div>
+            </label>
           )}
         </div>
 

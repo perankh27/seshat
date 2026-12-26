@@ -8147,3 +8147,323 @@ button.assistant-action-chip:hover {
     font-size: 0.94rem;
   }
 }
+
+
+/* ==================== Step 2: TipTap Tables, Toggles, Callouts & Type Templates ==================== */
+
+.editor-table-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.42rem 0.75rem;
+  border-block-start: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent-soft) 35%, var(--bg-subtle));
+}
+
+.editor-table-bar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-inline-end: 0.2rem;
+}
+
+.tiptap-wrap .ProseMirror table,
+.journal-ro-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+  margin: 0.75rem 0;
+  font-size: 0.9rem;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.tiptap-wrap .ProseMirror th,
+.tiptap-wrap .ProseMirror td,
+.journal-ro-table th,
+.journal-ro-table td {
+  border: 1px solid var(--border);
+  padding: 0.48rem 0.65rem;
+  text-align: start;
+  vertical-align: top;
+  min-inline-size: 72px;
+  position: relative;
+}
+
+.tiptap-wrap .ProseMirror th,
+.journal-ro-table th {
+  background: var(--bg-subtle);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tiptap-wrap .ProseMirror td p,
+.tiptap-wrap .ProseMirror th p {
+  margin: 0;
+}
+
+.tiptap-wrap .ProseMirror .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  pointer-events: none;
+}
+
+.journal-ro-table-wrap {
+  overflow-x: auto;
+  margin: 0.5rem 0;
+}
+
+/* Collapsible Toggle Block */
+.editor-toggle-block {
+  margin: 0.6rem 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.editor-toggle-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.42rem 0.55rem;
+  background: color-mix(in srgb, var(--bg-elevated) 55%, var(--bg-subtle));
+}
+
+.editor-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 24px;
+  block-size: 24px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.editor-toggle-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.editor-toggle-summary {
+  flex: 1;
+  min-inline-size: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  font-size: 0.92rem;
+  outline: none;
+  padding: 0.1rem 0.25rem;
+}
+
+.editor-toggle-summary:focus {
+  background: var(--bg-elevated);
+  border-radius: var(--radius-xs, 4px);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.editor-toggle-body {
+  padding: 0.45rem 0.85rem 0.65rem 2.15rem;
+  border-block-start: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.editor-block-inline-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 24px;
+  block-size: 24px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  opacity: 0.35;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+  flex-shrink: 0;
+}
+
+.editor-toggle-block:hover .editor-block-inline-del,
+.editor-callout-block:hover .editor-block-inline-del,
+.editor-block-inline-del:focus-visible {
+  opacity: 1;
+}
+
+.editor-block-inline-del:hover {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+
+.journal-ro-toggle {
+  margin: 0.5rem 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  padding: 0.45rem 0.7rem;
+}
+
+.journal-ro-toggle > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.journal-ro-toggle-body {
+  margin-block-start: 0.45rem;
+  padding-inline-start: 0.85rem;
+}
+
+/* Callout / Highlight Box */
+.editor-callout-block,
+.journal-ro-callout {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  margin: 0.65rem 0;
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  border-inline-start: 4px solid var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 42%, var(--bg-elevated));
+}
+
+.editor-callout-block[data-tone="tip"],
+.journal-ro-callout[data-tone="tip"] {
+  border-color: color-mix(in srgb, #16a34a 30%, var(--border));
+  border-inline-start-color: #16a34a;
+  background: color-mix(in srgb, #16a34a 9%, var(--bg-elevated));
+}
+
+.editor-callout-block[data-tone="warning"],
+.journal-ro-callout[data-tone="warning"] {
+  border-color: color-mix(in srgb, #d97706 38%, var(--border));
+  border-inline-start-color: #d97706;
+  background: color-mix(in srgb, #f59e0b 11%, var(--bg-elevated));
+}
+
+.editor-callout-block[data-tone="note"],
+.journal-ro-callout[data-tone="note"] {
+  border-color: color-mix(in srgb, #7c3aed 30%, var(--border));
+  border-inline-start-color: #7c3aed;
+  background: color-mix(in srgb, #7c3aed 9%, var(--bg-elevated));
+}
+
+.editor-callout-gutter {
+  flex-shrink: 0;
+}
+
+.editor-callout-tone-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 28px;
+  block-size: 28px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: 1.05rem;
+  cursor: pointer;
+}
+
+.editor-callout-tone-btn:hover {
+  background: color-mix(in srgb, var(--bg-elevated) 75%, transparent);
+  border-color: var(--border);
+}
+
+.editor-callout-content,
+.journal-ro-callout-body {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.editor-callout-content > :first-child,
+.journal-ro-callout-body > :first-child {
+  margin-block-start: 0;
+}
+
+.editor-callout-content > :last-child,
+.journal-ro-callout-body > :last-child {
+  margin-block-end: 0;
+}
+
+.journal-ro-callout-emoji {
+  font-size: 1.05rem;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+/* Type Template Modal & NewEntityDialog Banner */
+.type-template-dialog {
+  inline-size: min(820px, 94vw);
+}
+
+.type-template-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.type-template-hint {
+  margin: 0;
+  font-size: 0.83rem;
+  color: var(--text-muted);
+}
+
+.type-template-editor .tiptap-wrap {
+  min-block-size: 240px;
+  max-block-size: 52dvh;
+  overflow-y: auto;
+}
+
+.new-ent-template-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--bg-subtle));
+  cursor: pointer;
+  font-size: 0.84rem;
+}
+
+.new-ent-template-banner input[type="checkbox"] {
+  margin-block-start: 0.15rem;
+  accent-color: var(--accent);
+}
+
+.new-ent-template-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+  margin-block-start: 0.1rem;
+}
+
+.new-ent-template-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-inline-size: 0;
+}
+
+.new-ent-template-preview {
+  font-size: 0.77rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

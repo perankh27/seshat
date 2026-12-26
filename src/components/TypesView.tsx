@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
+  FileText,
   Link2,
   List,
   Pencil,
@@ -11,6 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { api } from "../api";
 import { useI18n } from "../i18n";
 import type {
   CreatePredicateInput,
@@ -22,6 +24,7 @@ import type {
 import { EmojiPicker } from "./EmojiPicker";
 import { ModalDialog } from "./ModalDialog";
 import { PredicateDialog } from "./PredicateDialog";
+import { RichEditor } from "./RichEditor";
 import { TypeDatabasePanel } from "./TypeDatabaseView";
 
 interface TypesViewProps {
@@ -108,6 +111,52 @@ export function TypesView({
   const [editingPred, setEditingPred] = useState<PredicateDef | null>(null);
   const [predDefaultTypeId, setPredDefaultTypeId] = useState<string>("");
   const [assigningTypeId, setAssigningTypeId] = useState<string | null>(null);
+
+  // Per-Type Document Template Editor (stored in the Type entity's own docJson)
+  const [templateType, setTemplateType] = useState<EntityRefBadge | null>(null);
+  const [templateDoc, setTemplateDoc] = useState<Record<string, unknown> | null>(null);
+  const [templateLoading, setTemplateLoading] = useState(false);
+  const [templateError, setTemplateError] = useState<string | null>(null);
+  const templateFlushRef = useRef<(() => Promise<void>) | null>(null);
+
+  const openTemplateEditor = async (t: EntityRefBadge) => {
+    setTemplateType(t);
+    setTemplateDoc(null);
+    setTemplateError(null);
+    setTemplateLoading(true);
+    try {
+      const detail = await api.getEntityDetail(t.id);
+      setTemplateDoc(detail.entity.docJson ?? { type: "doc", content: [{ type: "paragraph" }] });
+    } catch (err) {
+      setTemplateError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTemplateLoading(false);
+    }
+  };
+
+  const closeTemplateEditor = async () => {
+    try {
+      await templateFlushRef.current?.();
+    } catch {
+      // ignore flush errors on close
+    }
+    setTemplateType(null);
+    setTemplateDoc(null);
+    setTemplateError(null);
+  };
+
+  const handleSaveTemplateDoc = async (docJson: Record<string, unknown>) => {
+    if (!templateType) return;
+    await api.updateEntity({ id: templateType.id, docJson });
+    setTemplateDoc(docJson);
+  };
+
+  const handleClearTemplate = async () => {
+    if (!templateType) return;
+    const emptyDoc: Record<string, unknown> = { type: "doc", content: [{ type: "paragraph" }] };
+    await api.updateEntity({ id: templateType.id, docJson: emptyDoc });
+    setTemplateDoc(emptyDoc);
+  };
 
   const activeListType = useMemo(
     () =>
@@ -290,6 +339,15 @@ export function TypesView({
             >
               <Plus size={14} />
               {tx("Neues Objekt", "New object")}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => openTemplateEditor(activeListType)}
+              title={tx("Standard-Vorlage für neue Objekte dieses Typs bearbeiten", "Edit default template for new objects of this type")}
+            >
+              <FileText size={13} />
+              {tx("Vorlage", "Template")}
             </button>
             <button
               type="button"
@@ -536,6 +594,67 @@ export function TypesView({
             </>
           )}
         </ModalDialog>
+
+        <ModalDialog
+          open={Boolean(templateType)}
+          onClose={() => void closeTemplateEditor()}
+          title={
+            templateType
+              ? tx(
+                  `Vorlage für ${templateType.icon} ${templateType.title}`,
+                  `Template for ${templateType.icon} ${templateType.title}`,
+                )
+              : tx("Typ-Vorlage", "Type template")
+          }
+          className="type-template-dialog"
+        >
+          {templateType && (
+            <>
+              <div className="dialog-body type-template-body">
+                <p className="type-template-hint">
+                  {tx(
+                    "Diese Vorlage wird automatisch vorausgefüllt, wenn ein neues Objekt mit diesem Typ erstellt wird (inkl. Tabellen, Toggles, Callouts & Checklisten).",
+                    "This template is automatically pre-filled whenever a new object of this type is created (including tables, toggles, callouts & checklists).",
+                  )}
+                </p>
+                {templateError && (
+                  <div className="sync-banner" data-kind="err">
+                    <span>{templateError}</span>
+                  </div>
+                )}
+                {templateLoading || !templateDoc ? (
+                  <div className="empty-state">{tx("Lade Vorlage…", "Loading template…")}</div>
+                ) : (
+                  <RichEditor
+                    entityId={`template-${templateType.id}`}
+                    initialDoc={templateDoc}
+                    allEntities={entities}
+                    onSaveDoc={handleSaveTemplateDoc}
+                    flushSaveRef={templateFlushRef}
+                    className="type-template-editor"
+                  />
+                )}
+              </div>
+              <div className="dialog-footer">
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => void handleClearTemplate()}
+                >
+                  <Trash2 size={14} />
+                  {tx("Vorlage leeren", "Clear template")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => void closeTemplateEditor()}
+                >
+                  {tx("Fertig", "Done")}
+                </button>
+              </div>
+            </>
+          )}
+        </ModalDialog>
       </div>
     );
   }
@@ -641,6 +760,15 @@ export function TypesView({
                     >
                       <Plus size={13} />
                       {tx("Objekt", "Object")}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={tx("Dokument-Vorlage für diesen Typ bearbeiten", "Edit document template for this type")}
+                      aria-label={tx("Vorlage bearbeiten", "Edit template")}
+                      onClick={() => openTemplateEditor(t)}
+                    >
+                      <FileText size={14} />
                     </button>
                     <button
                       type="button"
@@ -1053,6 +1181,67 @@ export function TypesView({
                         `Delete type + ${deleteTargetEntities.length} objects`,
                       )
                     : tx("Nur Typ löschen", "Delete type only")}
+              </button>
+            </div>
+          </>
+        )}
+      </ModalDialog>
+
+      <ModalDialog
+        open={Boolean(templateType)}
+        onClose={() => void closeTemplateEditor()}
+        title={
+          templateType
+            ? tx(
+                `Vorlage für ${templateType.icon} ${templateType.title}`,
+                `Template for ${templateType.icon} ${templateType.title}`,
+              )
+            : tx("Typ-Vorlage", "Type template")
+        }
+        className="type-template-dialog"
+      >
+        {templateType && (
+          <>
+            <div className="dialog-body type-template-body">
+              <p className="type-template-hint">
+                {tx(
+                  "Diese Vorlage wird automatisch vorausgefüllt, wenn ein neues Objekt mit diesem Typ erstellt wird (inkl. Tabellen, Toggles, Callouts & Checklisten).",
+                  "This template is automatically pre-filled whenever a new object of this type is created (including tables, toggles, callouts & checklists).",
+                )}
+              </p>
+              {templateError && (
+                <div className="sync-banner" data-kind="err">
+                  <span>{templateError}</span>
+                </div>
+              )}
+              {templateLoading || !templateDoc ? (
+                <div className="empty-state">{tx("Lade Vorlage…", "Loading template…")}</div>
+              ) : (
+                <RichEditor
+                  entityId={`template-${templateType.id}`}
+                  initialDoc={templateDoc}
+                  allEntities={entities}
+                  onSaveDoc={handleSaveTemplateDoc}
+                  flushSaveRef={templateFlushRef}
+                  className="type-template-editor"
+                />
+              )}
+            </div>
+            <div className="dialog-footer">
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => void handleClearTemplate()}
+              >
+                <Trash2 size={14} />
+                {tx("Vorlage leeren", "Clear template")}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void closeTemplateEditor()}
+              >
+                {tx("Fertig", "Done")}
               </button>
             </div>
           </>

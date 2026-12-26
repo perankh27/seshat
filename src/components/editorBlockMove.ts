@@ -3,7 +3,14 @@ import { Fragment, type Attrs, type Node as PMNode, type NodeType } from "@tipta
 import { NodeSelection, Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 
 const LIST_TYPES = new Set(["bulletList", "orderedList", "taskList"]);
-const TRAILING_PARAGRAPH_AFTER = new Set(["seshatImage", "horizontalRule", "codeBlock"]);
+const TRAILING_PARAGRAPH_AFTER = new Set([
+  "seshatImage",
+  "horizontalRule",
+  "codeBlock",
+  "table",
+  "seshatToggle",
+  "seshatCallout",
+]);
 const trailingParagraphPluginKey = new PluginKey("seshatTrailingParagraph");
 
 export type FlatUnit =
@@ -129,6 +136,18 @@ function describeUnit(unit: FlatUnit): string {
   }
   if (node.type.name === "horizontalRule") {
     return "— Trennlinie";
+  }
+  if (node.type.name === "table") {
+    return "⊞ Tabelle";
+  }
+  if (node.type.name === "seshatToggle") {
+    const summary = String(node.attrs.summary || "").trim();
+    return summary ? `▸ ${summary.slice(0, 38)}` : "▸ Toggle";
+  }
+  if (node.type.name === "seshatCallout") {
+    const emoji = String(node.attrs.emoji || "💡");
+    const txt = node.textContent.replace(/\s+/g, " ").trim();
+    return txt ? `${emoji} ${txt.slice(0, 36)}` : `${emoji} Callout`;
   }
   const text = node.textContent.replace(/\s+/g, " ").trim();
   if (text.length > 0) {

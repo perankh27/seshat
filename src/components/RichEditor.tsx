@@ -4,6 +4,10 @@ import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
+import Table from "@tiptap/extension-table";
+import TableRow from "@tiptap/extension-table-row";
+import TableHeader from "@tiptap/extension-table-header";
+import TableCell from "@tiptap/extension-table-cell";
 import {
   ArrowDown,
   ArrowDownToLine,
@@ -14,6 +18,7 @@ import {
   Calendar,
   CheckSquare,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   ClipboardCopy,
   Clock,
@@ -28,6 +33,7 @@ import {
   History,
   ImagePlus,
   Italic,
+  Lightbulb,
   Link2,
   List,
   ListOrdered,
@@ -40,6 +46,7 @@ import {
   Search,
   Settings2,
   Strikethrough,
+  Table2,
   Trash2,
   Undo2,
   Unlink2,
@@ -94,8 +101,10 @@ import {
 } from "./editorLink";
 import {
   primeInlineImageCache,
+  SeshatCalloutNode,
   SeshatImageNode,
   SeshatMentionNode,
+  SeshatToggleNode,
 } from "./editorNodes";
 import {
   getNoteSearchState,
@@ -433,6 +442,12 @@ export function RichEditor({
         }),
         TaskList,
         TaskItem.configure({ nested: true }),
+        Table.configure({ resizable: false }),
+        TableRow,
+        TableHeader,
+        TableCell,
+        SeshatToggleNode,
+        SeshatCalloutNode,
         Placeholder.configure({
           placeholder: () =>
             globalTx(
@@ -1424,6 +1439,48 @@ export function RichEditor({
         run: (ed) => ed.chain().focus().toggleOrderedList().run(),
       },
       {
+        id: "table",
+        label: tx("Tabelle (3×3)", "Table (3×3)"),
+        description: tx("Strukturierte Tabelle mit Kopfzeile einfügen", "Insert a structured table with header row"),
+        keywords: "tabelle table grid spalten zeilen matrix raster",
+        icon: <Table2 size={15} />,
+        run: (ed) => ed.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
+      },
+      {
+        id: "toggle",
+        label: tx("Toggle (Aufklappblock)", "Toggle (Collapsible)"),
+        description: tx("Einklappbarer Abschnitt für Details & Notizen", "Collapsible section for details & notes"),
+        keywords: "toggle details klappen aufklappen einklappen accordion spoiler",
+        icon: <ChevronRight size={15} />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: "seshatToggle",
+              attrs: { summary: tx("Details", "Details"), open: true },
+              content: [{ type: "paragraph" }],
+            })
+            .run(),
+      },
+      {
+        id: "callout",
+        label: tx("Callout / Hinweisbox", "Callout / Highlight Box"),
+        description: tx("Farbig abgesetzter Info-, Tipp- oder Warn-Block", "Highlighted info, tip, or warning box"),
+        keywords: "callout hinweis box tipp info warnung alert note highlight",
+        icon: <Lightbulb size={15} />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: "seshatCallout",
+              attrs: { tone: "tip", emoji: "💡" },
+              content: [{ type: "paragraph" }],
+            })
+            .run(),
+      },
+      {
         id: "quote",
         label: tx("Zitat / Hinweis", "Quote / Callout"),
         description: tx("Hervorgehobener Textblock", "Highlighted quote block"),
@@ -1712,6 +1769,61 @@ export function RichEditor({
         >
           <Quote size={15} />
         </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={editor.isActive("table")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+          }
+          title={tx("Tabelle einfügen (/tabelle)", "Insert table (/table)")}
+          aria-label={tx("Tabelle einfügen", "Insert table")}
+        >
+          <Table2 size={15} />
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={editor.isActive("seshatToggle")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            editor
+              .chain()
+              .focus()
+              .insertContent({
+                type: "seshatToggle",
+                attrs: { summary: tx("Details", "Details"), open: true },
+                content: [{ type: "paragraph" }],
+              })
+              .run()
+          }
+          title={tx("Aufklappbaren Toggle einfügen (/toggle)", "Insert collapsible toggle (/toggle)")}
+          aria-label={tx("Toggle einfügen", "Insert toggle")}
+        >
+          <ChevronRight size={15} />
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={editor.isActive("seshatCallout")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            editor
+              .chain()
+              .focus()
+              .insertContent({
+                type: "seshatCallout",
+                attrs: { tone: "tip", emoji: "💡" },
+                content: [{ type: "paragraph" }],
+              })
+              .run()
+          }
+          title={tx("Callout / Hinweisbox einfügen (/callout)", "Insert callout box (/callout)")}
+          aria-label={tx("Callout einfügen", "Insert callout")}
+        >
+          <Lightbulb size={15} />
+        </button>
         <span className="toolbar-sep" />
         <button
           type="button"
@@ -1990,6 +2102,63 @@ export function RichEditor({
             onClick={closeFindBar}
           >
             <X size={15} />
+          </button>
+        </div>
+      )}
+
+      {editor.isActive("table") && (
+        <div className="editor-table-bar" role="toolbar" aria-label={tx("Tabellen-Werkzeuge", "Table tools")}>
+          <span className="editor-table-bar-label">
+            <Table2 size={13} />
+            {tx("Tabelle", "Table")}
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().addRowAfter().run()}
+          >
+            {tx("+ Zeile", "+ Row")}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().deleteRow().run()}
+          >
+            {tx("− Zeile", "− Row")}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().addColumnAfter().run()}
+          >
+            {tx("+ Spalte", "+ Col")}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().deleteColumn().run()}
+          >
+            {tx("− Spalte", "− Col")}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleHeaderRow().run()}
+          >
+            {tx("Kopfzeile", "Header")}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-danger"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().deleteTable().run()}
+          >
+            {tx("Tabelle löschen", "Delete table")}
           </button>
         </div>
       )}

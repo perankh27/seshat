@@ -82,6 +82,15 @@ function findDocMatches(
       if (hay.includes(needle)) {
         matches.push({ from: pos, to: pos + node.nodeSize, kind: "node" });
       }
+      return;
+    }
+
+    if (node.type.name === "seshatToggle") {
+      const summary = String(node.attrs.summary ?? "");
+      const hay = caseSensitive ? summary : summary.toLowerCase();
+      if (hay.includes(needle)) {
+        matches.push({ from: pos, to: pos + node.nodeSize, kind: "node" });
+      }
     }
   });
   return matches;

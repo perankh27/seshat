@@ -195,6 +195,16 @@ fn collect_text(node: &JsonValue, out: &mut String) {
                 out.push('\n');
             }
         }
+    } else if node_type == "seshatToggle" {
+        if let Some(summary) = node
+            .get("attrs")
+            .and_then(|a| a.get("summary"))
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            out.push_str(summary);
+            out.push('\n');
+        }
     }
     if let Some(text) = node.get("text").and_then(|t| t.as_str()) {
         out.push_str(text);
@@ -206,10 +216,20 @@ fn collect_text(node: &JsonValue, out: &mut String) {
     }
     if matches!(
         node_type,
-        "paragraph" | "heading" | "listItem" | "taskItem" | "blockquote" | "codeBlock"
+        "paragraph"
+            | "heading"
+            | "listItem"
+            | "taskItem"
+            | "blockquote"
+            | "codeBlock"
+            | "tableRow"
+            | "seshatToggle"
+            | "seshatCallout"
     ) && !out.ends_with('\n')
     {
         out.push('\n');
+    } else if matches!(node_type, "tableCell" | "tableHeader") && !out.ends_with(' ') && !out.ends_with('\n') {
+        out.push(' ');
     }
 }
 
@@ -325,6 +345,59 @@ fn render_block(node: &JsonValue, out: &mut String, indent: usize) {
         }
         "horizontalRule" => {
             out.push_str("---\n\n");
+        }
+        "table" => {
+            if let Some(rows) = node.get("content").and_then(|c| c.as_array()) {
+                for (r_idx, row) in rows.iter().enumerate() {
+                    let cells = row
+                        .get("content")
+                        .and_then(|c| c.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let rendered: Vec<String> = cells
+                        .iter()
+                        .map(|cell| {
+                            let mut txt = String::new();
+                            collect_inline_text(cell, &mut txt);
+                            txt.trim().replace('|', "\\|").replace('\n', " ")
+                        })
+                        .collect();
+                    out.push_str(&format!("| {} |\n", rendered.join(" | ")));
+                    if r_idx == 0 {
+                        let sep = vec!["---"; rendered.len().max(1)].join(" | ");
+                        out.push_str(&format!("| {sep} |\n"));
+                    }
+                }
+                out.push('\n');
+            }
+        }
+        "seshatToggle" => {
+            let summary = node
+                .get("attrs")
+                .and_then(|a| a.get("summary"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("Details");
+            out.push_str(&format!("<details>\n<summary>{summary}</summary>\n\n"));
+            if let Some(children) = node.get("content").and_then(|c| c.as_array()) {
+                for child in children {
+                    render_block(child, out, indent);
+                }
+            }
+            out.push_str("</details>\n\n");
+        }
+        "seshatCallout" => {
+            let tone = node
+                .get("attrs")
+                .and_then(|a| a.get("tone"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("info")
+                .to_uppercase();
+            out.push_str(&format!("> [!{tone}]\n"));
+            let text = extract_doc_text(node);
+            for line in text.lines() {
+                out.push_str(&format!("> {line}\n"));
+            }
+            out.push('\n');
         }
         "seshatImage" => {
             let attrs = node.get("attrs");
