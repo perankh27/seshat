@@ -1326,7 +1326,12 @@ export function App() {
       {!isDesktop && pwaUpdateVersion && !pwaBannerDismissed && (
         <div className="pwa-update-banner" role="status" aria-live="polite">
           <div className="pwa-update-banner-main">
-            <span>Neue Seshat-Version v{pwaUpdateVersion} verfügbar</span>
+            <span>
+              {tx(
+                `Neue Seshat-Version v${pwaUpdateVersion} verfügbar`,
+                `New Seshat version v${pwaUpdateVersion} available`,
+              )}
+            </span>
             <div className="pwa-update-actions">
               <button
                 type="button"
@@ -1334,12 +1339,14 @@ export function App() {
                 disabled={pwaUpdating}
                 onClick={handleApplyPwaUpdate}
               >
-                {pwaUpdating ? "Aktualisiere…" : "Jetzt aktualisieren"}
+                {pwaUpdating
+                  ? tx("Aktualisiere…", "Updating…")
+                  : tx("Jetzt aktualisieren", "Update now")}
               </button>
               <button
                 type="button"
                 className="pwa-update-close"
-                aria-label="Hinweis schließen"
+                aria-label={tx("Hinweis schließen", "Dismiss notice")}
                 onClick={() => setPwaBannerDismissed(true)}
               >
                 ×
@@ -1573,6 +1580,10 @@ export function App() {
                 await loadSyncStatus();
                 scheduleAutoSync();
               }}
+              onRevisionRestored={async () => {
+                await loadSyncStatus();
+                scheduleAutoSync();
+              }}
               onAddAttachment={handleAddAttachment}
               onQuickCreateEntity={handleQuickCreateEntity}
               onOpenTasksTab={handleOpenTasks}
@@ -1592,6 +1603,15 @@ export function App() {
             isFavorite={favoriteIds.includes(entityDetail.entity.id)}
             onToggleFavorite={() => toggleFavorite(entityDetail.entity.id)}
             onUpdateEntity={handleUpdateEntity}
+            onRevisionRestored={async (restored) => {
+              const [detail] = await Promise.all([
+                api.getEntityDetail(restored.id),
+                loadWorkspace(false),
+                loadSyncStatus(),
+              ]);
+              setEntityDetail(detail);
+              scheduleAutoSync();
+            }}
             onArchiveEntity={handleArchiveEntity}
             onDeleteEntity={handleDeleteEntity}
             onToggleType={handleToggleType}

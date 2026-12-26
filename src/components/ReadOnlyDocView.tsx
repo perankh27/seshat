@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { api } from "../api";
+import { tx } from "../i18n";
 
 interface TipTapMark {
   type?: string;
@@ -217,7 +218,7 @@ export function ReadOnlyDocView({ docJson, onSelectEntity }: ReadOnlyDocViewProp
         return <hr key={key} />;
       case "seshatMention": {
         const id = typeof node.attrs?.id === "string" ? node.attrs.id : "";
-        const label = typeof node.attrs?.label === "string" ? node.attrs.label : "Objekt";
+        const label = typeof node.attrs?.label === "string" ? node.attrs.label : tx("Objekt", "Object");
         const icon = typeof node.attrs?.icon === "string" ? node.attrs.icon : "📄";
         return (
           <button

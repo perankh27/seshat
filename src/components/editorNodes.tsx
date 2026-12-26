@@ -8,6 +8,7 @@ import {
 } from "@tiptap/react";
 import { Image as ImageIcon, Maximize2, Trash2 } from "lucide-react";
 import { api, isTauriRuntime } from "../api";
+import { useI18n } from "../i18n";
 import type { EntityListItem } from "../types";
 
 // In-memory cache for Tauri base64 data URLs so inline images don't flicker on re-render
@@ -33,9 +34,10 @@ function hasDecorationSpec(
 }
 
 function MentionNodeView({ node, extension, decorations }: NodeViewProps) {
+  const { tx } = useI18n();
   const opts = extension.options as SeshatMentionOptions;
   const id = String(node.attrs.id ?? "");
-  const fallbackLabel = String(node.attrs.label ?? "Objekt");
+  const fallbackLabel = String(node.attrs.label ?? tx("Objekt", "Object"));
   const fallbackIcon = String(node.attrs.icon ?? "📄");
 
   const live = opts.getEntities?.().find((e) => e.id === id);
@@ -63,7 +65,7 @@ function MentionNodeView({ node, extension, decorations }: NodeViewProps) {
           e.stopPropagation();
           if (id) opts.onSelectEntity?.(id);
         }}
-        title={`Zu „${label}“ springen`}
+        title={tx(`Zu „${label}“ springen`, `Jump to "${label}"`)}
       >
         <span className="editor-mention-icon">{icon}</span>
         <span>{label}</span>
@@ -122,9 +124,10 @@ export interface SeshatImageOptions {
 }
 
 function ImageNodeView({ node, updateAttributes, deleteNode, extension, decorations }: NodeViewProps) {
+  const { tx } = useI18n();
   const opts = extension.options as SeshatImageOptions;
   const attachmentId = String(node.attrs.attachmentId ?? "");
-  const filename = String(node.attrs.filename ?? "Foto");
+  const filename = String(node.attrs.filename ?? tx("Foto", "Photo"));
   const caption = String(node.attrs.caption ?? "");
   const isSearchMatch = hasDecorationSpec(decorations, "noteSearchMatch");
   const isSearchActive = hasDecorationSpec(decorations, "noteSearchActive");
@@ -183,7 +186,11 @@ function ImageNodeView({ node, updateAttributes, deleteNode, extension, decorati
         ) : (
           <div className="editor-image-loading">
             <ImageIcon size={22} />
-            <span>{failed ? `Bild „${filename}“ nicht gefunden` : `Lade ${filename}…`}</span>
+            <span>
+              {failed
+                ? tx(`Bild „${filename}“ nicht gefunden`, `Image "${filename}" not found`)
+                : tx(`Lade ${filename}…`, `Loading ${filename}…`)}
+            </span>
           </div>
         )}
         <div className="editor-image-overlay">
@@ -191,8 +198,8 @@ function ImageNodeView({ node, updateAttributes, deleteNode, extension, decorati
             <button
               type="button"
               className="editor-image-action"
-              title="Groß anzeigen"
-              aria-label="Groß anzeigen"
+              title={tx("Groß anzeigen", "View full size")}
+              aria-label={tx("Groß anzeigen", "View full size")}
               onClick={() => opts.onPreviewImage?.(src, filename, caption)}
             >
               <Maximize2 size={14} />
@@ -201,8 +208,8 @@ function ImageNodeView({ node, updateAttributes, deleteNode, extension, decorati
           <button
             type="button"
             className="editor-image-action editor-image-action-danger"
-            title="Bildblock aus Dokument entfernen"
-            aria-label="Bildblock entfernen"
+            title={tx("Bildblock aus Dokument entfernen", "Remove image block from document")}
+            aria-label={tx("Bildblock entfernen", "Remove image block")}
             onClick={() => deleteNode()}
           >
             <Trash2 size={14} />
@@ -212,7 +219,10 @@ function ImageNodeView({ node, updateAttributes, deleteNode, extension, decorati
       <input
         className="editor-image-caption"
         value={caption}
-        placeholder={`${filename} — Bildunterschrift hinzufügen…`}
+        placeholder={tx(
+          `${filename} — Bildunterschrift hinzufügen…`,
+          `${filename} — Add a caption…`,
+        )}
         onChange={(e) => updateAttributes({ caption: e.target.value })}
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}

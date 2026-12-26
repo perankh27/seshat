@@ -514,7 +514,7 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
                   className="input"
                   value={calCalendarLabel}
                   onChange={(e) => setCalCalendarLabel(e.target.value)}
-                  placeholder="Persönlich"
+                  placeholder={tx("Persönlich", "Personal")}
                 />
               </div>
 

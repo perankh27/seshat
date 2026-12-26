@@ -25,6 +25,7 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  History,
   ImagePlus,
   Italic,
   Link2,
@@ -34,26 +35,28 @@ import {
   Pilcrow,
   Plus,
   Quote,
+  Redo2,
   Scissors,
   Search,
   Settings2,
   Strikethrough,
   Trash2,
+  Undo2,
   Unlink2,
   Wand2,
   X,
   Zap,
 } from "lucide-react";
 import { api } from "../api";
-import { useI18n } from "../i18n";
+import { tx as globalTx, useI18n } from "../i18n";
 import type { AttachmentMeta, Entity, EntityListItem } from "../types";
 import {
-  DATE_PRESETS,
   DEFAULT_DATETIME_PREFS,
   formatDateTimePattern,
+  getDatePresets,
+  getTimePresets,
   loadDateTimePrefs,
   saveDateTimePrefs,
-  TIME_PRESETS,
   type DateTimeInsertPrefs,
 } from "../utils/dateTimeInsert";
 import { readFileAsBase64 } from "../utils/format";
@@ -134,7 +137,10 @@ interface RichEditorProps {
     opts?: { inTaskItem?: boolean },
   ) => Promise<Entity | null>;
   onOpenInlineFact?: () => void;
+  onOpenHistory?: () => void;
   insertFactRef?: React.MutableRefObject<((text: string) => void) | null>;
+  flushSaveRef?: React.MutableRefObject<(() => Promise<void>) | null>;
+  externalDocOverride?: { tick: number; docJson: Record<string, unknown> } | null;
   findTriggerTick?: number;
   isVisible?: boolean;
   autoFocus?: boolean;
@@ -190,7 +196,10 @@ export function RichEditor({
   onUploadInlineImage,
   onQuickCreateEntity,
   onOpenInlineFact,
+  onOpenHistory,
   insertFactRef,
+  flushSaveRef,
+  externalDocOverride = null,
   findTriggerTick = 0,
   isVisible = true,
   autoFocus = false,
@@ -254,6 +263,8 @@ export function RichEditor({
   const findOpenRef = useRef(findOpen);
   findOpenRef.current = findOpen;
   const lastFindTickRef = useRef(findTriggerTick);
+  const lastOverrideTickRef = useRef(externalDocOverride?.tick ?? 0);
+  const suppressNextUpdateSaveRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
   const autoJumpEndRef = useRef(autoJumpEnd);
   autoJumpEndRef.current = autoJumpEnd;
@@ -307,7 +318,12 @@ export function RichEditor({
     try {
       for (const file of list) {
         if (file.size > MAX_IMAGE_BYTES) {
-          throw new Error(`„${file.name}“ ist größer als 10 MB.`);
+          throw new Error(
+            tx(
+              `„${file.name}“ ist größer als 10 MB.`,
+              `"${file.name}" is larger than 10 MB.`,
+            ),
+          );
         }
         const b64 = await readFileAsBase64(file);
         const meta = await uploader(file, b64);
@@ -408,11 +424,20 @@ export function RichEditor({
   const editor = useEditor(
     {
       extensions: [
-        StarterKit,
+        StarterKit.configure({
+          history: {
+            depth: 250,
+            newGroupDelay: 400,
+          },
+        }),
         TaskList,
         TaskItem.configure({ nested: true }),
         Placeholder.configure({
-          placeholder: "Schreibe los… Tippe „/“ für Checkbox, Foto & Blöcke oder „@“ zum Verlinken",
+          placeholder: () =>
+            globalTx(
+              "Schreibe los… Tippe „/“ für Checkbox, Foto & Blöcke oder „@“ zum Verlinken",
+              'Start writing… Type "/" for checkboxes, photos & blocks or "@" to link',
+            ),
         }),
         SeshatMentionNode.configure({
           onSelectEntity: (id) => onSelectRef.current?.(id),
@@ -476,6 +501,13 @@ export function RichEditor({
           requestAnimationFrame(() => syncHandleToSelection(ed));
         }
 
+        if (suppressNextUpdateSaveRef.current) {
+          suppressNextUpdateSaveRef.current = false;
+          dirtyDocRef.current = null;
+          setSaveState("saved");
+          return;
+        }
+
         const latestJson = ed.getJSON() as Record<string, unknown>;
         dirtyDocRef.current = latestJson;
         setSaveState("dirty");
@@ -499,6 +531,58 @@ export function RichEditor({
   );
 
   editorRef.current = editor;
+
+  // Allow parent views (e.g. before opening Note History / restoring a version) to flush unsaved edits immediately
+  useEffect(() => {
+    if (!flushSaveRef) return;
+    flushSaveRef.current = async () => {
+      if (timerRef.current) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      const pending = dirtyDocRef.current;
+      if (!pending) return;
+      dirtyDocRef.current = null;
+      setSaveState("saving");
+      try {
+        await onSaveRef.current(pending);
+        setSaveState("saved");
+      } catch {
+        dirtyDocRef.current = pending;
+        setSaveState("dirty");
+      }
+    };
+    return () => {
+      flushSaveRef.current = null;
+    };
+  }, [flushSaveRef]);
+
+  // Apply restored version into the live editor via an undoable ProseMirror transaction
+  // so the user immediately sees the restored content AND can even press Ctrl+Z to undo the restore.
+  useEffect(() => {
+    if (!externalDocOverride || !editor) return;
+    if (externalDocOverride.tick === lastOverrideTickRef.current) return;
+    lastOverrideTickRef.current = externalDocOverride.tick;
+
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    dirtyDocRef.current = null;
+
+    try {
+      const normalized = ensureTrailingParagraphJson(externalDocOverride.docJson);
+      const nextNode = editor.schema.nodeFromJSON(normalized);
+      suppressNextUpdateSaveRef.current = true;
+      const tr = editor.state.tr.replaceWith(0, editor.state.doc.content.size, nextNode.content);
+      editor.view.dispatch(tr);
+      setSaveState("saved");
+    } catch {
+      suppressNextUpdateSaveRef.current = false;
+      editor.commands.setContent(ensureTrailingParagraphJson(externalDocOverride.docJson), false);
+      setSaveState("saved");
+    }
+  }, [externalDocOverride, editor]);
 
   const computeHandleTop = (unitRect: DOMRect, wrapRect: DOMRect): number => {
     const offset = unitRect.height < 28 ? (unitRect.height - 24) / 2 : 1;
@@ -1164,25 +1248,34 @@ export function RichEditor({
     const items: SlashCommandItem[] = [
       {
         id: "checkbox",
-        label: "Checkbox / Checkliste",
-        description: "Aufgabe mit abhakbarer Checkbox einfügen",
-        keywords: "checkbox check todo aufgabe task liste abhaken",
+        label: tx("Checkbox / Checkliste", "Checkbox / Checklist"),
+        description: tx(
+          "Aufgabe mit abhakbarer Checkbox einfügen",
+          "Insert a task with a checkable checkbox",
+        ),
+        keywords: "checkbox check todo aufgabe task liste checklist abhaken",
         icon: <CheckSquare size={15} />,
         run: (ed) => ed.chain().focus().toggleTaskList().run(),
       },
       {
         id: "photo",
-        label: "Foto / Bild einfügen",
-        description: "Bild hochladen, synchronisieren und inline anzeigen",
-        keywords: "foto bild image photo kamera screenshot anhang",
+        label: tx("Foto / Bild einfügen", "Insert photo / image"),
+        description: tx(
+          "Bild hochladen, synchronisieren und inline anzeigen",
+          "Upload, sync, and display an image inline",
+        ),
+        keywords: "foto bild image photo kamera screenshot anhang picture",
         icon: <ImagePlus size={15} />,
         run: () => fileInputRef.current?.click(),
       },
       {
         id: "mention",
-        label: "Objekt verknüpfen (@)",
-        description: "Klickbaren Link zu einer anderen Notiz / Entity setzen",
-        keywords: "link verknuepfung mention objekt notiz eintrag referenz @",
+        label: tx("Objekt verknüpfen (@)", "Link object (@)"),
+        description: tx(
+          "Klickbaren Link zu einer anderen Notiz / Entity setzen",
+          "Insert a clickable link to another note / entity",
+        ),
+        keywords: "link verknuepfung mention objekt object notiz note eintrag referenz @",
         icon: <AtSign size={15} />,
         run: (ed) => {
           ed.chain().focus().insertContent("@").run();
@@ -1190,107 +1283,119 @@ export function RichEditor({
       },
       {
         id: "date",
-        label: "Aktuelles Datum einfügen",
-        description: `Fügt ${formatDateTimePattern(new Date(), dateTimePrefsRef.current.datePattern)} ein`,
-        keywords: "datum date heute wochentag kalender tag",
+        label: tx("Aktuelles Datum einfügen", "Insert current date"),
+        description: tx(
+          `Fügt ${formatDateTimePattern(new Date(), dateTimePrefsRef.current.datePattern, locale)} ein`,
+          `Inserts ${formatDateTimePattern(new Date(), dateTimePrefsRef.current.datePattern, locale)}`,
+        ),
+        keywords: "datum date heute today wochentag kalender tag",
         icon: <Calendar size={15} />,
         run: (ed) => {
           ed.chain()
             .focus()
-            .insertContent(formatDateTimePattern(new Date(), dateTimePrefsRef.current.datePattern))
+            .insertContent(formatDateTimePattern(new Date(), dateTimePrefsRef.current.datePattern, locale))
             .run();
         },
       },
       {
         id: "time",
-        label: "Aktuelle Uhrzeit einfügen",
-        description: `Fügt ${formatDateTimePattern(new Date(), dateTimePrefsRef.current.timePattern)} ein`,
-        keywords: "uhrzeit zeit time stunde jetzt",
+        label: tx("Aktuelle Uhrzeit einfügen", "Insert current time"),
+        description: tx(
+          `Fügt ${formatDateTimePattern(new Date(), dateTimePrefsRef.current.timePattern, locale)} ein`,
+          `Inserts ${formatDateTimePattern(new Date(), dateTimePrefsRef.current.timePattern, locale)}`,
+        ),
+        keywords: "uhrzeit zeit time stunde jetzt now clock",
         icon: <Clock size={15} />,
         run: (ed) => {
           ed.chain()
             .focus()
-            .insertContent(formatDateTimePattern(new Date(), dateTimePrefsRef.current.timePattern))
+            .insertContent(formatDateTimePattern(new Date(), dateTimePrefsRef.current.timePattern, locale))
             .run();
         },
       },
       {
         id: "hyperlink",
-        label: "Hyperlink / URL einfügen",
-        description: "Web-Link setzen oder URLs in dieser Notiz umwandeln",
+        label: tx("Hyperlink / URL einfügen", "Insert hyperlink / URL"),
+        description: tx(
+          "Web-Link setzen oder URLs in dieser Notiz umwandeln",
+          "Insert a web link or auto-link URLs in this note",
+        ),
         keywords: "url hyperlink web link http https umwandeln",
         icon: <Link2 size={15} />,
         run: () => openLinkDialog(),
       },
       {
         id: "text",
-        label: "Normaler Text",
-        description: "Überschrift, Liste oder Zitat zurück in normalen Absatz umwandeln",
+        label: tx("Normaler Text", "Normal text"),
+        description: tx(
+          "Überschrift, Liste oder Zitat zurück in normalen Absatz umwandeln",
+          "Convert heading, list, or quote back to a normal paragraph",
+        ),
         keywords: "text absatz paragraph normal plain standard p",
         icon: <Pilcrow size={15} />,
         run: (ed) => applyBlockFormat(ed, "paragraph"),
       },
       {
         id: "h1",
-        label: "Überschrift 1",
-        description: "Große Abschnittsüberschrift",
-        keywords: "h1 ueberschrift titel heading gross",
+        label: tx("Überschrift 1", "Heading 1"),
+        description: tx("Große Abschnittsüberschrift", "Large section heading"),
+        keywords: "h1 ueberschrift titel heading title large gross",
         icon: <Heading1 size={15} />,
         run: (ed) => ed.chain().focus().toggleHeading({ level: 1 }).run(),
       },
       {
         id: "h2",
-        label: "Überschrift 2",
-        description: "Mittlere Überschrift",
-        keywords: "h2 ueberschrift heading mittel",
+        label: tx("Überschrift 2", "Heading 2"),
+        description: tx("Mittlere Überschrift", "Medium heading"),
+        keywords: "h2 ueberschrift heading medium mittel",
         icon: <Heading2 size={15} />,
         run: (ed) => ed.chain().focus().toggleHeading({ level: 2 }).run(),
       },
       {
         id: "h3",
-        label: "Überschrift 3",
-        description: "Kleine Überschrift",
-        keywords: "h3 ueberschrift heading klein",
+        label: tx("Überschrift 3", "Heading 3"),
+        description: tx("Kleine Überschrift", "Small heading"),
+        keywords: "h3 ueberschrift heading small klein",
         icon: <Heading3 size={15} />,
         run: (ed) => ed.chain().focus().toggleHeading({ level: 3 }).run(),
       },
       {
         id: "bullet",
-        label: "Aufzählung",
-        description: "Einfache Punkteliste",
-        keywords: "liste bullet punkte aufzaehlung ul",
+        label: tx("Aufzählung", "Bullet list"),
+        description: tx("Einfache Punkteliste", "Simple bulleted list"),
+        keywords: "liste list bullet punkte aufzaehlung ul",
         icon: <List size={15} />,
         run: (ed) => ed.chain().focus().toggleBulletList().run(),
       },
       {
         id: "ordered",
-        label: "Nummerierte Liste",
-        description: "Geordnete Liste 1, 2, 3",
-        keywords: "nummeriert ordered zahlen liste ol",
+        label: tx("Nummerierte Liste", "Numbered list"),
+        description: tx("Geordnete Liste 1, 2, 3", "Ordered list 1, 2, 3"),
+        keywords: "nummeriert numbered ordered zahlen liste list ol",
         icon: <ListOrdered size={15} />,
         run: (ed) => ed.chain().focus().toggleOrderedList().run(),
       },
       {
         id: "quote",
-        label: "Zitat / Hinweis",
-        description: "Hervorgehobener Textblock",
-        keywords: "zitat quote callout hinweis notiz",
+        label: tx("Zitat / Hinweis", "Quote / Callout"),
+        description: tx("Hervorgehobener Textblock", "Highlighted quote block"),
+        keywords: "zitat quote blockquote callout hinweis notiz",
         icon: <Quote size={15} />,
         run: (ed) => ed.chain().focus().toggleBlockquote().run(),
       },
       {
         id: "code",
-        label: "Codeblock",
-        description: "Formatierter Code-Abschnitt",
+        label: tx("Codeblock", "Code block"),
+        description: tx("Formatierter Code-Abschnitt", "Formatted code snippet"),
         keywords: "code codeblock snippet terminal",
         icon: <FileCode2 size={15} />,
         run: (ed) => ed.chain().focus().toggleCodeBlock().run(),
       },
       {
         id: "divider",
-        label: "Trennlinie",
-        description: "Horizontale Linie zwischen Abschnitten",
-        keywords: "trennlinie linie divider hr strich",
+        label: tx("Trennlinie", "Divider"),
+        description: tx("Horizontale Linie zwischen Abschnitten", "Horizontal rule between sections"),
+        keywords: "trennlinie linie divider rule hr strich",
         icon: <Minus size={15} />,
         run: (ed) => ed.chain().focus().setHorizontalRule().run(),
       },
@@ -1299,16 +1404,19 @@ export function RichEditor({
     if (onOpenFactRef.current) {
       items.splice(3, 0, {
         id: "fact",
-        label: "Fact im Text erfassen",
-        description: "Messwert / Ereignis protokollieren & einfügen",
-        keywords: "fact wert messwert preis gewicht protokoll",
+        label: tx("Fact im Text erfassen", "Record inline fact"),
+        description: tx(
+          "Messwert / Ereignis protokollieren & einfügen",
+          "Log a measurement or event & insert inline",
+        ),
+        keywords: "fact wert value messwert preis gewicht weight protokoll log",
         icon: <Zap size={15} />,
         run: () => onOpenFactRef.current?.(),
       });
     }
 
     return items;
-  }, []);
+  }, [locale, tx]);
 
   const filteredSlash = useMemo(() => {
     if (trigger?.kind !== "slash") return [];
@@ -1427,6 +1535,29 @@ export function RichEditor({
 
       <div className="editor-sticky-head">
       <div className="editor-toolbar">
+        <button
+          type="button"
+          className="toolbar-btn"
+          disabled={!editor.can().undo()}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor.chain().focus().undo().run()}
+          title={tx("Rückgängig (Strg+Z)", "Undo (Ctrl+Z)")}
+          aria-label={tx("Rückgängig", "Undo")}
+        >
+          <Undo2 size={15} />
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          disabled={!editor.can().redo()}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => editor.chain().focus().redo().run()}
+          title={tx("Wiederholen (Strg+Umschalt+Z / Strg+Y)", "Redo (Ctrl+Shift+Z / Ctrl+Y)")}
+          aria-label={tx("Wiederholen", "Redo")}
+        >
+          <Redo2 size={15} />
+        </button>
+        <span className="toolbar-sep" />
         <select
           className="toolbar-select"
           aria-label={tx("Block-Format", "Block format")}
@@ -1659,6 +1790,19 @@ export function RichEditor({
           <Search size={14} />
           <span>{tx("Suchen", "Find")}</span>
         </button>
+        {onOpenHistory && (
+          <button
+            type="button"
+            className="toolbar-btn"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onOpenHistory}
+            title={tx("Änderungshistorie & frühere Versionen dieser Notiz anzeigen", "View revision history & restore previous versions")}
+            aria-label={tx("Änderungshistorie", "Version history")}
+          >
+            <History size={14} />
+            <span>{tx("Historie", "History")}</span>
+          </button>
+        )}
         <button
           type="button"
           className="toolbar-btn"
@@ -1921,8 +2065,11 @@ export function RichEditor({
             data-dragging={dragOverlay ? "true" : "false"}
             data-menu-open={blockMenu?.idx === hoveredHandle.idx ? "true" : "false"}
             style={{ top: hoveredHandle.top }}
-            title="Ziehen zum Verschieben · Klick für Aktionen (Alt+↑ / Alt+↓)"
-            aria-label="Block verschieben oder bearbeiten"
+            title={tx(
+              "Ziehen zum Verschieben · Klick für Aktionen (Alt+↑ / Alt+↓)",
+              "Drag to move · Click for actions (Alt+↑ / Alt+↓)",
+            )}
+            aria-label={tx("Block verschieben oder bearbeiten", "Move or edit block")}
             onPointerDown={handleGripPointerDown}
             onPointerMove={handleGripPointerMove}
             onPointerUp={(e) => finishGripPointer(e, false)}
@@ -2120,7 +2267,7 @@ export function RichEditor({
         <div
           ref={editorEndRef}
           className="editor-bottom-spacer"
-          title="Klicken zum Weiterschreiben am Ende"
+          title={tx("Klicken zum Weiterschreiben am Ende", "Click to continue writing at the end")}
           onClick={() => focusWritableEnd(editor, false)}
         />
       </div>
@@ -2130,18 +2277,27 @@ export function RichEditor({
         <div
           className="editor-popover"
           role="listbox"
-          aria-label={trigger.kind === "slash" ? "Befehle" : "Objekt verlinken"}
+          aria-label={
+            trigger.kind === "slash"
+              ? tx("Befehle", "Commands")
+              : tx("Objekt verlinken", "Link object")
+          }
           style={{ top: trigger.coords.top, left: trigger.coords.left }}
         >
           <div className="editor-popover-head">
             {trigger.kind === "slash"
-              ? `Block einfügen${trigger.query ? ` · /${trigger.query}` : ""}`
-              : `Objekt verlinken${trigger.query ? ` · @${trigger.query}` : ""}`}
+              ? `${tx("Block einfügen", "Insert block")}${trigger.query ? ` · /${trigger.query}` : ""}`
+              : `${tx("Objekt verlinken", "Link object")}${trigger.query ? ` · @${trigger.query}` : ""}`}
           </div>
 
           {trigger.kind === "slash" ? (
             filteredSlash.length === 0 ? (
-              <div className="editor-popover-empty">Kein passender Befehl für „/{trigger.query}“</div>
+              <div className="editor-popover-empty">
+                {tx(
+                  `Kein passender Befehl für „/${trigger.query}“`,
+                  `No matching command for "/${trigger.query}"`,
+                )}
+              </div>
             ) : (
               filteredSlash.map((cmd, idx) => (
                 <button
@@ -2222,7 +2378,9 @@ export function RichEditor({
                 </button>
               )}
               {filteredMentions.length === 0 && !canQuickCreate && (
-                <div className="editor-popover-empty">Keine weiteren Objekte gefunden</div>
+                <div className="editor-popover-empty">
+                  {tx("Keine weiteren Objekte gefunden", "No more objects found")}
+                </div>
               )}
             </>
           )}
@@ -2277,11 +2435,12 @@ export function RichEditor({
                   {formatDateTimePattern(
                     new Date(),
                     datePatternDraft.trim() || DEFAULT_DATETIME_PREFS.datePattern,
+                    locale,
                   )}
                 </strong>
               </div>
               <div className="type-pills">
-                {DATE_PRESETS.map((p) => (
+                {getDatePresets(locale).map((p) => (
                   <button
                     key={p.pattern}
                     type="button"
@@ -2311,11 +2470,12 @@ export function RichEditor({
                   {formatDateTimePattern(
                     new Date(),
                     timePatternDraft.trim() || DEFAULT_DATETIME_PREFS.timePattern,
+                    locale,
                   )}
                 </strong>
               </div>
               <div className="type-pills">
-                {TIME_PRESETS.map((p) => (
+                {getTimePresets(locale).map((p) => (
                   <button
                     key={p.pattern}
                     type="button"

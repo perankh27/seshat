@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { getLocale } from "./i18n";
+import { getLocale, tx } from "./i18n";
 import type {
   AddAttachmentInput,
   AnytypeImportInput,
@@ -16,6 +16,7 @@ import type {
   Entity,
   EntityDetail,
   EntityRefBadge,
+  EntityRevision,
   Fact,
   HealthResponse,
   IntegrationTestResult,
@@ -96,8 +97,8 @@ async function webFetchRaw(path: string, init: RequestInit = {}, tokenOverride?:
   if (resp.status === 401 || resp.status === 503) {
     let msg =
       resp.status === 401
-        ? "Ungültiger oder fehlender Sync-Token."
-        : "Server-Token ist nicht konfiguriert (503).";
+        ? tx("Ungültiger oder fehlender Sync-Token.", "Invalid or missing sync token.")
+        : tx("Server-Token ist nicht konfiguriert (503).", "Server sync token is not configured (503).");
     try {
       const body = (await resp.json()) as { error?: string };
       if (body.error) msg = body.error;
@@ -200,6 +201,32 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(input),
     });
+  },
+
+  listEntityRevisions(entityId: string, limit = 150): Promise<EntityRevision[]> {
+    if (isTauriRuntime()) {
+      return invoke<EntityRevision[]>("list_entity_revisions", { entityId, limit });
+    }
+    return webFetch<EntityRevision[]>(
+      `/api/v1/web/entities/${encodeURIComponent(entityId)}/revisions?limit=${limit}`,
+    );
+  },
+
+  restoreEntityRevision(
+    entityId: string,
+    opId: string,
+    restoreTitle = false,
+  ): Promise<Entity> {
+    if (isTauriRuntime()) {
+      return invoke<Entity>("restore_entity_revision", { entityId, opId, restoreTitle });
+    }
+    return webFetch<Entity>(
+      `/api/v1/web/entities/${encodeURIComponent(entityId)}/revisions/restore`,
+      {
+        method: "POST",
+        body: JSON.stringify({ opId, restoreTitle }),
+      },
+    );
   },
 
   setEntityArchived(entityId: string, archived: boolean): Promise<Entity> {
@@ -354,7 +381,11 @@ export const api = {
       const txt = await res.text().catch(() => "");
       throw new WebAuthError(
         res.status,
-        txt || "Ungültiges Sync-Token oder Server nicht freigegeben.",
+        txt ||
+          tx(
+            "Ungültiges Sync-Token oder Server nicht freigegeben.",
+            "Invalid sync token or server access denied.",
+          ),
       );
     }
     if (!res.ok) {
@@ -469,7 +500,12 @@ export const api = {
   previewAnytypeExport(path: string): Promise<AnytypePreview> {
     if (!isTauriRuntime()) {
       return Promise.reject(
-        new Error("Der Anytype-Import aus lokalen ZIP-/Ordner-Exporten steht in der Desktop-App zur Verfügung."),
+        new Error(
+          tx(
+            "Der Anytype-Import aus lokalen ZIP-/Ordner-Exporten steht in der Desktop-App zur Verfügung.",
+            "Importing local Anytype ZIP/folder exports is available in the Desktop app.",
+          ),
+        ),
       );
     }
     return invoke<AnytypePreview>("preview_anytype_export", { path });
@@ -478,7 +514,12 @@ export const api = {
   importAnytypeExport(input: AnytypeImportInput): Promise<AnytypeImportResult> {
     if (!isTauriRuntime()) {
       return Promise.reject(
-        new Error("Der Anytype-Import steht in der Desktop-App zur Verfügung."),
+        new Error(
+          tx(
+            "Der Anytype-Import steht in der Desktop-App zur Verfügung.",
+            "Anytype import is available in the Desktop app.",
+          ),
+        ),
       );
     }
     return invoke<AnytypeImportResult>("import_anytype_export", { input });

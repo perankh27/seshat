@@ -78,7 +78,7 @@ export function ImportAnytypeDialog({ open, onClose, onImported }: ImportAnytype
     setAnalyzing(true);
     setProgress({
       stage: "preview",
-      message: "Öffne Anytype-Archiv…",
+      message: tx("Öffne Anytype-Archiv…", "Opening Anytype archive…"),
       current: 0,
       total: 0,
       percent: 2,
@@ -140,7 +140,7 @@ export function ImportAnytypeDialog({ open, onClose, onImported }: ImportAnytype
     setImporting(true);
     setProgress({
       stage: "scan",
-      message: "Starte Import…",
+      message: tx("Starte Import…", "Starting import…"),
       current: 0,
       total: selectionStats.objects,
       percent: 2,

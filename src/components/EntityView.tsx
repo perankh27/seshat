@@ -47,6 +47,7 @@ import { ModalDialog } from "./ModalDialog";
 import { PropertyCard } from "./PropertyCard";
 import { PropertyTable, type BirthdayCalendarControl } from "./PropertyTable";
 import { RichEditor } from "./RichEditor";
+import { NoteHistoryDialog } from "./NoteHistoryDialog";
 import { TimeSeriesDialog } from "./TimeSeriesDialog";
 
 interface EntityViewProps {
@@ -57,6 +58,7 @@ interface EntityViewProps {
   isFavorite?: boolean;
   onToggleFavorite?: () => void;
   onUpdateEntity: (patch: { title?: string; icon?: string; docJson?: Record<string, unknown> }) => Promise<void>;
+  onRevisionRestored?: (entity: Entity) => Promise<void>;
   onArchiveEntity: (entityId: string, archived: boolean) => Promise<void>;
   onDeleteEntity: (entityId: string) => Promise<void>;
   onToggleType: (typeId: string) => Promise<void>;
@@ -124,6 +126,7 @@ export function EntityView({
   isFavorite = false,
   onToggleFavorite,
   onUpdateEntity,
+  onRevisionRestored,
   onArchiveEntity,
   onDeleteEntity,
   onToggleType,
@@ -160,7 +163,13 @@ export function EntityView({
   const [bdayStatus, setBdayStatus] = useState<NextcloudBirthdayStatus | null>(null);
   const [bdayBusy, setBdayBusy] = useState(false);
   const [bdayError, setBdayError] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [docOverride, setDocOverride] = useState<{
+    tick: number;
+    docJson: Record<string, unknown>;
+  } | null>(null);
   const insertFactRef = useRef<((text: string) => void) | null>(null);
+  const flushSaveRef = useRef<(() => Promise<void>) | null>(null);
   const tabRefs = useRef<
     Record<"notes" | "media" | "properties" | "links" | "daylog", HTMLButtonElement | null>
   >({
@@ -320,6 +329,8 @@ export function EntityView({
 
   useEffect(() => {
     setActiveTab("notes");
+    setHistoryOpen(false);
+    setDocOverride(null);
   }, [entity.id]);
 
   useEffect(() => {
@@ -803,7 +814,7 @@ export function EntityView({
         hidden={activeTab !== "notes"}
       >
         {/* Rich-Text Document Body */}
-        <section aria-label="Dokument & Notizen">
+        <section aria-label={tx("Dokument & Notizen", "Document & Notes")}>
           <RichEditor
             entityId={entity.id}
             initialDoc={entity.docJson}
@@ -820,8 +831,15 @@ export function EntityView({
               })
             }
             insertFactRef={insertFactRef}
+            flushSaveRef={flushSaveRef}
+            externalDocOverride={docOverride}
             findTriggerTick={findInNoteTick}
             isVisible={activeTab === "notes"}
+            onOpenHistory={() => {
+              Promise.resolve(flushSaveRef.current?.())
+                .catch(() => {})
+                .finally(() => setHistoryOpen(true));
+            }}
             onOpenInlineFact={() =>
               onOpenQuickCaptureForEntity(`${entity.title} `, (chipText) => {
                 insertFactRef.current?.(chipText);
@@ -1332,6 +1350,22 @@ export function EntityView({
           </button>
         </div>
       </ModalDialog>
+
+      <NoteHistoryDialog
+        open={historyOpen}
+        entityId={entity.id}
+        entityTitle={entity.title}
+        entityIcon={entity.icon}
+        onClose={() => setHistoryOpen(false)}
+        onSelectEntity={onSelectEntity}
+        onRestored={(restored) => {
+          setDocOverride({ tick: Date.now(), docJson: restored.docJson });
+          if (restored.title !== titleDraft) {
+            setTitleDraft(restored.title);
+          }
+          onRevisionRestored?.(restored).catch(() => {});
+        }}
+      />
     </div>
   );
 }

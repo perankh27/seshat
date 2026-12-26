@@ -1,10 +1,74 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { CornerDownLeft, Zap } from "lucide-react";
 import { api } from "../api";
-import { useI18n } from "../i18n";
+import { useI18n, type Locale } from "../i18n";
 import type { QuickCapturePreview, TimelineEntry } from "../types";
 import { formatDateTime, formatFactValue } from "../utils/format";
 import { ModalDialog } from "./ModalDialog";
+
+const DATE_KEYWORDS = new Set(["heute", "today", "morgen", "tomorrow", "gestern", "yesterday", "vorgestern"]);
+
+function formatQuickCaptureHint(
+  preview: QuickCapturePreview | null,
+  locale: Locale,
+  tx: (de: string, en: string) => string,
+): string {
+  if (!preview) {
+    return tx("Tippe Objekt + Eigenschaft + Wert…", "Type object + property + value…");
+  }
+  const trimmed = preview.raw.trim();
+  if (!trimmed) {
+    return tx(
+      "Beispiel: Luna gewicht 11,4  oder  Luna futter 180 gestern",
+      "Example: Luna weight 11.4  or  Luna food 180 yesterday",
+    );
+  }
+  if (preview.ready && preview.subject && preview.predicate) {
+    if (preview.valueNumber !== null) {
+      const unit = preview.predicate.unit ? ` ${preview.predicate.unit}` : "";
+      return tx(
+        `Speichert: ${preview.subject.title} · ${preview.predicate.title} = ${preview.valueNumber}${unit}`,
+        `Will save: ${preview.subject.title} · ${preview.predicate.title} = ${preview.valueNumber}${unit}`,
+      );
+    }
+    if (preview.valueText) {
+      return tx(
+        `Speichert: ${preview.subject.title} · ${preview.predicate.title} = ${preview.valueText}`,
+        `Will save: ${preview.subject.title} · ${preview.predicate.title} = ${preview.valueText}`,
+      );
+    }
+    return tx("Bereit zum Speichern", "Ready to save");
+  }
+  if (locale === "de") {
+    return preview.hint;
+  }
+  if (!preview.subject) {
+    return "Object not recognized — start with an object name (e.g. Luna)";
+  }
+  const tokens = trimmed.split(/\s+/);
+  const subjectWordCount = preview.subject.title.trim().split(/\s+/).length;
+  const rest = tokens.slice(Math.min(subjectWordCount, tokens.length));
+  if (!preview.predicate) {
+    if (rest.length === 0) {
+      return "Specify a property (e.g. weight, food, walk, vet)";
+    }
+    return `Property '${rest[0]}' not found`;
+  }
+  const valueTokens = rest
+    .slice(1)
+    .filter((tok) => !DATE_KEYWORDS.has(tok.toLowerCase()) && !/^\d{4}-\d{2}-\d{2}$/.test(tok));
+  if (preview.predicate.valueType === "number") {
+    const unit = preview.predicate.unit ? ` ${preview.predicate.unit}` : "";
+    if (valueTokens.length === 0) {
+      return `Enter a numeric value (e.g. 11.4${unit})`;
+    }
+    return `'${valueTokens[0]}' is not a valid number for ${preview.predicate.title}`;
+  }
+  if (preview.predicate.valueType === "boolean") {
+    return "Enter yes / no";
+  }
+  return "Enter text or description";
+}
 
 interface QuickCaptureDialogProps {
   open: boolean;
@@ -19,7 +83,7 @@ export function QuickCaptureDialog({
   onClose,
   onCommitted,
 }: QuickCaptureDialogProps) {
-  const { tx } = useI18n();
+  const { locale, tx } = useI18n();
   const [raw, setRaw] = useState(initialText);
   const [preview, setPreview] = useState<QuickCapturePreview | null>(null);
   const [saving, setSaving] = useState(false);
@@ -94,7 +158,7 @@ export function QuickCaptureDialog({
 
         <div className="quick-preview">
           <div className="quick-hint" data-ready={preview?.ready ? "true" : "false"}>
-            {preview?.hint ?? tx("Tippe Objekt + Eigenschaft + Wert…", "Type object + property + value…")}
+            {formatQuickCaptureHint(preview, locale, tx)}
           </div>
 
           {preview && (preview.subject || preview.predicate) && (

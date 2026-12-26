@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { useI18n } from "../i18n";
 
 interface ModalDialogProps {
   open: boolean;
@@ -20,6 +21,7 @@ export function ModalDialog({
   hideHeader = false,
   children,
 }: ModalDialogProps) {
+  const { tx } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -96,7 +98,7 @@ export function ModalDialog({
           <button
             type="button"
             className="icon-btn"
-            aria-label="Dialog schließen"
+            aria-label={tx("Dialog schließen", "Close dialog")}
             onClick={() => ref.current?.close()}
           >
             <X size={18} />

@@ -573,7 +573,7 @@ export function TypesView({
                           type="checkbox"
                           checked={checked}
                           onChange={() => {}}
-                          aria-label={`„${ent.title}“ auswählen`}
+                          aria-label={tx(`„${ent.title}“ auswählen`, `Select "${ent.title}"`)}
                         />
                       </td>
                       <td className="type-obj-col-title">
@@ -610,8 +610,8 @@ export function TypesView({
                           type="button"
                           className="icon-btn btn-danger"
                           disabled={Boolean(bulkBusy)}
-                          title={`„${ent.title}“ löschen`}
-                          aria-label={`„${ent.title}“ löschen`}
+                          title={tx(`„${ent.title}“ löschen`, `Delete "${ent.title}"`)}
+                          aria-label={tx(`„${ent.title}“ löschen`, `Delete "${ent.title}"`)}
                           onClick={() => requestBulkDelete([ent.id])}
                         >
                           <Trash2 size={14} />
@@ -630,14 +630,17 @@ export function TypesView({
                   className="btn btn-sm"
                   onClick={() => setListVisibleCount((n) => n + LIST_PAGE_STEP)}
                 >
-                  + {Math.min(LIST_PAGE_STEP, remainingRows)} weitere anzeigen ({remainingRows} übrig)
+                  {tx(
+                    `+ ${Math.min(LIST_PAGE_STEP, remainingRows)} weitere anzeigen (${remainingRows} übrig)`,
+                    `+ Show ${Math.min(LIST_PAGE_STEP, remainingRows)} more (${remainingRows} remaining)`,
+                  )}
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm"
                   onClick={() => setListVisibleCount(listFilteredEntities.length)}
                 >
-                  Alle {listFilteredEntities.length} anzeigen
+                  {tx(`Alle ${listFilteredEntities.length} anzeigen`, `Show all ${listFilteredEntities.length}`)}
                 </button>
               </div>
             )}
@@ -650,21 +653,26 @@ export function TypesView({
           onClose={() => setBulkDeleteConfirm(null)}
           title={
             bulkDeleteConfirm && bulkDeleteConfirm.ids.length === 1
-              ? "Objekt endgültig löschen?"
-              : `${bulkDeleteConfirm?.ids.length ?? 0} Objekte endgültig löschen?`
+              ? tx("Objekt endgültig löschen?", "Permanently delete object?")
+              : tx(
+                  `${bulkDeleteConfirm?.ids.length ?? 0} Objekte endgültig löschen?`,
+                  `Permanently delete ${bulkDeleteConfirm?.ids.length ?? 0} objects?`,
+                )
           }
         >
           {bulkDeleteConfirm && (
             <>
               <div className="dialog-body">
                 <p style={{ margin: 0, fontSize: "0.88rem" }}>
-                  Möchtest du{" "}
-                  <strong>
-                    {bulkDeleteConfirm.ids.length === 1
-                      ? "dieses Objekt"
-                      : `diese ${bulkDeleteConfirm.ids.length} Objekte`}
-                  </strong>{" "}
-                  inkl. aller zugehörigen Facts und Anhänge unwiderruflich löschen?
+                  {bulkDeleteConfirm.ids.length === 1
+                    ? tx(
+                        "Möchtest du dieses Objekt inkl. aller zugehörigen Facts und Anhänge unwiderruflich löschen?",
+                        "Permanently delete this object along with all associated facts and attachments?",
+                      )
+                    : tx(
+                        `Möchtest du diese ${bulkDeleteConfirm.ids.length} Objekte inkl. aller zugehörigen Facts und Anhänge unwiderruflich löschen?`,
+                        `Permanently delete these ${bulkDeleteConfirm.ids.length} objects along with all associated facts and attachments?`,
+                      )}
                 </p>
                 <ul className="type-delete-preview">
                   {bulkDeleteConfirm.titles.map((t, i) => (
@@ -672,14 +680,17 @@ export function TypesView({
                   ))}
                   {bulkDeleteConfirm.ids.length > bulkDeleteConfirm.titles.length && (
                     <li style={{ color: "var(--text-muted)" }}>
-                      … und {bulkDeleteConfirm.ids.length - bulkDeleteConfirm.titles.length} weitere
+                      {tx(
+                        `… und ${bulkDeleteConfirm.ids.length - bulkDeleteConfirm.titles.length} weitere`,
+                        `… and ${bulkDeleteConfirm.ids.length - bulkDeleteConfirm.titles.length} more`,
+                      )}
                     </li>
                   )}
                 </ul>
               </div>
               <div className="dialog-footer">
                 <button type="button" className="btn" onClick={() => setBulkDeleteConfirm(null)}>
-                  Abbrechen
+                  {tx("Abbrechen", "Cancel")}
                 </button>
                 <button
                   type="button"
@@ -687,7 +698,10 @@ export function TypesView({
                   onClick={confirmBulkDelete}
                 >
                   <Trash2 size={14} />
-                  Endgültig löschen ({bulkDeleteConfirm.ids.length})
+                  {tx(
+                    `Endgültig löschen (${bulkDeleteConfirm.ids.length})`,
+                    `Delete permanently (${bulkDeleteConfirm.ids.length})`,
+                  )}
                 </button>
               </div>
             </>
@@ -698,13 +712,13 @@ export function TypesView({
         <ModalDialog
           open={Boolean(editingType)}
           onClose={() => setEditingType(null)}
-          title={editingType ? `Typ „${editingType.title}“ bearbeiten` : ""}
+          title={editingType ? tx(`Typ „${editingType.title}“ bearbeiten`, `Edit type "${editingType.title}"`) : ""}
         >
           <form onSubmit={handleSaveEdit}>
             <div className="dialog-body">
               <div className="form-grid">
                 <div className="field field-full">
-                  <label htmlFor="edit-type-title">Name</label>
+                  <label htmlFor="edit-type-title">{tx("Name", "Name")}</label>
                   <input
                     id="edit-type-title"
                     className="input"
@@ -715,11 +729,11 @@ export function TypesView({
                   />
                 </div>
                 <div className="field field-full">
-                  <label htmlFor="edit-type-icon">Icon</label>
+                  <label htmlFor="edit-type-icon">{tx("Icon", "Icon")}</label>
                   <EmojiPicker id="edit-type-icon" value={iconDraft} onChange={setIconDraft} />
                 </div>
                 <div className="field">
-                  <label htmlFor="edit-type-color">Akzentfarbe</label>
+                  <label htmlFor="edit-type-color">{tx("Akzentfarbe", "Accent color")}</label>
                   <input
                     id="edit-type-color"
                     type="color"
@@ -738,10 +752,10 @@ export function TypesView({
             </div>
             <div className="dialog-footer">
               <button type="button" className="btn" onClick={() => setEditingType(null)}>
-                Abbrechen
+                {tx("Abbrechen", "Cancel")}
               </button>
               <button type="submit" className="btn btn-primary" disabled={saving || !titleDraft.trim()}>
-                Speichern
+                {tx("Speichern", "Save")}
               </button>
             </div>
           </form>
@@ -753,17 +767,17 @@ export function TypesView({
           onClose={() => {
             if (!deletingTypeBusy) setDeleteTarget(null);
           }}
-          title="Typ endgültig löschen?"
+          title={tx("Typ endgültig löschen?", "Permanently delete type?")}
         >
           {deleteTarget && (
             <>
               <div className="dialog-body">
                 <p style={{ margin: 0, fontSize: "0.88rem" }}>
-                  Möchtest du den Typ{" "}
+                  {tx("Möchtest du den Typ", "Permanently delete the type")}{" "}
                   <strong>
                     {deleteTarget.icon} {deleteTarget.title}
                   </strong>{" "}
-                  endgültig löschen?
+                  {tx("endgültig löschen?", "?")}
                 </p>
                 {deleteTargetEntities.length > 0 ? (
                   <label className="type-delete-opt">
@@ -773,16 +787,28 @@ export function TypesView({
                       onChange={(e) => setDeleteTypeWithEntities(e.target.checked)}
                     />
                     <span>
-                      Auch alle <strong>{deleteTargetEntities.length} zugeordneten Objekte</strong>{" "}
-                      unwiderruflich mitlöschen{" "}
+                      {tx("Auch alle", "Also permanently delete all")}{" "}
+                      <strong>
+                        {tx(
+                          `${deleteTargetEntities.length} zugeordneten Objekte`,
+                          `${deleteTargetEntities.length} assigned objects`,
+                        )}
+                      </strong>{" "}
+                      {tx("unwiderruflich mitlöschen", "")}{" "}
                       <span style={{ color: "var(--text-muted)" }}>
-                        (sonst bleiben die Objekte erhalten und verlieren nur diesen Typ)
+                        {tx(
+                          "(sonst bleiben die Objekte erhalten und verlieren nur diesen Typ)",
+                          "(otherwise objects are kept and only lose this type)",
+                        )}
                       </span>
                     </span>
                   </label>
                 ) : (
                   <p style={{ margin: 0, fontSize: "0.82rem", color: "var(--text-muted)" }}>
-                    Diesem Typ sind aktuell keine Objekte zugeordnet.
+                    {tx(
+                      "Diesem Typ sind aktuell keine Objekte zugeordnet.",
+                      "No objects are currently assigned to this type.",
+                    )}
                   </p>
                 )}
               </div>
@@ -793,7 +819,7 @@ export function TypesView({
                   disabled={deletingTypeBusy}
                   onClick={() => setDeleteTarget(null)}
                 >
-                  Abbrechen
+                  {tx("Abbrechen", "Cancel")}
                 </button>
                 <button
                   type="button"
@@ -816,10 +842,13 @@ export function TypesView({
                 >
                   <Trash2 size={14} />
                   {deletingTypeBusy
-                    ? "Lösche…"
+                    ? tx("Lösche…", "Deleting…")
                     : deleteTypeWithEntities && deleteTargetEntities.length > 0
-                      ? `Typ + ${deleteTargetEntities.length} Objekte löschen`
-                      : "Nur Typ löschen"}
+                      ? tx(
+                          `Typ + ${deleteTargetEntities.length} Objekte löschen`,
+                          `Delete type + ${deleteTargetEntities.length} objects`,
+                        )
+                      : tx("Nur Typ löschen", "Delete type only")}
                 </button>
               </div>
             </>
@@ -913,7 +942,10 @@ export function TypesView({
                     type="button"
                     className="type-card-title-btn"
                     onClick={() => openTypeObjectList(t.id)}
-                    title={`Objektliste für „${t.title}“ öffnen (${typeEntities.length})`}
+                    title={tx(
+                      `Objektliste für „${t.title}“ öffnen (${typeEntities.length})`,
+                      `Open object list for "${t.title}" (${typeEntities.length})`,
+                    )}
                   >
                     <span style={{ fontSize: "1.25rem" }}>{t.icon}</span>
                     <span>{t.title}</span>
@@ -996,7 +1028,10 @@ export function TypesView({
                       <select
                         className="select"
                         defaultValue=""
-                        aria-label={`Bestehende Eigenschaft für ${t.title} zuweisen`}
+                        aria-label={tx(
+                          `Bestehende Eigenschaft für ${t.title} zuweisen`,
+                          `Assign existing property to ${t.title}`,
+                        )}
                         onChange={async (e) => {
                           const predId = e.target.value;
                           if (!predId) return;
@@ -1007,14 +1042,16 @@ export function TypesView({
                           await onUpdatePredicate({ id: predId, defaultForTypeIds: nextIds });
                         }}
                       >
-                        <option value="">Bestehende Eigenschaft hinzufügen…</option>
+                        <option value="">
+                          {tx("Bestehende Eigenschaft hinzufügen…", "Add existing property…")}
+                        </option>
                         {assignablePreds.map((p) => {
                           const curTypes = types.filter((x) => predTypeIds(p).includes(x.id));
                           return (
                             <option key={p.id} value={p.id}>
                               {p.icon} {p.title}
                               {curTypes.length > 0
-                                ? ` (auch bei: ${curTypes.map((c) => c.title).join(", ")})`
+                                ? ` (${tx("auch bei", "also on")}: ${curTypes.map((c) => c.title).join(", ")})`
                                 : ""}
                             </option>
                           );
@@ -1024,7 +1061,7 @@ export function TypesView({
                         type="button"
                         className="icon-btn"
                         onClick={() => setAssigningTypeId(null)}
-                        aria-label="Schließen"
+                        aria-label={tx("Schließen", "Close")}
                       >
                         <X size={14} />
                       </button>
@@ -1033,7 +1070,10 @@ export function TypesView({
 
                   {typePredicates.length === 0 ? (
                     <span style={{ fontSize: "0.78rem", color: "var(--text-faint)" }}>
-                      Noch keine Eigenschaften — klicke oben auf „+ Neue Eigenschaft“.
+                      {tx(
+                        "Noch keine Eigenschaften — klicke oben auf „+ Neue Eigenschaft“.",
+                        'No properties yet — click "+ New property" above.',
+                      )}
                     </span>
                   ) : (
                     <div className="type-pills">
@@ -1047,7 +1087,7 @@ export function TypesView({
                               setPredDefaultTypeId(t.id);
                               setPredDialogOpen(true);
                             }}
-                            title={`Eigenschaft „${p.title}“ bearbeiten`}
+                            title={tx(`Eigenschaft „${p.title}“ bearbeiten`, `Edit property "${p.title}"`)}
                           >
                             <span>{p.icon}</span>
                             <span>{p.title}</span>
@@ -1060,8 +1100,11 @@ export function TypesView({
                               const nextIds = predTypeIds(p).filter((id) => id !== t.id);
                               onUpdatePredicate({ id: p.id, defaultForTypeIds: nextIds });
                             }}
-                            title={`„${p.title}“ von ${t.title} lösen (Werte & andere Typen bleiben erhalten)`}
-                            aria-label={`${p.title} entfernen`}
+                            title={tx(
+                              `„${p.title}“ von ${t.title} lösen (Werte & andere Typen bleiben erhalten)`,
+                              `Unlink "${p.title}" from ${t.title} (values & other types remain intact)`,
+                            )}
+                            aria-label={tx(`${p.title} entfernen`, `Remove ${p.title}`)}
                           >
                             <X size={11} />
                           </button>
@@ -1129,7 +1172,7 @@ export function TypesView({
             onClick={() => setShowArchived((s) => !s)}
           >
             <Archive size={14} />
-            Archivierte Typen ({archivedTypes.length})
+            {tx(`Archivierte Typen (${archivedTypes.length})`, `Archived types (${archivedTypes.length})`)}
           </button>
 
           {showArchived && (
@@ -1145,8 +1188,8 @@ export function TypesView({
                       <button
                         type="button"
                         className="icon-btn"
-                        title="Wiederherstellen"
-                        aria-label="Wiederherstellen"
+                        title={tx("Wiederherstellen", "Restore")}
+                        aria-label={tx("Wiederherstellen", "Restore")}
                         onClick={() => onArchiveType(t.id, false)}
                       >
                         <ArchiveRestore size={14} />
@@ -1154,8 +1197,8 @@ export function TypesView({
                       <button
                         type="button"
                         className="icon-btn btn-danger"
-                        title="Endgültig löschen"
-                        aria-label="Endgültig löschen"
+                        title={tx("Endgültig löschen", "Delete permanently")}
+                        aria-label={tx("Endgültig löschen", "Delete permanently")}
                         onClick={() => {
                           setDeleteTypeWithEntities(false);
                           setDeleteTarget(t);
@@ -1191,13 +1234,13 @@ export function TypesView({
       <ModalDialog
         open={Boolean(editingType)}
         onClose={() => setEditingType(null)}
-        title={editingType ? `Typ „${editingType.title}“ bearbeiten` : ""}
+        title={editingType ? tx(`Typ „${editingType.title}“ bearbeiten`, `Edit type "${editingType.title}"`) : ""}
       >
         <form onSubmit={handleSaveEdit}>
           <div className="dialog-body">
             <div className="form-grid">
               <div className="field field-full">
-                <label htmlFor="edit-type-title">Name</label>
+                <label htmlFor="edit-type-title">{tx("Name", "Name")}</label>
                 <input
                   id="edit-type-title"
                   className="input"
@@ -1208,11 +1251,11 @@ export function TypesView({
                 />
               </div>
               <div className="field field-full">
-                <label htmlFor="edit-type-icon">Icon</label>
+                <label htmlFor="edit-type-icon">{tx("Icon", "Icon")}</label>
                 <EmojiPicker id="edit-type-icon" value={iconDraft} onChange={setIconDraft} />
               </div>
               <div className="field">
-                <label htmlFor="edit-type-color">Akzentfarbe</label>
+                <label htmlFor="edit-type-color">{tx("Akzentfarbe", "Accent color")}</label>
                 <input
                   id="edit-type-color"
                   type="color"
@@ -1231,10 +1274,10 @@ export function TypesView({
           </div>
           <div className="dialog-footer">
             <button type="button" className="btn" onClick={() => setEditingType(null)}>
-              Abbrechen
+              {tx("Abbrechen", "Cancel")}
             </button>
             <button type="submit" className="btn btn-primary" disabled={saving || !titleDraft.trim()}>
-              Speichern
+              {tx("Speichern", "Save")}
             </button>
           </div>
         </form>
@@ -1246,17 +1289,17 @@ export function TypesView({
         onClose={() => {
           if (!deletingTypeBusy) setDeleteTarget(null);
         }}
-        title="Typ endgültig löschen?"
+        title={tx("Typ endgültig löschen?", "Permanently delete type?")}
       >
         {deleteTarget && (
           <>
             <div className="dialog-body">
               <p style={{ margin: 0, fontSize: "0.88rem" }}>
-                Möchtest du den Typ{" "}
+                {tx("Möchtest du den Typ", "Permanently delete the type")}{" "}
                 <strong>
                   {deleteTarget.icon} {deleteTarget.title}
                 </strong>{" "}
-                endgültig löschen?
+                {tx("endgültig löschen?", "?")}
               </p>
               {deleteTargetEntities.length > 0 ? (
                 <label className="type-delete-opt">
@@ -1266,16 +1309,28 @@ export function TypesView({
                     onChange={(e) => setDeleteTypeWithEntities(e.target.checked)}
                   />
                   <span>
-                    Auch alle <strong>{deleteTargetEntities.length} zugeordneten Objekte</strong>{" "}
-                    unwiderruflich mitlöschen{" "}
+                    {tx("Auch alle", "Also permanently delete all")}{" "}
+                    <strong>
+                      {tx(
+                        `${deleteTargetEntities.length} zugeordneten Objekte`,
+                        `${deleteTargetEntities.length} assigned objects`,
+                      )}
+                    </strong>{" "}
+                    {tx("unwiderruflich mitlöschen", "")}{" "}
                     <span style={{ color: "var(--text-muted)" }}>
-                      (sonst bleiben die Objekte erhalten und verlieren nur diesen Typ)
+                      {tx(
+                        "(sonst bleiben die Objekte erhalten und verlieren nur diesen Typ)",
+                        "(otherwise objects are kept and only lose this type)",
+                      )}
                     </span>
                   </span>
                 </label>
               ) : (
                 <p style={{ margin: 0, fontSize: "0.82rem", color: "var(--text-muted)" }}>
-                  Diesem Typ sind aktuell keine Objekte zugeordnet.
+                  {tx(
+                    "Diesem Typ sind aktuell keine Objekte zugeordnet.",
+                    "No objects are currently assigned to this type.",
+                  )}
                 </p>
               )}
             </div>
@@ -1286,7 +1341,7 @@ export function TypesView({
                 disabled={deletingTypeBusy}
                 onClick={() => setDeleteTarget(null)}
               >
-                Abbrechen
+                {tx("Abbrechen", "Cancel")}
               </button>
               <button
                 type="button"
@@ -1309,10 +1364,13 @@ export function TypesView({
               >
                 <Trash2 size={14} />
                 {deletingTypeBusy
-                  ? "Lösche…"
+                  ? tx("Lösche…", "Deleting…")
                   : deleteTypeWithEntities && deleteTargetEntities.length > 0
-                    ? `Typ + ${deleteTargetEntities.length} Objekte löschen`
-                    : "Nur Typ löschen"}
+                    ? tx(
+                        `Typ + ${deleteTargetEntities.length} Objekte löschen`,
+                        `Delete type + ${deleteTargetEntities.length} objects`,
+                      )
+                    : tx("Nur Typ löschen", "Delete type only")}
               </button>
             </div>
           </>
