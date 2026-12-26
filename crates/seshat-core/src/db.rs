@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 use chrono::{DateTime, Local, Utc};
@@ -6,12 +6,14 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value as JsonValue};
 use uuid::Uuid;
 
+use crate::merge::merge_tiptap_docs;
 use crate::models::{
     AddAttachmentInput, AttachmentData, AttachmentMeta, BacklinkItem, BacklinkSourceKind,
-    CreateEntityInput, CreatePredicateInput, DailyBucket, Entity, EntityDetail, EntityKind,
-    EntityListItem, EntityRefBadge, EntityRevision, Fact, PredicateDef, PropertySummary, QuickCapturePreview,
-    RecordFactInput, SearchHit, SearchHitKind, SeriesPoint, TemporalMode, TimelineEntry,
-    TimelineFilter, UpdateEntityInput, UpdatePredicateInput, ValueType, WorkspaceOverview,
+    CreateEntityInput, CreatePredicateInput, DailyBucket, Entity, EntityConflict,
+    EntityConflictBranch, EntityDetail, EntityKind, EntityListItem, EntityRefBadge,
+    EntityRevision, Fact, PredicateDef, PropertySummary, QuickCapturePreview, RecordFactInput,
+    SearchHit, SearchHitKind, SeriesPoint, TemporalMode, TimelineEntry, TimelineFilter,
+    UpdateEntityInput, UpdatePredicateInput, ValueType, WorkspaceOverview,
 };
 use crate::parser::parse_quick_capture;
 use crate::sync::{AckedOp, SyncConfig, SyncOp, SyncOpPayload, SyncStatus};
@@ -205,7 +207,14 @@ impl SeshatDb {
         self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_sync_ops_entity_revisions
                 ON sync_ops (json_extract(payload_json, '$.id'), created_at DESC)
-                WHERE json_extract(payload_json, '$.type') = 'upsert_entity';",
+                WHERE json_extract(payload_json, '$.type') = 'upsert_entity';
+
+             CREATE TABLE IF NOT EXISTS entity_conflicts (
+                entity_id TEXT PRIMARY KEY,
+                conflict_count INTEGER NOT NULL DEFAULT 0,
+                conflict_json TEXT NOT NULL,
+                detected_at TEXT NOT NULL
+             );",
         )?;
         Ok(())
     }
@@ -298,14 +307,16 @@ impl SeshatDb {
         let sql = match kind_filter {
             Some(_) => {
                 "SELECT e.id, e.kind, e.title, e.icon, e.color, e.updated_at,
-                        (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count
+                        (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count,
+                        EXISTS(SELECT 1 FROM entity_conflicts ec WHERE ec.entity_id = e.id) as has_conflict
                  FROM entities e
                  WHERE e.archived = 1 AND e.kind = ?1
                  ORDER BY e.updated_at DESC"
             }
             None => {
                 "SELECT e.id, e.kind, e.title, e.icon, e.color, e.updated_at,
-                        (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count
+                        (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count,
+                        EXISTS(SELECT 1 FROM entity_conflicts ec WHERE ec.entity_id = e.id) as has_conflict
                  FROM entities e
                  WHERE e.archived = 1
                  ORDER BY e.updated_at DESC"
@@ -393,14 +404,16 @@ impl SeshatDb {
         let sql = match kind_filter {
             Some(_) => {
                 "SELECT e.id, e.kind, e.title, e.icon, e.color, e.updated_at,
-                        (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count
+                        (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count,
+                        EXISTS(SELECT 1 FROM entity_conflicts ec WHERE ec.entity_id = e.id) as has_conflict
                  FROM entities e
                  WHERE e.archived = 0 AND e.kind = ?1
                  ORDER BY e.updated_at DESC"
             }
             None => {
                 "SELECT e.id, e.kind, e.title, e.icon, e.color, e.updated_at,
-                        (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count
+                        (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count,
+                        EXISTS(SELECT 1 FROM entity_conflicts ec WHERE ec.entity_id = e.id) as has_conflict
                  FROM entities e
                  WHERE e.archived = 0
                  ORDER BY e.updated_at DESC"
@@ -532,6 +545,7 @@ impl SeshatDb {
             created_at: entity.created_at.clone(),
             updated_at: entity.updated_at.clone(),
             archived: entity.archived,
+            parent_op_ids: Vec::new(),
         })?;
 
         if let Some(type_ids) = input.type_ids {
@@ -554,6 +568,7 @@ impl SeshatDb {
 
     pub fn update_entity(&self, input: UpdateEntityInput) -> Result<Entity> {
         let current = self.get_entity(&input.id)?;
+        let parent_op_ids = self.current_active_head_op_ids(&input.id)?;
         let now = Utc::now().to_rfc3339();
         let title = input
             .title
@@ -583,7 +598,17 @@ impl SeshatDb {
             created_at: entity.created_at.clone(),
             updated_at: entity.updated_at.clone(),
             archived: entity.archived,
+            parent_op_ids,
         })?;
+
+        // If the user manually cleaned up all conflict markers in the editor, clear the conflict record
+        if !extract_doc_text(&entity.doc_json).contains("⚡ Konflikt") {
+            let _ = self.conn.execute(
+                "DELETE FROM entity_conflicts WHERE entity_id = ?1",
+                params![entity.id],
+            );
+        }
+
         Ok(entity)
     }
 
@@ -735,6 +760,303 @@ impl SeshatDb {
             doc_json: Some(doc_json),
             archived: None,
         })
+    }
+
+    // ==================== Multi-Device DAG Conflict Detection & Resolution ====================
+
+    fn fetch_recent_upsert_ops(&self, entity_id: &str, limit: usize) -> Result<Vec<RawUpsertOp>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT op_id, device_id, payload_json, created_at
+             FROM sync_ops
+             WHERE json_extract(payload_json, '$.type') = 'upsert_entity'
+               AND json_extract(payload_json, '$.id') = ?1
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?2",
+        )?;
+        let mut rows = stmt.query(params![entity_id, limit as i64])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let op_id: String = row.get(0)?;
+            let device_id: String = row.get(1)?;
+            let payload_str: String = row.get(2)?;
+            let created_at: String = row.get(3)?;
+            let Ok(SyncOpPayload::UpsertEntity {
+                id,
+                title,
+                icon,
+                color,
+                doc_json,
+                updated_at,
+                archived,
+                parent_op_ids,
+                ..
+            }) = serde_json::from_str::<SyncOpPayload>(&payload_str)
+            else {
+                continue;
+            };
+            if id != entity_id {
+                continue;
+            }
+            out.push(RawUpsertOp {
+                op_id,
+                device_id,
+                created_at,
+                updated_at,
+                title,
+                icon,
+                color,
+                doc_json,
+                archived,
+                parent_op_ids,
+            });
+        }
+        Ok(out)
+    }
+
+    fn fetch_upsert_op_by_id(&self, op_id: &str) -> Result<Option<RawUpsertOp>> {
+        let row: Option<(String, String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT op_id, device_id, payload_json, created_at FROM sync_ops WHERE op_id = ?1",
+                params![op_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((op_id, device_id, payload_str, created_at)) = row else {
+            return Ok(None);
+        };
+        let Ok(SyncOpPayload::UpsertEntity {
+            title,
+            icon,
+            color,
+            doc_json,
+            updated_at,
+            archived,
+            parent_op_ids,
+            ..
+        }) = serde_json::from_str::<SyncOpPayload>(&payload_str)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(RawUpsertOp {
+            op_id,
+            device_id,
+            created_at,
+            updated_at,
+            title,
+            icon,
+            color,
+            doc_json,
+            archived,
+            parent_op_ids,
+        }))
+    }
+
+    fn current_active_head_op_ids(&self, entity_id: &str) -> Result<Vec<String>> {
+        let ops_desc = self.fetch_recent_upsert_ops(entity_id, 80)?;
+        let heads = compute_active_heads(&ops_desc);
+        Ok(heads.into_iter().map(|h| h.op_id.clone()).collect())
+    }
+
+    pub fn get_entity_conflict(&self, entity_id: &str) -> Result<Option<EntityConflict>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT conflict_json FROM entity_conflicts WHERE entity_id = ?1",
+                params![entity_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(json_str) = raw else {
+            return Ok(None);
+        };
+        let Ok(mut conflict) = serde_json::from_str::<EntityConflict>(&json_str) else {
+            return Ok(None);
+        };
+        let cur_dev = self.device_id().unwrap_or_default();
+        for b in &mut conflict.branches {
+            b.is_current_device = !cur_dev.is_empty() && b.device_id == cur_dev;
+        }
+        Ok(Some(conflict))
+    }
+
+    fn reconcile_entity_heads(&self, entity_id: &str) -> Result<()> {
+        // Skip if entity was deleted
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM entities WHERE id = ?1",
+                params![entity_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            let _ = self.conn.execute(
+                "DELETE FROM entity_conflicts WHERE entity_id = ?1",
+                params![entity_id],
+            );
+            return Ok(());
+        }
+
+        let ops_desc = self.fetch_recent_upsert_ops(entity_id, 80)?;
+        let heads = compute_active_heads(&ops_desc);
+        if heads.is_empty() {
+            return Ok(());
+        }
+
+        if heads.len() == 1 {
+            let h = heads[0];
+            let doc_str = serde_json::to_string(&h.doc_json)?;
+            let archived_int = if h.archived { 1i64 } else { 0i64 };
+            self.conn.execute(
+                "UPDATE entities SET title = ?1, icon = ?2, color = ?3, doc_json = ?4, updated_at = ?5, archived = ?6 WHERE id = ?7",
+                params![h.title, h.icon, h.color, doc_str, h.updated_at, archived_int, entity_id],
+            )?;
+            let _ = self.conn.execute(
+                "DELETE FROM entity_conflicts WHERE entity_id = ?1",
+                params![entity_id],
+            );
+            return Ok(());
+        }
+
+        // Multiple concurrent heads — sorted canonically by (updated_at ASC, op_id ASC)
+        let latest = heads[heads.len() - 1];
+        let all_docs_identical = heads.iter().all(|h| h.doc_json == heads[0].doc_json);
+        if all_docs_identical {
+            let doc_str = serde_json::to_string(&latest.doc_json)?;
+            let archived_int = if latest.archived { 1i64 } else { 0i64 };
+            self.conn.execute(
+                "UPDATE entities SET title = ?1, icon = ?2, color = ?3, doc_json = ?4, updated_at = ?5, archived = ?6 WHERE id = ?7",
+                params![latest.title, latest.icon, latest.color, doc_str, latest.updated_at, archived_int, entity_id],
+            )?;
+            let _ = self.conn.execute(
+                "DELETE FROM entity_conflicts WHERE entity_id = ?1",
+                params![entity_id],
+            );
+            return Ok(());
+        }
+
+        let base_op_owned: Option<RawUpsertOp> = find_common_ancestor(&ops_desc, &heads)
+            .cloned()
+            .or_else(|| {
+                heads
+                    .iter()
+                    .find_map(|h| h.parent_op_ids.first())
+                    .and_then(|pid| self.fetch_upsert_op_by_id(pid).ok().flatten())
+            });
+        let base_doc = base_op_owned
+            .as_ref()
+            .map(|b| b.doc_json.clone())
+            .unwrap_or_else(|| json!({ "type": "doc", "content": [] }));
+
+        let mut merged_doc = heads[0].doc_json.clone();
+        let mut total_conflicts = 0usize;
+        for h in &heads[1..] {
+            let res = merge_tiptap_docs(&base_doc, &merged_doc, &h.doc_json);
+            merged_doc = res.doc_json;
+            total_conflicts += res.conflict_count;
+        }
+
+        let doc_str = serde_json::to_string(&merged_doc)?;
+        let archived_int = if latest.archived { 1i64 } else { 0i64 };
+        self.conn.execute(
+            "UPDATE entities SET title = ?1, icon = ?2, color = ?3, doc_json = ?4, updated_at = ?5, archived = ?6 WHERE id = ?7",
+            params![latest.title, latest.icon, latest.color, doc_str, latest.updated_at, archived_int, entity_id],
+        )?;
+
+        if total_conflicts > 0 {
+            let cur_dev = self.device_id().unwrap_or_default();
+            let branches: Vec<EntityConflictBranch> = heads
+                .iter()
+                .map(|h| EntityConflictBranch {
+                    op_id: h.op_id.clone(),
+                    device_id: h.device_id.clone(),
+                    is_current_device: !cur_dev.is_empty() && h.device_id == cur_dev,
+                    created_at: h.created_at.clone(),
+                    updated_at: h.updated_at.clone(),
+                    title: h.title.clone(),
+                    doc_json: h.doc_json.clone(),
+                    plain_text: extract_doc_text(&h.doc_json),
+                })
+                .collect();
+
+            let conflict = EntityConflict {
+                entity_id: entity_id.to_string(),
+                conflict_count: total_conflicts,
+                base_op_id: base_op_owned.as_ref().map(|b| b.op_id.clone()),
+                base_plain_text: extract_doc_text(&base_doc),
+                merged_doc_json: merged_doc,
+                branches,
+            };
+            let conflict_json = serde_json::to_string(&conflict)?;
+            let now = Utc::now().to_rfc3339();
+            self.conn.execute(
+                "INSERT INTO entity_conflicts (entity_id, conflict_count, conflict_json, detected_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(entity_id) DO UPDATE SET
+                    conflict_count = excluded.conflict_count,
+                    conflict_json = excluded.conflict_json,
+                    detected_at = excluded.detected_at",
+                params![entity_id, total_conflicts as i64, conflict_json, now],
+            )?;
+        } else {
+            // Auto-merged cleanly with zero conflicting blocks!
+            let _ = self.conn.execute(
+                "DELETE FROM entity_conflicts WHERE entity_id = ?1",
+                params![entity_id],
+            );
+        }
+
+        Ok(())
+    }
+
+    /// Resolves an open multi-device sync conflict on an entity by writing a new merge-commit
+    /// `UpsertEntity` op whose `parent_op_ids` supersede all conflicting heads across all devices.
+    ///
+    /// Supported `mode`:
+    /// - `"branch"`: adopt the document (and optional title) from `branch_op_id`
+    /// - `"keep_both"`: keep the merged document with `(⚡ Konflikt: …)` markers cleaned up
+    /// - `"keep_current"`: accept the current document (or `custom_doc_json`) as resolved
+    pub fn resolve_entity_conflict(
+        &self,
+        entity_id: &str,
+        mode: &str,
+        branch_op_id: Option<&str>,
+        custom_doc_json: Option<JsonValue>,
+    ) -> Result<Entity> {
+        let current = self.get_entity(entity_id)?;
+        let (target_doc, target_title) = match mode {
+            "branch" => {
+                let op_id = branch_op_id.ok_or_else(|| {
+                    CoreError::InvalidInput("branch_op_id required for mode=branch".into())
+                })?;
+                let branch = self.fetch_upsert_op_by_id(op_id)?.ok_or_else(|| {
+                    CoreError::NotFound(format!("Conflict branch not found: {op_id}"))
+                })?;
+                (branch.doc_json, Some(branch.title))
+            }
+            "keep_both" => {
+                let source = custom_doc_json.unwrap_or(current.doc_json);
+                (strip_conflict_markers_from_doc(&source), None)
+            }
+            _ => (custom_doc_json.unwrap_or(current.doc_json), None),
+        };
+
+        let updated = self.update_entity(UpdateEntityInput {
+            id: entity_id.to_string(),
+            title: target_title,
+            icon: None,
+            color: None,
+            doc_json: Some(target_doc),
+            archived: None,
+        })?;
+
+        let _ = self.conn.execute(
+            "DELETE FROM entity_conflicts WHERE entity_id = ?1",
+            params![entity_id],
+        );
+
+        Ok(updated)
     }
 
     pub fn delete_entity(&self, id: &str) -> Result<()> {
@@ -918,6 +1240,7 @@ impl SeshatDb {
         self.set_default_types_for_predicate(&input.id, &default_for_type_ids)?;
 
         let updated_entity = self.get_entity(&input.id)?;
+        let parent_op_ids = self.current_active_head_op_ids(&input.id)?;
         self.append_local_op(SyncOpPayload::UpsertEntity {
             id: updated_entity.id.clone(),
             kind: updated_entity.kind,
@@ -928,6 +1251,7 @@ impl SeshatDb {
             created_at: updated_entity.created_at.clone(),
             updated_at: updated_entity.updated_at.clone(),
             archived: updated_entity.archived,
+            parent_op_ids,
         })?;
         self.append_local_op(SyncOpPayload::UpsertPredicate {
             predicate_id: updated_entity.id.clone(),
@@ -1181,6 +1505,7 @@ impl SeshatDb {
         let outgoing_links = self.outgoing_links_for_entity(&entity)?;
         let backlinks = self.backlinks_for_entity(&entity)?;
         let attachments = self.list_attachments_for_entity(entity_id)?;
+        let conflict = self.get_entity_conflict(entity_id)?;
 
         Ok(EntityDetail {
             entity,
@@ -1190,6 +1515,7 @@ impl SeshatDb {
             backlinks,
             outgoing_links,
             attachments,
+            conflict,
         })
     }
 
@@ -2105,6 +2431,7 @@ impl SeshatDb {
                 created_at: e.created_at,
                 updated_at: e.updated_at,
                 archived: e.archived,
+                parent_op_ids: Vec::new(),
             })?;
         }
 
@@ -2246,6 +2573,8 @@ impl SeshatDb {
         }
         let mut applied = 0usize;
         let mut max_seq = self.last_pulled_seq()?;
+        let mut touched_upsert_entities: Vec<String> = Vec::new();
+        let mut touched_set: HashSet<String> = HashSet::new();
 
         // Disable FK checks during replay so out-of-order op batches never fail
         self.conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
@@ -2276,6 +2605,17 @@ impl SeshatDb {
                     continue;
                 }
 
+                if let SyncOpPayload::UpsertEntity { ref id, .. } = op.payload {
+                    if touched_set.insert(id.clone()) {
+                        touched_upsert_entities.push(id.clone());
+                    }
+                } else if let SyncOpPayload::DeleteEntity { ref id, .. } = op.payload {
+                    let _ = self.conn.execute(
+                        "DELETE FROM entity_conflicts WHERE entity_id = ?1",
+                        params![id],
+                    );
+                }
+
                 self.apply_single_payload(&op.payload)?;
 
                 let payload_json = serde_json::to_string(&op.payload)?;
@@ -2291,6 +2631,9 @@ impl SeshatDb {
                     ],
                 )?;
                 applied += 1;
+            }
+            for eid in &touched_upsert_entities {
+                self.reconcile_entity_heads(eid)?;
             }
             self.set_meta("last_pulled_seq", &max_seq.to_string())?;
             Ok(())
@@ -2312,6 +2655,7 @@ impl SeshatDb {
                 created_at,
                 updated_at,
                 archived,
+                ..
             } => {
                 let existing_updated: Option<String> = self
                     .conn
@@ -2714,7 +3058,144 @@ fn map_entity_list_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntityListItem
         types: Vec::new(),
         updated_at: r.get(5)?,
         fact_count: r.get(6)?,
+        has_conflict: r.get::<_, i64>(7).unwrap_or(0) != 0,
     })
+}
+
+#[derive(Debug, Clone)]
+struct RawUpsertOp {
+    op_id: String,
+    device_id: String,
+    created_at: String,
+    updated_at: String,
+    title: String,
+    icon: String,
+    color: Option<String>,
+    doc_json: JsonValue,
+    archived: bool,
+    parent_op_ids: Vec<String>,
+}
+
+/// Computes the active non-superseded DAG heads from newest-first `UpsertEntity` ops,
+/// sorted deterministically by `(updated_at ASC, op_id ASC)` so every device merges identically.
+fn compute_active_heads<'a>(ops_desc: &'a [RawUpsertOp]) -> Vec<&'a RawUpsertOp> {
+    if ops_desc.is_empty() {
+        return Vec::new();
+    }
+    let mut superseded: HashSet<&str> = HashSet::new();
+    for op in ops_desc {
+        for pid in &op.parent_op_ids {
+            superseded.insert(pid.as_str());
+        }
+    }
+    let mut heads: Vec<&RawUpsertOp> = Vec::new();
+    for (idx, op) in ops_desc.iter().enumerate() {
+        if superseded.contains(op.op_id.as_str()) {
+            continue;
+        }
+        // Pre-DAG legacy ops (no parent_op_ids) never create retroactive false conflicts
+        if op.parent_op_ids.is_empty() && idx > 0 {
+            continue;
+        }
+        heads.push(op);
+    }
+    if heads.is_empty() {
+        heads.push(&ops_desc[0]);
+    }
+    heads.sort_by(|a, b| {
+        a.updated_at
+            .cmp(&b.updated_at)
+            .then_with(|| a.op_id.cmp(&b.op_id))
+    });
+    heads
+}
+
+fn find_common_ancestor<'a>(
+    ops_desc: &'a [RawUpsertOp],
+    heads: &[&'a RawUpsertOp],
+) -> Option<&'a RawUpsertOp> {
+    if heads.is_empty() {
+        return None;
+    }
+    let by_id: HashMap<&str, &RawUpsertOp> =
+        ops_desc.iter().map(|o| (o.op_id.as_str(), o)).collect();
+
+    let mut common: Option<HashSet<&str>> = None;
+    for head in heads {
+        let mut visited: HashSet<&str> = HashSet::new();
+        let mut queue: VecDeque<&str> = VecDeque::new();
+        for pid in &head.parent_op_ids {
+            queue.push_back(pid.as_str());
+        }
+        while let Some(cur) = queue.pop_front() {
+            if !visited.insert(cur) {
+                continue;
+            }
+            if let Some(node) = by_id.get(cur) {
+                for pid in &node.parent_op_ids {
+                    queue.push_back(pid.as_str());
+                }
+            }
+        }
+        common = Some(match common {
+            None => visited,
+            Some(prev) => prev.intersection(&visited).copied().collect(),
+        });
+    }
+
+    let shared = common?;
+    // Pick the newest op in ops_desc that is an ancestor of all heads
+    ops_desc
+        .iter()
+        .find(|op| shared.contains(op.op_id.as_str()))
+}
+
+pub fn strip_conflict_markers_from_doc(doc: &JsonValue) -> JsonValue {
+    fn clean_node(node: &JsonValue) -> Option<JsonValue> {
+        let obj = node.as_object()?;
+        let ntype = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+
+        // Drop standalone conflict header paragraphs
+        if ntype == "paragraph" {
+            let txt = extract_doc_text(node);
+            if txt.trim() == "⚡ Konflikt-Alternative (anderes Gerät):" {
+                return None;
+            }
+        }
+
+        if ntype == "text" {
+            if let Some(txt) = obj.get("text").and_then(|v| v.as_str()) {
+                if txt.contains("⚡ Konflikt: auf anderem Gerät gelöscht") {
+                    return None;
+                }
+                if let Some(inner) = txt
+                    .trim()
+                    .strip_prefix("(⚡ Konflikt:")
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    let cleaned = inner.trim();
+                    if cleaned.is_empty() {
+                        return None;
+                    }
+                    let mut cloned = obj.clone();
+                    cloned.remove("marks");
+                    cloned.insert("text".into(), JsonValue::String(format!(" / {cleaned}")));
+                    return Some(JsonValue::Object(cloned));
+                }
+            }
+            return Some(node.clone());
+        }
+
+        let mut cloned = obj.clone();
+        if let Some(children) = obj.get("content").and_then(|c| c.as_array()) {
+            let cleaned_children: Vec<JsonValue> =
+                children.iter().filter_map(clean_node).collect();
+            cloned.insert("content".into(), JsonValue::Array(cleaned_children));
+        }
+        Some(JsonValue::Object(cloned))
+    }
+
+    clean_node(doc).unwrap_or_else(|| doc.clone())
 }
 
 fn map_attachment_meta_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AttachmentMeta> {
@@ -3741,5 +4222,283 @@ mod tests {
         assert_eq!(revs_after.len(), 4);
         assert!(revs_after[0].plain_text.contains("Wichtige Notiz"));
         assert_eq!(revs_after[1].plain_text, "Leer");
+    }
+
+    #[test]
+    fn two_devices_concurrent_non_overlapping_note_edits_auto_merge_and_converge() {
+        let dev_pc = SeshatDb::open_in_memory().unwrap();
+        let dev_phone = SeshatDb::open_in_memory().unwrap();
+        let server_view = SeshatDb::open_in_memory().unwrap();
+
+        let p = |t: &str| json!({ "type": "paragraph", "content": [{ "type": "text", "text": t }] });
+
+        let note = dev_pc
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Journal 2026-12-26".into(),
+                icon: Some("📅".into()),
+                color: None,
+                type_ids: None,
+                doc_json: Some(json!({
+                    "type": "doc",
+                    "content": [p("Frühstück"), p("Mittagessen"), p("Abendessen")]
+                })),
+            })
+            .unwrap();
+
+        // Sync initial note to server & phone
+        let mut seq = 0i64;
+        let init_ops: Vec<SyncOp> = dev_pc
+            .pending_sync_ops(50)
+            .unwrap()
+            .into_iter()
+            .map(|mut op| {
+                seq += 1;
+                op.server_seq = Some(seq);
+                op
+            })
+            .collect();
+        dev_pc
+            .mark_ops_acked(
+                &init_ops
+                    .iter()
+                    .map(|o| AckedOp {
+                        op_id: o.op_id.clone(),
+                        server_seq: o.server_seq.unwrap(),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        server_view.apply_remote_ops(&init_ops).unwrap();
+        dev_phone.apply_remote_ops(&init_ops).unwrap();
+
+        // Offline concurrent edits: PC edits first line + appends; Phone edits last line
+        dev_pc
+            .update_entity(UpdateEntityInput {
+                id: note.id.clone(),
+                title: None,
+                icon: None,
+                color: None,
+                doc_json: Some(json!({
+                    "type": "doc",
+                    "content": [p("Frühstück mit Kaffee"), p("Mittagessen"), p("Abendessen"), p("PC Nachtrag")]
+                })),
+                archived: None,
+            })
+            .unwrap();
+
+        dev_phone
+            .update_entity(UpdateEntityInput {
+                id: note.id.clone(),
+                title: None,
+                icon: None,
+                color: None,
+                doc_json: Some(json!({
+                    "type": "doc",
+                    "content": [p("Frühstück"), p("Mittagessen"), p("Abendessen unterwegs")]
+                })),
+                archived: None,
+            })
+            .unwrap();
+
+        let pc_ops: Vec<SyncOp> = dev_pc
+            .pending_sync_ops(50)
+            .unwrap()
+            .into_iter()
+            .map(|mut op| {
+                seq += 1;
+                op.server_seq = Some(seq);
+                op
+            })
+            .collect();
+        let phone_ops: Vec<SyncOp> = dev_phone
+            .pending_sync_ops(50)
+            .unwrap()
+            .into_iter()
+            .map(|mut op| {
+                seq += 1;
+                op.server_seq = Some(seq);
+                op
+            })
+            .collect();
+
+        // Apply in DIFFERENT arrival orders across all 3 nodes
+        server_view.apply_remote_ops(&pc_ops).unwrap();
+        server_view.apply_remote_ops(&phone_ops).unwrap();
+        dev_pc.apply_remote_ops(&phone_ops).unwrap();
+        dev_phone.apply_remote_ops(&pc_ops).unwrap();
+
+        let d_pc = dev_pc.get_entity_detail(&note.id).unwrap();
+        let d_phone = dev_phone.get_entity_detail(&note.id).unwrap();
+        let d_srv = server_view.get_entity_detail(&note.id).unwrap();
+
+        // All 3 nodes converge bit-identically with ZERO conflict and ALL edits preserved!
+        assert_eq!(d_pc.entity.doc_json, d_phone.entity.doc_json);
+        assert_eq!(d_pc.entity.doc_json, d_srv.entity.doc_json);
+        assert!(d_pc.conflict.is_none());
+        assert!(d_phone.conflict.is_none());
+        let text = extract_doc_text(&d_pc.entity.doc_json);
+        assert!(text.contains("Frühstück mit Kaffee"));
+        assert!(text.contains("Abendessen unterwegs"));
+        assert!(text.contains("PC Nachtrag"));
+    }
+
+    #[test]
+    fn two_devices_same_block_conflict_marks_inline_and_resolves_across_devices() {
+        let dev_pc = SeshatDb::open_in_memory().unwrap();
+        let dev_phone = SeshatDb::open_in_memory().unwrap();
+        let p = |t: &str| json!({ "type": "paragraph", "content": [{ "type": "text", "text": t }] });
+
+        let note = dev_pc
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Tierarzt".into(),
+                icon: Some("🐶".into()),
+                color: None,
+                type_ids: None,
+                doc_json: Some(json!({
+                    "type": "doc",
+                    "content": [p("Termin"), p("Notizen")]
+                })),
+            })
+            .unwrap();
+
+        let mut seq = 0i64;
+        let init_ops: Vec<SyncOp> = dev_pc
+            .pending_sync_ops(50)
+            .unwrap()
+            .into_iter()
+            .map(|mut op| {
+                seq += 1;
+                op.server_seq = Some(seq);
+                op
+            })
+            .collect();
+        dev_pc
+            .mark_ops_acked(
+                &init_ops
+                    .iter()
+                    .map(|o| AckedOp {
+                        op_id: o.op_id.clone(),
+                        server_seq: o.server_seq.unwrap(),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        dev_phone.apply_remote_ops(&init_ops).unwrap();
+
+        // Both edit the exact same paragraph differently
+        dev_pc
+            .update_entity(UpdateEntityInput {
+                id: note.id.clone(),
+                title: None,
+                icon: None,
+                color: None,
+                doc_json: Some(json!({
+                    "type": "doc",
+                    "content": [p("Termin 14:00"), p("Notizen")]
+                })),
+                archived: None,
+            })
+            .unwrap();
+        dev_phone
+            .update_entity(UpdateEntityInput {
+                id: note.id.clone(),
+                title: None,
+                icon: None,
+                color: None,
+                doc_json: Some(json!({
+                    "type": "doc",
+                    "content": [p("Termin 15:30"), p("Notizen")]
+                })),
+                archived: None,
+            })
+            .unwrap();
+
+        let pc_ops: Vec<SyncOp> = dev_pc
+            .pending_sync_ops(50)
+            .unwrap()
+            .into_iter()
+            .map(|mut op| {
+                seq += 1;
+                op.server_seq = Some(seq);
+                op
+            })
+            .collect();
+        let phone_ops: Vec<SyncOp> = dev_phone
+            .pending_sync_ops(50)
+            .unwrap()
+            .into_iter()
+            .map(|mut op| {
+                seq += 1;
+                op.server_seq = Some(seq);
+                op
+            })
+            .collect();
+        dev_pc
+            .mark_ops_acked(
+                &pc_ops
+                    .iter()
+                    .map(|o| AckedOp {
+                        op_id: o.op_id.clone(),
+                        server_seq: o.server_seq.unwrap(),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        dev_phone
+            .mark_ops_acked(
+                &phone_ops
+                    .iter()
+                    .map(|o| AckedOp {
+                        op_id: o.op_id.clone(),
+                        server_seq: o.server_seq.unwrap(),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+
+        dev_pc.apply_remote_ops(&phone_ops).unwrap();
+        dev_phone.apply_remote_ops(&pc_ops).unwrap();
+
+        let d_pc = dev_pc.get_entity_detail(&note.id).unwrap();
+        let d_phone = dev_phone.get_entity_detail(&note.id).unwrap();
+
+        // Both devices converge to the exact same conflict-marked doc and flag the conflict
+        assert_eq!(d_pc.entity.doc_json, d_phone.entity.doc_json);
+        let conflict = d_pc.conflict.as_ref().expect("conflict should be recorded");
+        assert_eq!(conflict.conflict_count, 1);
+        assert_eq!(conflict.branches.len(), 2);
+        assert!(extract_doc_text(&d_pc.entity.doc_json).contains("⚡ Konflikt:"));
+
+        // List overview flags has_conflict
+        let overview = dev_pc.workspace_overview().unwrap();
+        assert!(overview.entities.iter().any(|e| e.id == note.id && e.has_conflict));
+
+        // Resolve on PC using keep_both (strips conflict marker cleanly)
+        let resolved = dev_pc
+            .resolve_entity_conflict(&note.id, "keep_both", None, None)
+            .unwrap();
+        let resolved_text = extract_doc_text(&resolved.doc_json);
+        assert!(!resolved_text.contains("⚡ Konflikt"));
+        assert!(resolved_text.contains("Termin 14:00"));
+        assert!(resolved_text.contains("Termin 15:30"));
+        assert!(dev_pc.get_entity_detail(&note.id).unwrap().conflict.is_none());
+
+        // Sync resolution to Phone -> Phone also clears conflict and matches PC!
+        let res_ops: Vec<SyncOp> = dev_pc
+            .pending_sync_ops(50)
+            .unwrap()
+            .into_iter()
+            .map(|mut op| {
+                seq += 1;
+                op.server_seq = Some(seq);
+                op
+            })
+            .collect();
+        dev_phone.apply_remote_ops(&res_ops).unwrap();
+        let d_phone_after = dev_phone.get_entity_detail(&note.id).unwrap();
+        assert!(d_phone_after.conflict.is_none());
+        assert_eq!(d_phone_after.entity.doc_json, resolved.doc_json);
     }
 }

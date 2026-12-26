@@ -229,6 +229,32 @@ export const api = {
     );
   },
 
+  resolveEntityConflict(
+    entityId: string,
+    mode: "branch" | "keep_both" | "keep_current",
+    opts?: { branchOpId?: string; customDocJson?: Record<string, unknown> },
+  ): Promise<Entity> {
+    if (isTauriRuntime()) {
+      return invoke<Entity>("resolve_entity_conflict", {
+        entityId,
+        mode,
+        branchOpId: opts?.branchOpId ?? null,
+        customDocJson: opts?.customDocJson ?? null,
+      });
+    }
+    return webFetch<Entity>(
+      `/api/v1/web/entities/${encodeURIComponent(entityId)}/conflict/resolve`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          mode,
+          branchOpId: opts?.branchOpId ?? null,
+          customDocJson: opts?.customDocJson ?? null,
+        }),
+      },
+    );
+  },
+
   setEntityArchived(entityId: string, archived: boolean): Promise<Entity> {
     if (isTauriRuntime()) return invoke<Entity>("set_entity_archived", { entityId, archived });
     return webFetch<Entity>(`/api/v1/web/entities/${encodeURIComponent(entityId)}/archive`, {

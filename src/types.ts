@@ -30,6 +30,26 @@ export interface EntityRevision {
   deltaChars: number;
 }
 
+export interface EntityConflictBranch {
+  opId: string;
+  deviceId: string;
+  isCurrentDevice: boolean;
+  createdAt: string;
+  updatedAt: string;
+  title: string;
+  docJson: Record<string, unknown>;
+  plainText: string;
+}
+
+export interface EntityConflict {
+  entityId: string;
+  conflictCount: number;
+  baseOpId: string | null;
+  basePlainText: string;
+  mergedDocJson: Record<string, unknown>;
+  branches: EntityConflictBranch[];
+}
+
 export interface EntityRefBadge {
   id: string;
   title: string;
@@ -46,6 +66,7 @@ export interface EntityListItem {
   types: EntityRefBadge[];
   factCount: number;
   updatedAt: string;
+  hasConflict?: boolean;
 }
 
 export interface PredicateDef {
@@ -115,6 +136,7 @@ export interface EntityDetail {
   backlinks: BacklinkItem[];
   outgoingLinks: EntityRefBadge[];
   attachments: AttachmentMeta[];
+  conflict?: EntityConflict | null;
 }
 
 export interface TimelineEntry {

@@ -610,6 +610,14 @@ export function Sidebar({
             >
               <span>{item.icon}</span>
               <span className="nav-item-label">{item.title}</span>
+              {item.hasConflict && (
+                <span
+                  className="nav-item-conflict"
+                  title={tx("Sync-Konflikt — öffnen zum Auflösen", "Sync conflict — open to resolve")}
+                >
+                  ⚡
+                </span>
+              )}
               {item.factCount > 0 && <span className="nav-item-count">{item.factCount}</span>}
             </button>
           ))

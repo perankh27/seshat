@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Archive,
   ArchiveRestore,
   ArrowLeft,
@@ -47,6 +48,7 @@ import { ModalDialog } from "./ModalDialog";
 import { PropertyCard } from "./PropertyCard";
 import { PropertyTable, type BirthdayCalendarControl } from "./PropertyTable";
 import { RichEditor } from "./RichEditor";
+import { ConflictResolveDialog } from "./ConflictResolveDialog";
 import { NoteHistoryDialog } from "./NoteHistoryDialog";
 import { TimeSeriesDialog } from "./TimeSeriesDialog";
 
@@ -146,7 +148,7 @@ export function EntityView({
   onSelectEntity,
 }: EntityViewProps) {
   const { locale, tx } = useI18n();
-  const { entity, types, properties, recentEvents, backlinks, outgoingLinks, attachments } = detail;
+  const { entity, types, properties, recentEvents, backlinks, outgoingLinks, attachments, conflict } = detail;
   const [titleDraft, setTitleDraft] = useState(entity.title);
   const [iconDraft, setIconDraft] = useState(entity.icon);
   const [activeTab, setActiveTab] = useState<"notes" | "media" | "properties" | "links" | "daylog">("notes");
@@ -164,6 +166,8 @@ export function EntityView({
   const [bdayBusy, setBdayBusy] = useState(false);
   const [bdayError, setBdayError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [conflictOpen, setConflictOpen] = useState(false);
+  const [resolvingQuick, setResolvingQuick] = useState(false);
   const [docOverride, setDocOverride] = useState<{
     tick: number;
     docJson: Record<string, unknown>;
@@ -330,6 +334,7 @@ export function EntityView({
   useEffect(() => {
     setActiveTab("notes");
     setHistoryOpen(false);
+    setConflictOpen(false);
     setDocOverride(null);
   }, [entity.id]);
 
@@ -815,6 +820,59 @@ export function EntityView({
       >
         {/* Rich-Text Document Body */}
         <section aria-label={tx("Dokument & Notizen", "Document & Notes")}>
+          {conflict && (
+            <div className="entity-conflict-banner" role="alert">
+              <div className="entity-conflict-banner-text">
+                <AlertTriangle size={16} className="conflict-icon" />
+                <div>
+                  <strong>
+                    {tx(
+                      `Sync-Konflikt erkannt (${conflict.conflictCount} Stelle${conflict.conflictCount === 1 ? "" : "n"} in Klammern markiert)`,
+                      `Sync conflict detected (${conflict.conflictCount} spot${conflict.conflictCount === 1 ? "" : "s"} marked in parentheses)`,
+                    )}
+                  </strong>
+                  <span>
+                    {tx(
+                      "Beide Geräte haben dieselbe Stelle geändert. Nichts ging verloren — du kannst im Text korrigieren oder direkt hier auflösen.",
+                      "Two devices edited the same spot. Nothing was lost — edit directly or resolve with one click.",
+                    )}
+                  </span>
+                </div>
+              </div>
+              <div className="entity-conflict-banner-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    Promise.resolve(flushSaveRef.current?.())
+                      .catch(() => {})
+                      .finally(() => setConflictOpen(true));
+                  }}
+                >
+                  {tx("Vergleichen & auflösen…", "Compare & resolve…")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={resolvingQuick}
+                  onClick={async () => {
+                    setResolvingQuick(true);
+                    try {
+                      await flushSaveRef.current?.();
+                      const resolved = await api.resolveEntityConflict(entity.id, "keep_both");
+                      setDocOverride({ tick: Date.now(), docJson: resolved.docJson });
+                      await onRevisionRestored?.(resolved);
+                    } finally {
+                      setResolvingQuick(false);
+                    }
+                  }}
+                >
+                  {tx("Beide behalten", "Keep both")}
+                </button>
+              </div>
+            </div>
+          )}
+
           <RichEditor
             entityId={entity.id}
             initialDoc={entity.docJson}
@@ -1366,6 +1424,25 @@ export function EntityView({
           onRevisionRestored?.(restored).catch(() => {});
         }}
       />
+
+      {conflict && (
+        <ConflictResolveDialog
+          open={conflictOpen}
+          conflict={conflict}
+          entityTitle={entity.title}
+          entityIcon={entity.icon}
+          currentDocJson={entity.docJson}
+          onClose={() => setConflictOpen(false)}
+          onSelectEntity={onSelectEntity}
+          onResolved={(resolved) => {
+            setDocOverride({ tick: Date.now(), docJson: resolved.docJson });
+            if (resolved.title !== titleDraft) {
+              setTitleDraft(resolved.title);
+            }
+            onRevisionRestored?.(resolved).catch(() => {});
+          }}
+        />
+      )}
     </div>
   );
 }

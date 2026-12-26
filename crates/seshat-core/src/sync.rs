@@ -16,6 +16,8 @@ pub enum SyncOpPayload {
         created_at: String,
         updated_at: String,
         archived: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parent_op_ids: Vec<String>,
     },
     SetEntityType {
         entity_id: String,

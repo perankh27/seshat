@@ -219,6 +219,10 @@ pub fn build_router(state: ServerState) -> Router {
             post(web_restore_entity_revision_handler),
         )
         .route(
+            "/api/v1/web/entities/{id}/conflict/resolve",
+            post(web_resolve_entity_conflict_handler),
+        )
+        .route(
             "/api/v1/web/entities/{id}/nextcloud-birthday",
             get(web_get_nextcloud_birthday_handler)
                 .post(web_upsert_nextcloud_birthday_handler)
@@ -693,6 +697,48 @@ async fn web_restore_entity_revision_handler(
         view.restore_entity_revision(&id, &req.op_id, req.restore_title)
     };
     match restored {
+        Ok(ent) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(ent).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResolveConflictRequest {
+    mode: String,
+    #[serde(default)]
+    branch_op_id: Option<String>,
+    #[serde(default)]
+    custom_doc_json: Option<serde_json::Value>,
+}
+
+async fn web_resolve_entity_conflict_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<ResolveConflictRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let resolved = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.resolve_entity_conflict(
+            &id,
+            &req.mode,
+            req.branch_op_id.as_deref(),
+            req.custom_doc_json,
+        )
+    };
+    match resolved {
         Ok(ent) => {
             if let Err(e) = state.flush_web_ops_to_store() {
                 return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);

@@ -87,6 +87,24 @@ pub fn restore_entity_revision(
 }
 
 #[tauri::command]
+pub fn resolve_entity_conflict(
+    state: State<'_, AppState>,
+    entity_id: String,
+    mode: String,
+    branch_op_id: Option<String>,
+    custom_doc_json: Option<serde_json::Value>,
+) -> Result<Entity, String> {
+    lock_db(&state)?
+        .resolve_entity_conflict(
+            &entity_id,
+            &mode,
+            branch_op_id.as_deref(),
+            custom_doc_json,
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn set_entity_archived(
     state: State<'_, AppState>,
     entity_id: String,

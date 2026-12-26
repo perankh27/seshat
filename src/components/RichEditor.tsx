@@ -264,6 +264,7 @@ export function RichEditor({
   findOpenRef.current = findOpen;
   const lastFindTickRef = useRef(findTriggerTick);
   const lastOverrideTickRef = useRef(externalDocOverride?.tick ?? 0);
+  const lastSyncedDocStrRef = useRef<string>("");
   const suppressNextUpdateSaveRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
   const autoJumpEndRef = useRef(autoJumpEnd);
@@ -582,6 +583,7 @@ export function RichEditor({
       suppressNextUpdateSaveRef.current = true;
       const tr = editor.state.tr.replaceWith(0, editor.state.doc.content.size, nextNode.content);
       editor.view.dispatch(tr);
+      lastSyncedDocStrRef.current = JSON.stringify(normalized);
       setSaveState("saved");
     } catch {
       suppressNextUpdateSaveRef.current = false;
@@ -589,6 +591,46 @@ export function RichEditor({
       setSaveState("saved");
     }
   }, [externalDocOverride, editor]);
+
+  // Live remote-sync update: if another device synced a newer version of this entity while the editor
+  // is open and has no unsaved local edits, seamlessly refresh the editor content so subsequent typing
+  // never overwrites remote edits from mobile/desktop.
+  useEffect(() => {
+    if (!editor) return;
+    const normalizedIncoming = ensureTrailingParagraphJson(initialDoc);
+    const incomingStr = JSON.stringify(normalizedIncoming);
+    if (!lastSyncedDocStrRef.current) {
+      lastSyncedDocStrRef.current = incomingStr;
+      return;
+    }
+    if (incomingStr === lastSyncedDocStrRef.current) return;
+    lastSyncedDocStrRef.current = incomingStr;
+
+    // Never clobber in-flight local edits waiting for debounce flush
+    if (dirtyDocRef.current !== null || timerRef.current !== null) return;
+
+    const currentStr = JSON.stringify(
+      ensureTrailingParagraphJson(editor.getJSON() as Record<string, unknown>),
+    );
+    if (currentStr === incomingStr) return;
+
+    try {
+      const nextNode = editor.schema.nodeFromJSON(normalizedIncoming);
+      suppressNextUpdateSaveRef.current = true;
+      const tr = editor.state.tr.replaceWith(0, editor.state.doc.content.size, nextNode.content);
+      editor.view.dispatch(tr);
+      setSaveState("saved");
+      setCopyFeedback(tx("🔄 Synchronisiert", "🔄 Synced"));
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopyFeedback(null), 2200);
+    } catch {
+      suppressNextUpdateSaveRef.current = false;
+    }
+  }, [initialDoc, editor]);
+
+  useEffect(() => {
+    lastSyncedDocStrRef.current = "";
+  }, [entityId]);
 
   const computeHandleTop = (unitRect: DOMRect, wrapRect: DOMRect): number => {
     const offset = unitRect.height < 28 ? (unitRect.height - 24) / 2 : 1;

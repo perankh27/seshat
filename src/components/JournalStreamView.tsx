@@ -421,6 +421,10 @@ export function JournalStreamView({
     () => new Map(allEntities.map((e) => [e.id, e.title])),
     [allEntities],
   );
+  const conflictIds = useMemo(
+    () => new Set(allEntities.filter((e) => e.hasConflict).map((e) => e.id)),
+    [allEntities],
+  );
 
   const matchingDayKeys = useMemo(() => {
     const q = streamFindQuery.trim().toLowerCase();
@@ -780,6 +784,17 @@ export function JournalStreamView({
                   </div>
 
                   <div className="journal-stream-day-actions">
+                    {entry && conflictIds.has(entry.entityId) && (
+                      <button
+                        type="button"
+                        className="nav-item-conflict"
+                        onClick={() => onSelectEntity(entry.entityId)}
+                        title={tx("Offener Sync-Konflikt — anklicken zum Vergleichen & Auflösen", "Open sync conflict — click to compare & resolve")}
+                      >
+                        ⚡ {tx("Konflikt", "Conflict")}
+                      </button>
+                    )}
+
                     {entry && entry.attachmentCount > 0 && (
                       <button
                         type="button"

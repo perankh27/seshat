@@ -125,6 +125,30 @@ pub struct EntityRevision {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct EntityConflictBranch {
+    pub op_id: String,
+    pub device_id: String,
+    pub is_current_device: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    pub title: String,
+    pub doc_json: JsonValue,
+    pub plain_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityConflict {
+    pub entity_id: String,
+    pub conflict_count: usize,
+    pub base_op_id: Option<String>,
+    pub base_plain_text: String,
+    pub merged_doc_json: JsonValue,
+    pub branches: Vec<EntityConflictBranch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EntityRefBadge {
     pub id: String,
     pub title: String,
@@ -143,6 +167,8 @@ pub struct EntityListItem {
     pub types: Vec<EntityRefBadge>,
     pub fact_count: i64,
     pub updated_at: String,
+    #[serde(default)]
+    pub has_conflict: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,6 +255,8 @@ pub struct EntityDetail {
     pub outgoing_links: Vec<EntityRefBadge>,
     #[serde(default)]
     pub attachments: Vec<AttachmentMeta>,
+    #[serde(default)]
+    pub conflict: Option<EntityConflict>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
