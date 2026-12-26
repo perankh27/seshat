@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
+import { TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import TaskList from "@tiptap/extension-task-list";
@@ -274,6 +275,7 @@ export function RichEditor({
   const lastFindTickRef = useRef(findTriggerTick);
   const lastOverrideTickRef = useRef(externalDocOverride?.tick ?? 0);
   const lastSyncedDocStrRef = useRef<string>("");
+  const savingLocalRef = useRef(false);
   const suppressNextUpdateSaveRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
   const autoJumpEndRef = useRef(autoJumpEnd);
@@ -532,6 +534,7 @@ export function RichEditor({
           timerRef.current = null;
           const payload = dirtyDocRef.current ?? (ed.getJSON() as Record<string, unknown>);
           dirtyDocRef.current = null;
+          savingLocalRef.current = true;
           setSaveState("saving");
           try {
             await onSaveRef.current(payload);
@@ -539,6 +542,8 @@ export function RichEditor({
           } catch {
             dirtyDocRef.current = payload;
             setSaveState("dirty");
+          } finally {
+            savingLocalRef.current = false;
           }
         }, 450);
       },
@@ -565,6 +570,7 @@ export function RichEditor({
       const pending = dirtyDocRef.current;
       if (!pending) return;
       dirtyDocRef.current = null;
+      savingLocalRef.current = true;
       setSaveState("saving");
       try {
         await onSaveRef.current(pending);
@@ -572,6 +578,8 @@ export function RichEditor({
       } catch {
         dirtyDocRef.current = pending;
         setSaveState("dirty");
+      } finally {
+        savingLocalRef.current = false;
       }
     };
     return () => {
@@ -611,7 +619,7 @@ export function RichEditor({
   // is open and has no unsaved local edits, seamlessly refresh the editor content so subsequent typing
   // never overwrites remote edits from mobile/desktop.
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     const normalizedIncoming = ensureTrailingParagraphJson(initialDoc);
     const incomingStr = JSON.stringify(normalizedIncoming);
     if (!lastSyncedDocStrRef.current) {
@@ -621,18 +629,28 @@ export function RichEditor({
     if (incomingStr === lastSyncedDocStrRef.current) return;
     lastSyncedDocStrRef.current = incomingStr;
 
-    // Never clobber in-flight local edits waiting for debounce flush
-    if (dirtyDocRef.current !== null || timerRef.current !== null) return;
-
-    const currentStr = JSON.stringify(
-      ensureTrailingParagraphJson(editor.getJSON() as Record<string, unknown>),
-    );
-    if (currentStr === incomingStr) return;
+    // Never clobber in-flight local edits waiting for debounce flush or save echo
+    if (savingLocalRef.current || dirtyDocRef.current !== null || timerRef.current !== null) return;
 
     try {
       const nextNode = editor.schema.nodeFromJSON(normalizedIncoming);
+      // Deep ProseMirror structural equality ignores JSON key order differences
+      // (Rust serde_json sorts keys alphabetically, TipTap getJSON() uses insertion order).
+      if (editor.state.doc.eq(nextNode)) return;
+      const normalizedCurrentNode = editor.schema.nodeFromJSON(
+        ensureTrailingParagraphJson(editor.getJSON() as Record<string, unknown>),
+      );
+      if (normalizedCurrentNode.eq(nextNode)) return;
+
+      const prevAnchor = editor.state.selection.anchor;
       suppressNextUpdateSaveRef.current = true;
       const tr = editor.state.tr.replaceWith(0, editor.state.doc.content.size, nextNode.content);
+      const clampedPos = Math.max(1, Math.min(prevAnchor, Math.max(1, tr.doc.content.size - 1)));
+      try {
+        tr.setSelection(TextSelection.near(tr.doc.resolve(clampedPos)));
+      } catch {
+        // fallback to default selection if doc is empty
+      }
       editor.view.dispatch(tr);
       setSaveState("saved");
       setCopyFeedback(tx("🔄 Synchronisiert", "🔄 Synced"));
