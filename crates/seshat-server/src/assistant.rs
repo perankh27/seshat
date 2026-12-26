@@ -2105,6 +2105,190 @@ fn parse_inline_nodes(
     out
 }
 
+// ==================== Multimodal AI-OCR for Images & Scanned PDFs ====================
+
+pub async fn ocr_attachment_bytes(
+    cfg: &AssistantConfig,
+    filename: &str,
+    mime_type: &str,
+    data_base64: &str,
+) -> Result<String, String> {
+    let lower_mime = mime_type.trim().to_lowercase();
+    let is_image = lower_mime.starts_with("image/");
+    let is_pdf = lower_mime == "application/pdf" || filename.to_lowercase().ends_with(".pdf");
+    if !is_image && !is_pdf {
+        return Err(format!(
+            "KI-OCR unterstützt Bilder (JPEG/PNG/WebP) und PDFs, nicht „{mime_type}“."
+        ));
+    }
+
+    let prompt = "Extrahiere den gesamten sichtbaren Text aus diesem Dokument bzw. Bild so exakt wie möglich (inkl. Zahlen, Daten, Beträge, Namen, Überschriften und Tabellen). Gib ausschließlich den erkannten Text ohne einleitenden oder abschließenden Kommentar aus.";
+
+    let client = Client::builder()
+        .timeout(Duration::from_secs(75))
+        .build()
+        .map_err(|e| format!("HTTP-Client-Fehler: {e}"))?;
+
+    let raw_text = match cfg.kind {
+        AiProviderKind::Gemini => {
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
+                cfg.model, cfg.api_key
+            );
+            let body = json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [
+                        { "text": prompt },
+                        {
+                            "inline_data": {
+                                "mime_type": if is_pdf { "application/pdf" } else { mime_type },
+                                "data": data_base64
+                            }
+                        }
+                    ]
+                }],
+                "generationConfig": { "temperature": 0.0 }
+            });
+            let resp = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .map_err(|e| format!("Gemini OCR fehlgeschlagen: {e}"))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("Gemini OCR HTTP {status}: {}", text.chars().take(240).collect::<String>()));
+            }
+            let parsed: JsonValue =
+                serde_json::from_str(&text).map_err(|e| format!("Gemini JSON-Fehler: {e}"))?;
+            parsed
+                .pointer("/candidates/0/content/parts")
+                .and_then(|v| v.as_array())
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default()
+        }
+        AiProviderKind::Anthropic => {
+            let url = format!("{}/v1/messages", cfg.base_url.trim_end_matches('/'));
+            let media_block = if is_pdf {
+                json!({
+                    "type": "document",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "application/pdf",
+                        "data": data_base64
+                    }
+                })
+            } else {
+                json!({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": mime_type,
+                        "data": data_base64
+                    }
+                })
+            };
+            let body = json!({
+                "model": cfg.model,
+                "max_tokens": 4096,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        media_block,
+                        { "type": "text", "text": prompt }
+                    ]
+                }]
+            });
+            let resp = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("x-api-key", &cfg.api_key)
+                .header("anthropic-version", "2023-06-01")
+                .body(body.to_string())
+                .send()
+                .await
+                .map_err(|e| format!("Anthropic OCR fehlgeschlagen: {e}"))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("Anthropic OCR HTTP {status}: {}", text.chars().take(240).collect::<String>()));
+            }
+            let parsed: JsonValue =
+                serde_json::from_str(&text).map_err(|e| format!("Anthropic JSON-Fehler: {e}"))?;
+            parsed
+                .get("content")
+                .and_then(|v| v.as_array())
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default()
+        }
+        AiProviderKind::OpenAiCompatible => {
+            if is_pdf {
+                return Err(
+                    "Für gescannte PDFs ohne Textebene wird ein multimodaler PDF-Provider (z. B. Gemini oder Anthropic) benötigt."
+                        .into(),
+                );
+            }
+            let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
+            let data_url = format!("data:{mime_type};base64,{data_base64}");
+            let body = json!({
+                "model": cfg.model,
+                "temperature": 0.0,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": prompt },
+                        { "type": "image_url", "image_url": { "url": data_url } }
+                    ]
+                }]
+            });
+            let mut req = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+            if !cfg.api_key.is_empty() {
+                req = req.bearer_auth(&cfg.api_key);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("OpenAI OCR fehlgeschlagen: {e}"))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("OpenAI OCR HTTP {status}: {}", text.chars().take(240).collect::<String>()));
+            }
+            let parsed: JsonValue =
+                serde_json::from_str(&text).map_err(|e| format!("OpenAI JSON-Fehler: {e}"))?;
+            parsed
+                .pointer("/choices/0/message/content")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string()
+        }
+    };
+
+    let cleaned = raw_text.trim().to_string();
+    if cleaned.is_empty() {
+        return Err("Kein lesbarer Text erkannt.".into());
+    }
+    Ok(cleaned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

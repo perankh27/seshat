@@ -74,7 +74,14 @@ pub enum SyncOpPayload {
         sha256: String,
         data_base64: String,
         note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extracted_text: Option<String>,
         created_at: String,
+    },
+    UpdateAttachmentText {
+        id: String,
+        extracted_text: Option<String>,
+        updated_at: String,
     },
     DeleteAttachment {
         id: String,

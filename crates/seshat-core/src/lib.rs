@@ -4,6 +4,7 @@ pub mod import_anytype;
 pub mod merge;
 pub mod models;
 pub mod parser;
+pub mod pdf_text;
 pub mod seed;
 pub mod sync;
 pub mod util;

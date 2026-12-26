@@ -261,6 +261,60 @@ pub fn delete_attachment(
         .map_err(|e| e.to_string())
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrAttachmentResult {
+    pub attachment: AttachmentMeta,
+    pub text: String,
+    pub method: String,
+}
+
+#[tauri::command]
+pub async fn ocr_attachment(
+    state: State<'_, AppState>,
+    attachment_id: String,
+    force_ai: Option<bool>,
+) -> Result<OcrAttachmentResult, String> {
+    let force = force_ai.unwrap_or(false);
+    let (meta, bytes, sync_cfg) = {
+        let db = lock_db(&state)?;
+        let (m, b) = db
+            .get_attachment_bytes(&attachment_id)
+            .map_err(|e| e.to_string())?;
+        let cfg = db.get_sync_config().map_err(|e| e.to_string())?;
+        (m, b, cfg)
+    };
+
+    if !force {
+        if let Some(local_txt) =
+            seshat_core::pdf_text::extract_attachment_text(&meta.filename, &meta.mime_type, &bytes)
+        {
+            if local_txt.chars().count() >= 20 {
+                let updated = lock_db(&state)?
+                    .update_attachment_text(&attachment_id, Some(local_txt.clone()))
+                    .map_err(|e| e.to_string())?;
+                return Ok(OcrAttachmentResult {
+                    attachment: updated,
+                    text: local_txt,
+                    method: "pdf-local".into(),
+                });
+            }
+        }
+    }
+
+    // Trigger AI-OCR on the configured sync server (sync first if attachment isn't on server yet)
+    let _ = sync_client::run_sync(state.db.clone(), state.sync_runtime.clone(), None).await;
+    let remote = sync_client::ocr_attachment_on_server(&sync_cfg, &attachment_id, force).await?;
+    let updated = lock_db(&state)?
+        .update_attachment_text(&attachment_id, Some(remote.text.clone()))
+        .map_err(|e| e.to_string())?;
+    Ok(OcrAttachmentResult {
+        attachment: updated,
+        text: remote.text,
+        method: remote.method,
+    })
+}
+
 #[tauri::command]
 pub fn export_workspace_json(state: State<'_, AppState>) -> Result<String, String> {
     lock_db(&state)?

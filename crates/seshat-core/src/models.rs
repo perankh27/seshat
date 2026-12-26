@@ -471,6 +471,8 @@ pub struct AttachmentMeta {
     pub size_bytes: i64,
     pub sha256: String,
     pub note: Option<String>,
+    #[serde(default)]
+    pub extracted_text: Option<String>,
     pub created_at: String,
 }
 

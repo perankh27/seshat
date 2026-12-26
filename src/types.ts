@@ -238,7 +238,14 @@ export interface AttachmentMeta {
   sizeBytes: number;
   sha256: string;
   note: string | null;
+  extractedText?: string | null;
   createdAt: string;
+}
+
+export interface OcrAttachmentResult {
+  attachment: AttachmentMeta;
+  text: string;
+  method: string;
 }
 
 export interface AttachmentData {

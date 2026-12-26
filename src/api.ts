@@ -24,6 +24,7 @@ import type {
   JournalTaskSyncResult,
   NextcloudBirthdayStatus,
   NextcloudTasksOverview,
+  OcrAttachmentResult,
   PredicateDef,
   PublicServerSettings,
   QuickCapturePreview,
@@ -396,6 +397,19 @@ export const api = {
     return webFetch<void>(`/api/v1/web/attachments/${encodeURIComponent(attachmentId)}`, {
       method: "DELETE",
     });
+  },
+
+  ocrAttachment(attachmentId: string, forceAi = false): Promise<OcrAttachmentResult> {
+    if (isTauriRuntime()) {
+      return invoke<OcrAttachmentResult>("ocr_attachment", { attachmentId, forceAi });
+    }
+    return webFetch<OcrAttachmentResult>(
+      `/api/v1/web/attachments/${encodeURIComponent(attachmentId)}/ocr`,
+      {
+        method: "POST",
+        body: JSON.stringify({ forceAi }),
+      },
+    );
   },
 
   exportWorkspaceJson(): Promise<string> {

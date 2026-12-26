@@ -88,6 +88,7 @@ pub fn run() {
             commands::add_attachment,
             commands::get_attachment_data,
             commands::delete_attachment,
+            commands::ocr_attachment,
             commands::export_workspace_json,
             commands::export_workspace_zip,
             commands::export_entity_markdown,

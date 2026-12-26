@@ -8467,3 +8467,47 @@ button.assistant-action-chip:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+
+/* ==================== Step 4: PDF Full-Text Indexing & AI-OCR ==================== */
+
+.attachment-indexed-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-block-start: 0.25rem;
+  padding: 0.1rem 0.42rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, #16a34a 32%, transparent);
+  background: color-mix(in srgb, #16a34a 11%, transparent);
+  color: #15803d;
+  font-size: 0.71rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.attachment-indexed-badge:hover {
+  background: color-mix(in srgb, #16a34a 18%, transparent);
+}
+
+.attachment-ocr-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.attachment-ocr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.attachment-ocr-head > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}

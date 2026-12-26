@@ -138,6 +138,7 @@ impl SeshatDb {
                 sha256 TEXT NOT NULL,
                 data_blob BLOB NOT NULL,
                 note TEXT,
+                extracted_text TEXT,
                 created_at TEXT NOT NULL,
                 deleted_at TEXT
             );
@@ -169,6 +170,18 @@ impl SeshatDb {
         if !cols.iter().any(|c| c == "target_type_id") {
             self.conn.execute(
                 "ALTER TABLE predicate_defs ADD COLUMN target_type_id TEXT REFERENCES entities(id) ON DELETE SET NULL",
+                [],
+            )?;
+        }
+
+        let mut att_stmt = self.conn.prepare("PRAGMA table_info(attachments)")?;
+        let att_cols: Vec<String> = att_stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(att_stmt);
+        if !att_cols.iter().any(|c| c == "extracted_text") {
+            self.conn.execute(
+                "ALTER TABLE attachments ADD COLUMN extracted_text TEXT",
                 [],
             )?;
         }
@@ -1940,9 +1953,9 @@ impl SeshatDb {
         }
 
         // 3. Active Attachments — include all attachments matching via entity title, filename,
-        //    MIME type, or note (displayed in their own dedicated tab).
+        //    MIME type, note, or extracted PDF/OCR full text.
         let mut att_stmt = self.conn.prepare(
-            "SELECT a.id, a.entity_id, e.title, e.icon, a.filename, a.mime_type, a.note, a.created_at
+            "SELECT a.id, a.entity_id, e.title, e.icon, a.filename, a.mime_type, a.note, a.extracted_text, a.created_at
              FROM attachments a
              JOIN entities e ON e.id = a.entity_id
              WHERE a.deleted_at IS NULL AND e.archived = 0
@@ -1958,24 +1971,37 @@ impl SeshatDb {
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
                     r.get::<_, Option<String>>(6)?,
-                    r.get::<_, String>(7)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, String>(8)?,
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         drop(att_stmt);
 
-        for (_att_id, eid, etitle, eicon, filename, mime, note, created_at) in att_rows {
+        for (_att_id, eid, etitle, eicon, filename, mime, note, extracted_text, created_at) in att_rows {
             if let Some(ref allowed) = allowed_entity_ids {
                 if !allowed.contains(&eid) {
                     continue;
                 }
             }
-            let att_own = format!("{filename} {mime} {}", note.as_deref().unwrap_or("")).to_lowercase();
+            let extracted_str = extracted_text.as_deref().unwrap_or("");
+            let att_own = format!(
+                "{filename} {mime} {} {extracted_str}",
+                note.as_deref().unwrap_or("")
+            )
+            .to_lowercase();
             let combined = format!("{etitle} {att_own}").to_lowercase();
             if tokens.iter().all(|tok| combined.contains(tok)) {
-                let desc = match note {
-                    Some(ref n) if !n.trim().is_empty() => format!("{filename} — {n}"),
-                    _ => format!("{filename} ({mime})"),
+                let extracted_lower = extracted_str.to_lowercase();
+                let desc = if !extracted_str.is_empty()
+                    && tokens.iter().any(|tok| extracted_lower.contains(tok))
+                {
+                    format!("{filename} — {}", build_snippet(extracted_str, first_tok, 140))
+                } else {
+                    match note {
+                        Some(ref n) if !n.trim().is_empty() => format!("{filename} — {n}"),
+                        _ => format!("{filename} ({mime})"),
+                    }
                 };
                 if attachment_hits.len() < max_hits {
                     attachment_hits.push(SearchHit {
@@ -1986,7 +2012,7 @@ impl SeshatDb {
                         fact_id: None,
                         predicate_title: Some("Anhang".into()),
                         predicate_icon: Some("📎".into()),
-                        snippet: build_snippet(&desc, first_tok, 130),
+                        snippet: build_snippet(&desc, first_tok, 160),
                         timestamp: created_at,
                     });
                 }
@@ -2207,10 +2233,11 @@ impl SeshatDb {
             let t = s.trim().to_string();
             if t.is_empty() { None } else { Some(t) }
         });
+        let extracted_text = crate::pdf_text::extract_attachment_text(&filename, &mime_type, &bytes);
 
         self.conn.execute(
-            "INSERT INTO attachments (id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, data_blob, note, created_at, deleted_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL)",
+            "INSERT INTO attachments (id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, data_blob, note, extracted_text, created_at, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL)",
             params![
                 id,
                 input.entity_id,
@@ -2221,6 +2248,7 @@ impl SeshatDb {
                 sha256,
                 bytes,
                 note,
+                extracted_text,
                 now
             ],
         )?;
@@ -2235,6 +2263,7 @@ impl SeshatDb {
             sha256: sha256.clone(),
             data_base64: base64_encode(&bytes),
             note: note.clone(),
+            extracted_text: extracted_text.clone(),
             created_at: now.clone(),
         })?;
         self.touch_entity(&input.entity_id)?;
@@ -2248,13 +2277,47 @@ impl SeshatDb {
             size_bytes,
             sha256,
             note,
+            extracted_text,
             created_at: now,
         })
     }
 
+    pub fn update_attachment_text(
+        &self,
+        id: &str,
+        extracted_text: Option<String>,
+    ) -> Result<AttachmentMeta> {
+        let cleaned = extracted_text.and_then(|s| {
+            let t = s.trim().to_string();
+            if t.is_empty() { None } else { Some(t) }
+        });
+        let now = Utc::now().to_rfc3339();
+        let changed = self.conn.execute(
+            "UPDATE attachments SET extracted_text = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+            params![cleaned, id],
+        )?;
+        if changed == 0 {
+            return Err(CoreError::NotFound(format!("Attachment {id}")));
+        }
+        self.append_local_op(SyncOpPayload::UpdateAttachmentText {
+            id: id.to_string(),
+            extracted_text: cleaned,
+            updated_at: now,
+        })?;
+        let meta = self.conn.query_row(
+            "SELECT id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, note, extracted_text, created_at
+             FROM attachments
+             WHERE id = ?1 AND deleted_at IS NULL",
+            params![id],
+            map_attachment_meta_row,
+        )?;
+        self.touch_entity(&meta.entity_id)?;
+        Ok(meta)
+    }
+
     pub fn list_attachments_for_entity(&self, entity_id: &str) -> Result<Vec<AttachmentMeta>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, note, created_at
+            "SELECT id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, note, extracted_text, created_at
              FROM attachments
              WHERE entity_id = ?1 AND deleted_at IS NULL
              ORDER BY created_at DESC",
@@ -2267,7 +2330,7 @@ impl SeshatDb {
 
     pub fn list_all_attachments_meta(&self) -> Result<Vec<AttachmentMeta>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, note, created_at
+            "SELECT id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, note, extracted_text, created_at
              FROM attachments
              WHERE deleted_at IS NULL
              ORDER BY created_at DESC",
@@ -2281,13 +2344,13 @@ impl SeshatDb {
     pub fn get_attachment_bytes(&self, id: &str) -> Result<(AttachmentMeta, Vec<u8>)> {
         self.conn
             .query_row(
-                "SELECT id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, note, created_at, data_blob
+                "SELECT id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, note, extracted_text, created_at, data_blob
                  FROM attachments
                  WHERE id = ?1 AND deleted_at IS NULL",
                 params![id],
                 |r| {
                     let meta = map_attachment_meta_row(r)?;
-                    let blob: Vec<u8> = r.get(9)?;
+                    let blob: Vec<u8> = r.get(10)?;
                     Ok((meta, blob))
                 },
             )
@@ -2970,13 +3033,17 @@ impl SeshatDb {
                 sha256,
                 data_base64,
                 note,
+                extracted_text,
                 created_at,
             } => {
                 if let Ok(bytes) = base64_decode(data_base64) {
+                    let text_val = extracted_text
+                        .clone()
+                        .or_else(|| crate::pdf_text::extract_attachment_text(filename, mime_type, &bytes));
                     self.conn.execute(
                         "INSERT OR IGNORE INTO attachments (
-                            id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, data_blob, note, created_at, deleted_at
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL)",
+                            id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, data_blob, note, extracted_text, created_at, deleted_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL)",
                         params![
                             id,
                             entity_id,
@@ -2987,10 +3054,21 @@ impl SeshatDb {
                             sha256,
                             bytes,
                             note,
+                            text_val,
                             created_at
                         ],
                     )?;
                 }
+            }
+            SyncOpPayload::UpdateAttachmentText {
+                id,
+                extracted_text,
+                ..
+            } => {
+                self.conn.execute(
+                    "UPDATE attachments SET extracted_text = ?1 WHERE id = ?2",
+                    params![extracted_text, id],
+                )?;
             }
             SyncOpPayload::DeleteAttachment { id, deleted_at } => {
                 self.conn.execute(
@@ -3337,7 +3415,8 @@ fn map_attachment_meta_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Attachment
         size_bytes: r.get(5)?,
         sha256: r.get(6)?,
         note: r.get(7)?,
-        created_at: r.get(8)?,
+        extracted_text: r.get(8)?,
+        created_at: r.get(9)?,
     })
 }
 
@@ -4739,5 +4818,61 @@ mod tests {
                 .and_then(|v| v.value_number),
             Some(49.9)
         );
+    }
+
+    #[test]
+    fn attachment_extracted_text_indexes_in_search_and_syncs_across_devices() {
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        let dev_b = SeshatDb::open_in_memory().unwrap();
+
+        let ent = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Tierarzt Akte".into(),
+                icon: Some("🩺".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+
+        let att = dev_a
+            .add_attachment(AddAttachmentInput {
+                entity_id: ent.id.clone(),
+                fact_id: None,
+                filename: "befund.txt".into(),
+                mime_type: "text/plain".into(),
+                data_base64: base64_encode(b"Blutbild unauffaellig, Kontrolle in 6 Monaten"),
+                note: None,
+            })
+            .unwrap();
+        assert!(att
+            .extracted_text
+            .as_deref()
+            .unwrap_or("")
+            .contains("Blutbild unauffaellig"));
+
+        // Search finds attachment by extracted text
+        let hits = dev_a.search_workspace("Blutbild", 20).unwrap();
+        assert!(hits
+            .iter()
+            .any(|h| h.kind == SearchHitKind::Attachment && h.snippet.contains("Blutbild")));
+
+        // Update OCR text and sync to device B
+        let updated = dev_a
+            .update_attachment_text(&att.id, Some("Ultraschall Befund: alles bestens".into()))
+            .unwrap();
+        assert_eq!(
+            updated.extracted_text.as_deref(),
+            Some("Ultraschall Befund: alles bestens")
+        );
+
+        let ops = dev_a.pending_sync_ops(100).unwrap();
+        dev_b.apply_remote_ops(&ops).unwrap();
+
+        let b_hits = dev_b.search_workspace("Ultraschall", 20).unwrap();
+        assert!(b_hits
+            .iter()
+            .any(|h| h.kind == SearchHitKind::Attachment && h.snippet.contains("Ultraschall")));
     }
 }

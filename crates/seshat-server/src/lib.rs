@@ -244,6 +244,10 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/v1/web/attachments/{id}/data",
             get(web_get_attachment_data_handler),
         )
+        .route(
+            "/api/v1/web/attachments/{id}/ocr",
+            post(web_ocr_attachment_handler),
+        )
         .route("/api/v1/web/predicates", post(web_create_predicate_handler))
         .route(
             "/api/v1/web/predicates/{id}",
@@ -1140,6 +1144,103 @@ async fn web_get_attachment_data_handler(
     match view.get_attachment_data(&id) {
         Ok(data) => Json(data).into_response(),
         Err(e) => err_resp(StatusCode::NOT_FOUND, e),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct OcrAttachmentRequest {
+    #[serde(default)]
+    force_ai: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OcrAttachmentResponse {
+    attachment: seshat_core::models::AttachmentMeta,
+    text: String,
+    method: String,
+}
+
+async fn web_ocr_attachment_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<Json<OcrAttachmentRequest>>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let (meta, bytes) = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        match view.get_attachment_bytes(&id) {
+            Ok(pair) => pair,
+            Err(e) => return err_resp(StatusCode::NOT_FOUND, e),
+        }
+    };
+
+    // 1. Try fast zero-cost local PDF/text extraction first unless AI OCR is explicitly forced
+    let mut method = "pdf-local".to_string();
+    let extracted_text = if !req.force_ai {
+        if let Some(local_txt) =
+            seshat_core::pdf_text::extract_attachment_text(&meta.filename, &meta.mime_type, &bytes)
+        {
+            if local_txt.chars().count() >= 20 {
+                Some(local_txt)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let final_text = match extracted_text {
+        Some(t) => t,
+        None => {
+            let Some(cfg) = assistant::AssistantConfig::resolve_from_state(&state) else {
+                return err_resp(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "KI-Assistent ist nicht konfiguriert (Einstellungen → KI-Assistent), daher ist KI-OCR aktuell nicht verfügbar.",
+                );
+            };
+            let b64 = seshat_core::util::base64_encode(&bytes);
+            method = format!("ai-ocr:{}", cfg.provider_id);
+            match assistant::ocr_attachment_bytes(&cfg, &meta.filename, &meta.mime_type, &b64).await
+            {
+                Ok(t) => t,
+                Err(e) => return err_resp(StatusCode::BAD_GATEWAY, e),
+            }
+        }
+    };
+
+    let updated = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.update_attachment_text(&id, Some(final_text.clone()))
+    };
+
+    match updated {
+        Ok(updated_meta) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(OcrAttachmentResponse {
+                attachment: updated_meta,
+                text: final_text,
+                method,
+            })
+            .into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 

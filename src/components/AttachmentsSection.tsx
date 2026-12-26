@@ -1,5 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { Download, Eye, FileText, Image as ImageIcon, Paperclip, Trash2, Upload } from "lucide-react";
+import {
+  Check,
+  Copy,
+  Download,
+  Eye,
+  FileText,
+  Image as ImageIcon,
+  Paperclip,
+  ScanText,
+  Sparkles,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { api, isTauriRuntime } from "../api";
 import { useI18n } from "../i18n";
 import type { AddAttachmentInput, AttachmentMeta } from "../types";
@@ -18,6 +30,7 @@ interface AttachmentsSectionProps {
   attachments: AttachmentMeta[];
   onAddAttachment: (input: AddAttachmentInput) => Promise<void>;
   onDeleteAttachment: (attachmentId: string) => Promise<void>;
+  onRefreshEntity?: () => Promise<void>;
 }
 
 export function AttachmentsSection({
@@ -25,6 +38,7 @@ export function AttachmentsSection({
   attachments,
   onAddAttachment,
   onDeleteAttachment,
+  onRefreshEntity,
 }: AttachmentsSectionProps) {
   const { tx } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -32,6 +46,9 @@ export function AttachmentsSection({
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ocrBusyId, setOcrBusyId] = useState<string | null>(null);
+  const [ocrOverrides, setOcrOverrides] = useState<Record<string, string>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
   const [lightbox, setLightbox] = useState<{
     meta: AttachmentMeta;
@@ -78,6 +95,47 @@ export function AttachmentsSection({
     };
   }, [attachments, isDesktop]);
 
+  const getExtractedText = (att: AttachmentMeta): string => {
+    if (Object.prototype.hasOwnProperty.call(ocrOverrides, att.id)) {
+      return ocrOverrides[att.id];
+    }
+    return att.extractedText ?? "";
+  };
+
+  const supportsOcr = (att: AttachmentMeta): boolean => {
+    const mime = att.mimeType.toLowerCase();
+    const name = att.filename.toLowerCase();
+    return mime.startsWith("image/") || mime === "application/pdf" || name.endsWith(".pdf");
+  };
+
+  const handleRunOcr = async (att: AttachmentMeta, forceAi = false) => {
+    if (ocrBusyId) return;
+    setError(null);
+    setOcrBusyId(att.id);
+    try {
+      const res = await api.ocrAttachment(att.id, forceAi);
+      setOcrOverrides((prev) => ({ ...prev, [att.id]: res.text }));
+      if (lightbox && lightbox.meta.id === att.id) {
+        setLightbox({ ...lightbox, meta: { ...lightbox.meta, extractedText: res.text } });
+      }
+      await onRefreshEntity?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOcrBusyId(null);
+    }
+  };
+
+  const handleCopyText = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0 || uploading) return;
     setError(null);
@@ -119,6 +177,7 @@ export function AttachmentsSection({
 
   const handlePreview = async (att: AttachmentMeta) => {
     setError(null);
+    const extracted = getExtractedText(att);
     if (att.mimeType.startsWith("image/")) {
       let src = previewUrls[att.id];
       if (!src) {
@@ -140,10 +199,15 @@ export function AttachmentsSection({
       } catch {
         downloadBase64File(att.filename, data.dataBase64, att.mimeType);
       }
+    } else if (extracted) {
+      // PDF with extracted text opens right in the lightbox so the user can read/copy/re-OCR it
+      setLightbox({ meta: att });
     } else {
       await handleDownload(att);
     }
   };
+
+  const lightboxExtracted = lightbox ? getExtractedText(lightbox.meta) : "";
 
   return (
     <section aria-label={tx("Anhänge & Fotos", "Attachments & Photos")}>
@@ -203,8 +267,8 @@ export function AttachmentsSection({
         <span className="attachment-drop-hint">
           <Paperclip size={13} />{" "}
           {tx(
-            "Dateien hierher ziehen oder Button nutzen (max. 10 MB, inkl. Sync)",
-            "Drop files here or use the button (max 10 MB, synced)",
+            "Dateien hierher ziehen (PDFs werden automatisch volltextindexiert · max. 10 MB)",
+            "Drop files here (PDFs are automatically full-text indexed · max 10 MB)",
           )}
         </span>
       </div>
@@ -214,6 +278,9 @@ export function AttachmentsSection({
           {attachments.map((att) => {
             const isImage = att.mimeType.startsWith("image/");
             const thumb = previewUrls[att.id];
+            const extracted = getExtractedText(att);
+            const canOcr = supportsOcr(att);
+            const isOcrBusy = ocrBusyId === att.id;
             return (
               <article key={att.id} className="attachment-card">
                 <button
@@ -238,9 +305,36 @@ export function AttachmentsSection({
                   <div className="attachment-meta">
                     {formatFileSize(att.sizeBytes)} · {formatDateTime(att.createdAt)}
                   </div>
+                  {extracted && (
+                    <button
+                      type="button"
+                      className="attachment-indexed-badge"
+                      onClick={() => setLightbox({ meta: att, src: isImage ? thumb : undefined })}
+                      title={tx("Indexierten Volltext anzeigen", "View indexed full text")}
+                    >
+                      <ScanText size={11} />
+                      <span>{tx("Text indexiert", "Text indexed")}</span>
+                    </button>
+                  )}
                   {att.note && <div className="attachment-note">{att.note}</div>}
                 </div>
                 <div className="attachment-actions">
+                  {canOcr && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      disabled={Boolean(ocrBusyId)}
+                      title={
+                        extracted
+                          ? tx("Text erneut per KI-OCR auslesen", "Re-extract text with AI-OCR")
+                          : tx("Text auslesen (PDF / KI-OCR)", "Extract text (PDF / AI-OCR)")
+                      }
+                      aria-label={tx("Text auslesen (OCR)", "Extract text (OCR)")}
+                      onClick={() => handleRunOcr(att, Boolean(extracted))}
+                    >
+                      <Sparkles size={14} className={isOcrBusy ? "spin" : undefined} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="icon-btn"
@@ -288,21 +382,59 @@ export function AttachmentsSection({
             {lightbox.textContent !== undefined && (
               <pre className="lightbox-pre">{lightbox.textContent}</pre>
             )}
+            {lightboxExtracted && (
+              <div className="attachment-ocr-box">
+                <div className="attachment-ocr-head">
+                  <span>
+                    <ScanText size={13} />{" "}
+                    {tx("Extrahierter / indexierter Volltext", "Extracted / indexed full text")}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => handleCopyText(lightbox.meta.id, lightboxExtracted)}
+                  >
+                    {copiedId === lightbox.meta.id ? <Check size={13} /> : <Copy size={13} />}
+                    {copiedId === lightbox.meta.id
+                      ? tx("Kopiert", "Copied")
+                      : tx("Kopieren", "Copy")}
+                  </button>
+                </div>
+                <pre className="lightbox-pre">{lightboxExtracted}</pre>
+              </div>
+            )}
             {lightbox.meta.note && (
               <div className="timeline-note">{lightbox.meta.note}</div>
             )}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.45rem" }}>
               <span className="attachment-meta">
                 {formatFileSize(lightbox.meta.sizeBytes)} · {lightbox.meta.mimeType}
               </span>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => handleDownload(lightbox.meta)}
-              >
-                <Download size={14} />
-                {tx("Herunterladen", "Download")}
-              </button>
+              <div style={{ display: "flex", gap: "0.4rem" }}>
+                {supportsOcr(lightbox.meta) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={Boolean(ocrBusyId)}
+                    onClick={() => handleRunOcr(lightbox.meta, Boolean(lightboxExtracted))}
+                  >
+                    <Sparkles size={14} className={ocrBusyId === lightbox.meta.id ? "spin" : undefined} />
+                    {ocrBusyId === lightbox.meta.id
+                      ? tx("Lese Text aus…", "Extracting text…")
+                      : lightboxExtracted
+                        ? tx("KI-OCR erneut", "Re-run AI-OCR")
+                        : tx("Text auslesen (KI-OCR)", "Extract text (AI-OCR)")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => handleDownload(lightbox.meta)}
+                >
+                  <Download size={14} />
+                  {tx("Herunterladen", "Download")}
+                </button>
+              </div>
             </div>
           </div>
         )}

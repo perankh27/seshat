@@ -502,6 +502,45 @@ pub struct JournalTaskSyncResult {
     pub results: Vec<JournalTaskSyncAction>,
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerOcrResponse {
+    pub text: String,
+    pub method: String,
+}
+
+pub async fn ocr_attachment_on_server(
+    cfg: &SyncConfig,
+    attachment_id: &str,
+    force_ai: bool,
+) -> Result<ServerOcrResponse, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(90)?;
+    let url = format!("{endpoint}/api/v1/web/attachments/{attachment_id}/ocr");
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "forceAi": force_ai }))
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
+        return Err(format!("Server-OCR fehlgeschlagen (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige OCR-Antwort: {e}"))
+}
+
 pub async fn sync_journal_nextcloud_tasks(
     cfg: &SyncConfig,
 ) -> Result<JournalTaskSyncResult, String> {
