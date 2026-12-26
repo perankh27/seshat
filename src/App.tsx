@@ -18,6 +18,7 @@ import { ExportDialog } from "./components/ExportDialog";
 import { HelpDialog } from "./components/HelpDialog";
 import { HistoryDialog, type VisitHistoryEntry } from "./components/HistoryDialog";
 import { ImportAnytypeDialog } from "./components/ImportAnytypeDialog";
+import { ImportObsidianDialog } from "./components/ImportObsidianDialog";
 import { JournalStreamView } from "./components/JournalStreamView";
 import { MenuBar } from "./components/MenuBar";
 import { MobileNav } from "./components/MobileNav";
@@ -313,6 +314,7 @@ export function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [importObsidianOpen, setImportObsidianOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(loadShortcutMap);
@@ -1573,6 +1575,7 @@ export function App() {
         onToggleSplit={toggleSplitView}
         onOpenExport={() => setExportOpen(true)}
         onOpenImport={isDesktop ? () => setImportOpen(true) : undefined}
+        onOpenImportObsidian={isDesktop ? () => setImportObsidianOpen(true) : undefined}
         onTriggerSync={
           isDesktop
             ? () => {
@@ -2232,6 +2235,17 @@ export function App() {
         <ImportAnytypeDialog
           open={importOpen}
           onClose={() => setImportOpen(false)}
+          onImported={async () => {
+            await reloadAll();
+            scheduleAutoSync();
+          }}
+        />
+      )}
+
+      {isDesktop && (
+        <ImportObsidianDialog
+          open={importObsidianOpen}
+          onClose={() => setImportObsidianOpen(false)}
           onImported={async () => {
             await reloadAll();
             scheduleAutoSync();

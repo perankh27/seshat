@@ -49,6 +49,7 @@ interface MenuBarProps {
   onToggleSplit?: () => void;
   onOpenExport: () => void;
   onOpenImport?: () => void;
+  onOpenImportObsidian?: () => void;
   onSyncJournalNextcloud?: () => void;
   onTriggerSync?: () => void;
   onOpenSync?: () => void;
@@ -81,6 +82,7 @@ export function MenuBar({
   onToggleSplit,
   onOpenExport,
   onOpenImport,
+  onOpenImportObsidian,
   onSyncJournalNextcloud,
   onTriggerSync,
   onOpenSync,
@@ -167,6 +169,15 @@ export function MenuBar({
       shortcut: onOpenImport ? sc(shortcuts.openImport) : undefined,
       disabled: !onOpenImport,
       onSelect: () => onOpenImport?.(),
+    },
+    {
+      type: "item",
+      id: "import-obsidian",
+      label: onOpenImportObsidian
+        ? tx("Importieren (Obsidian / Markdown)…", "Import (Obsidian / Markdown)…")
+        : tx("Importieren (Obsidian / Markdown — nur Desktop)", "Import (Obsidian / Markdown — Desktop only)"),
+      disabled: !onOpenImportObsidian,
+      onSelect: () => onOpenImportObsidian?.(),
     },
     {
       type: "item",

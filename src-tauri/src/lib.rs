@@ -102,6 +102,8 @@ pub fn run() {
             commands::seed_demo_data,
             commands::preview_anytype_export,
             commands::import_anytype_export,
+            commands::preview_obsidian_vault,
+            commands::import_obsidian_vault,
             commands::open_external_url,
             commands::get_nextcloud_birthday_status,
             commands::sync_nextcloud_birthday,

@@ -24,6 +24,9 @@ import type {
   JournalTaskSyncResult,
   NextcloudBirthdayStatus,
   NextcloudTasksOverview,
+  ObsidianImportInput,
+  ObsidianImportResult,
+  ObsidianPreview,
   OcrAttachmentResult,
   PredicateDef,
   PublicServerSettings,
@@ -573,6 +576,34 @@ export const api = {
       );
     }
     return invoke<AnytypeImportResult>("import_anytype_export", { input });
+  },
+
+  previewObsidianVault(path: string): Promise<ObsidianPreview> {
+    if (!isTauriRuntime()) {
+      return Promise.reject(
+        new Error(
+          tx(
+            "Der Obsidian-/Markdown-Import steht in der Desktop-App zur Verfügung.",
+            "Obsidian / Markdown import is available in the Desktop app.",
+          ),
+        ),
+      );
+    }
+    return invoke<ObsidianPreview>("preview_obsidian_vault", { path });
+  },
+
+  importObsidianVault(input: ObsidianImportInput): Promise<ObsidianImportResult> {
+    if (!isTauriRuntime()) {
+      return Promise.reject(
+        new Error(
+          tx(
+            "Der Obsidian-/Markdown-Import steht in der Desktop-App zur Verfügung.",
+            "Obsidian / Markdown import is available in the Desktop app.",
+          ),
+        ),
+      );
+    }
+    return invoke<ObsidianImportResult>("import_obsidian_vault", { input });
   },
 
   async openExternalUrl(url: string): Promise<void> {

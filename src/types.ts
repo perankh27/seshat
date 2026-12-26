@@ -593,6 +593,46 @@ export interface AnytypeImportResult {
   warnings: string[];
 }
 
+export interface ObsidianTypeBucket {
+  name: string;
+  count: number;
+}
+
+export interface ObsidianPreview {
+  sourcePath: string;
+  markdownCount: number;
+  alreadyImportedCount: number;
+  mediaCount: number;
+  mediaBytes: number;
+  detectedTypes: ObsidianTypeBucket[];
+  detectedProperties: string[];
+  wikiLinkCount: number;
+}
+
+export interface ObsidianImportInput {
+  path: string;
+  defaultTypeName?: string;
+  useFoldersAsTypes: boolean;
+  useTagsAsTypes: boolean;
+  importFrontmatterFacts: boolean;
+  includeMedia: boolean;
+  skipExisting: boolean;
+}
+
+export interface ObsidianImportResult {
+  typesCreated: number;
+  typesReused: number;
+  predicatesCreated: number;
+  predicatesReused: number;
+  entitiesCreated: number;
+  entitiesSkipped: number;
+  factsCreated: number;
+  attachmentsCreated: number;
+  attachmentsSkipped: number;
+  linksResolved: number;
+  warnings: string[];
+}
+
 export interface ZipExportResult {
   path: string;
   sizeBytes: number;

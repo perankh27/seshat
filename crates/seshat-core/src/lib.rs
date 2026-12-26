@@ -1,6 +1,7 @@
 pub mod db;
 pub mod export;
 pub mod import_anytype;
+pub mod import_obsidian;
 pub mod merge;
 pub mod models;
 pub mod parser;

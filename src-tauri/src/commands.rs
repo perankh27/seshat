@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use seshat_core::db::SeshatDb;
 use seshat_core::import_anytype::{AnytypeImportInput, AnytypeImportResult, AnytypePreview};
+use seshat_core::import_obsidian::{ObsidianImportInput, ObsidianImportResult, ObsidianPreview};
 use seshat_core::models::{
     AddAttachmentInput, AttachmentData, AttachmentMeta, CreateEntityInput, CreatePredicateInput,
     Entity, EntityDetail, EntityRefBadge, EntityRevision, Fact, JournalNoteEntry, PredicateDef,
@@ -513,6 +514,38 @@ pub async fn import_anytype_export(
             .import_anytype_export_with_progress(input, |prog| {
                 let _ = app.emit("anytype-import-progress", &prog);
             })
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn preview_obsidian_vault(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ObsidianPreview, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        guard
+            .preview_obsidian_vault(&path)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn import_obsidian_vault(
+    state: State<'_, AppState>,
+    input: ObsidianImportInput,
+) -> Result<ObsidianImportResult, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        guard
+            .import_obsidian_vault(input)
             .map_err(|e| e.to_string())
     })
     .await
