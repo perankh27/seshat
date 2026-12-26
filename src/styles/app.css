@@ -8511,3 +8511,117 @@ button.assistant-action-chip:hover {
   align-items: center;
   gap: 0.3rem;
 }
+
+
+/* ==================== Step 5: Desktop Split-View Layout ==================== */
+
+.workspace-split-toggle[data-active="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.workspace-split-shell {
+  display: flex;
+  flex: 1;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+.workspace-split-shell > .main-pane {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.workspace-split-shell.workspace-split-active > .main-pane {
+  flex: 0 0 var(--split-left, 50%);
+  min-inline-size: 260px;
+}
+
+.split-divider {
+  flex: 0 0 6px;
+  cursor: col-resize;
+  background: var(--border);
+  position: relative;
+  transition: background 120ms ease;
+  user-select: none;
+  touch-action: none;
+}
+
+.split-divider::after {
+  content: "";
+  position: absolute;
+  inset-block: 50%;
+  inset-inline: 1px;
+  block-size: 36px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: var(--text-faint);
+  opacity: 0.45;
+}
+
+.split-divider:hover,
+.split-divider:active {
+  background: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
+.split-divider:hover::after,
+.split-divider:active::after {
+  background: var(--accent);
+  opacity: 1;
+}
+
+.split-pane {
+  flex: 1;
+  min-inline-size: 260px;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.split-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.38rem 0.65rem;
+  border-block-end: 1px solid var(--border);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+
+.split-pane-select {
+  flex: 1;
+  min-inline-size: 0;
+  max-inline-size: 360px;
+  padding: 0.24rem 0.45rem;
+  font-size: 0.82rem;
+}
+
+.split-pane-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+  flex-shrink: 0;
+}
+
+.split-pane-body {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+@media (max-width: 960px) {
+  .workspace-split-toggle,
+  .split-divider,
+  .split-pane {
+    display: none !important;
+  }
+  .workspace-split-shell.workspace-split-active > .main-pane {
+    flex: 1 1 100%;
+    min-inline-size: 0;
+  }
+}

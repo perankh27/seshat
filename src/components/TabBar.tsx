@@ -5,6 +5,7 @@ import {
   CalendarClock,
   CalendarDays,
   Clock,
+  Columns2,
   History,
   Plus,
   SlidersHorizontal,
@@ -51,6 +52,9 @@ interface TabBarProps {
   onCloseTab: (tabId: string) => void;
   onCloseOtherTabs: (keepTabId: string) => void;
   onNewTab: () => void;
+  splitActive?: boolean;
+  onToggleSplit?: () => void;
+  onOpenTabInSplit?: (tab: WorkspaceTab) => void;
 }
 
 export function TabBar({
@@ -67,6 +71,9 @@ export function TabBar({
   onCloseTab,
   onCloseOtherTabs,
   onNewTab,
+  splitActive = false,
+  onToggleSplit,
+  onOpenTabInSplit,
 }: TabBarProps) {
   const { tx } = useI18n();
   const activeElRef = useRef<HTMLDivElement | null>(null);
@@ -170,8 +177,19 @@ export function TabBar({
               role="tab"
               aria-selected={active}
               tabIndex={active ? 0 : -1}
-              title={label}
-              onClick={() => onSelectTab(tab)}
+              title={
+                onOpenTabInSplit
+                  ? tx(`${label} (Alt+Klick für Split-View rechts)`, `${label} (Alt+Click to open in right split pane)`)
+                  : label
+              }
+              onClick={(e) => {
+                if (e.altKey && onOpenTabInSplit) {
+                  e.preventDefault();
+                  onOpenTabInSplit(tab);
+                  return;
+                }
+                onSelectTab(tab);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
@@ -207,6 +225,23 @@ export function TabBar({
       </div>
 
       <div className="workspace-tabbar-actions">
+        {onToggleSplit && (
+          <button
+            type="button"
+            className="icon-btn workspace-split-toggle"
+            data-active={splitActive ? "true" : "false"}
+            onClick={onToggleSplit}
+            title={
+              splitActive
+                ? tx("Geteilte Ansicht (Split-View) schließen", "Close Split-View")
+                : tx("Geteilte Ansicht (Split-View) öffnen", "Open Split-View (two panes side by side)")
+            }
+            aria-label={tx("Geteilte Ansicht umschalten", "Toggle Split-View")}
+            aria-pressed={splitActive}
+          >
+            <Columns2 size={15} />
+          </button>
+        )}
         <button
           type="button"
           className="icon-btn"

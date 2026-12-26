@@ -45,6 +45,8 @@ interface MenuBarProps {
   onGoBack: () => void;
   onGoForward: () => void;
   onSelectNav: (nav: ActiveNav) => void;
+  splitActive?: boolean;
+  onToggleSplit?: () => void;
   onOpenExport: () => void;
   onOpenImport?: () => void;
   onSyncJournalNextcloud?: () => void;
@@ -75,6 +77,8 @@ export function MenuBar({
   onGoBack,
   onGoForward,
   onSelectNav,
+  splitActive = false,
+  onToggleSplit,
   onOpenExport,
   onOpenImport,
   onSyncJournalNextcloud,
@@ -256,6 +260,18 @@ export function MenuBar({
           shortcut: sc(shortcuts.openHistory),
           onSelect: onOpenHistory,
         },
+        ...(onToggleSplit
+          ? [
+              {
+                type: "item" as const,
+                id: "toggle-split-view",
+                label: splitActive
+                  ? tx("Geteilte Ansicht (Split-View) schließen", "Close Split-View")
+                  : tx("Geteilte Ansicht (Split-View) öffnen", "Open Split-View"),
+                onSelect: onToggleSplit,
+              },
+            ]
+          : []),
         { type: "separator", id: "sep-view-1" },
         {
           type: "item",

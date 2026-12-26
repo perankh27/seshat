@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowLeftRight, Maximize2, X } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import {
   api,
@@ -65,7 +66,30 @@ import type {
 const OPEN_TABS_KEY = "seshat_open_tabs";
 const NAV_HISTORY_KEY = "seshat_nav_history";
 const FAVORITES_KEY = "seshat_favorites";
+const SPLIT_NAV_KEY = "seshat_split_nav";
+const SPLIT_RATIO_KEY = "seshat_split_ratio";
 const MAX_OPEN_TABS = 20;
+
+function loadSavedSplitNav(): ActiveNav | null {
+  try {
+    const raw = localStorage.getItem(SPLIT_NAV_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return isValidNav(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadSavedSplitRatio(): number {
+  try {
+    const raw = Number(localStorage.getItem(SPLIT_RATIO_KEY));
+    if (Number.isFinite(raw) && raw >= 0.25 && raw <= 0.75) return raw;
+  } catch {
+    // ignore
+  }
+  return 0.5;
+}
 const MAX_RECENT_VISITS = 50;
 const MAX_NAV_STACK = 100;
 
@@ -275,6 +299,13 @@ export function App() {
   const [favoriteIds, setFavoriteIds] = useState<string[]>(loadSavedFavorites);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [entityDetail, setEntityDetail] = useState<EntityDetail | null>(null);
+  const [splitNav, setSplitNav] = useState<ActiveNav | null>(loadSavedSplitNav);
+  const [splitRatio, setSplitRatio] = useState<number>(loadSavedSplitRatio);
+  const [splitEntityDetail, setSplitEntityDetail] = useState<EntityDetail | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const splitNavRef = useRef<ActiveNav | null>(splitNav);
+  splitNavRef.current = splitNav;
+  const splitReqIdRef = useRef(0);
   const [timeline, setTimeline] = useState<TimelineEntry[]>([]);
   const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>({ limit: 150 });
   const [quickOpen, setQuickOpen] = useState(false);
@@ -488,6 +519,26 @@ export function App() {
     }
   }, [favoriteIds]);
 
+  useEffect(() => {
+    try {
+      if (splitNav) {
+        localStorage.setItem(SPLIT_NAV_KEY, JSON.stringify(splitNav));
+      } else {
+        localStorage.removeItem(SPLIT_NAV_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [splitNav]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SPLIT_RATIO_KEY, String(splitRatio));
+    } catch {
+      // ignore storage errors
+    }
+  }, [splitRatio]);
+
   const loadWorkspace = useCallback(
     async (selectFirstIfUnset = false) => {
       const reqId = ++workspaceReqIdRef.current;
@@ -506,6 +557,9 @@ export function App() {
           prev.filter((v) => v.nav.view !== "entity" || validEntityIds.has(v.nav.entityId)),
         );
         setFavoriteIds((prev) => prev.filter((id) => validEntityIds.has(id)));
+        setSplitNav((prev) =>
+          prev && prev.view === "entity" && !validEntityIds.has(prev.entityId) ? null : prev,
+        );
         if (ov.entities.length > 0) {
           setNav((current) => {
             const existsInActiveOrArchived =
@@ -556,6 +610,38 @@ export function App() {
     [handlePossibleAuthError],
   );
 
+  const refreshSplitView = useCallback(
+    async (currentSplit: ActiveNav | null) => {
+      const reqId = ++splitReqIdRef.current;
+      if (!currentSplit) {
+        setSplitEntityDetail(null);
+        return;
+      }
+      try {
+        if (currentSplit.view === "entity") {
+          const detail = await api.getEntityDetail(currentSplit.entityId);
+          if (
+            reqId !== splitReqIdRef.current ||
+            splitNavRef.current?.view !== "entity" ||
+            splitNavRef.current.entityId !== currentSplit.entityId
+          ) {
+            return;
+          }
+          setSplitEntityDetail(detail);
+        } else {
+          setSplitEntityDetail(null);
+          if (currentSplit.view === "timeline") {
+            const entries = await api.listTimelineFiltered(timelineFilterRef.current);
+            setTimeline(entries);
+          }
+        }
+      } catch (err) {
+        handlePossibleAuthError(err);
+      }
+    },
+    [handlePossibleAuthError],
+  );
+
   useEffect(() => {
     if (!webAuthed) return;
     loadWorkspace(true);
@@ -567,15 +653,72 @@ export function App() {
     refreshActiveView(nav, timelineFilter);
   }, [webAuthed, nav, timelineFilter, refreshActiveView]);
 
+  useEffect(() => {
+    if (!webAuthed) return;
+    refreshSplitView(splitNav);
+  }, [webAuthed, splitNav, refreshSplitView]);
+
   const reloadAll = useCallback(async () => {
     if (!webAuthed) return;
     await Promise.all([
       loadWorkspace(false),
       refreshActiveView(navRef.current, timelineFilterRef.current),
+      refreshSplitView(splitNavRef.current),
       loadSyncStatus(),
     ]);
     setDailyRefreshTick((n) => n + 1);
-  }, [webAuthed, loadWorkspace, refreshActiveView, loadSyncStatus]);
+  }, [webAuthed, loadWorkspace, refreshActiveView, refreshSplitView, loadSyncStatus]);
+
+  const toggleSplitView = useCallback(() => {
+    setSplitNav((prev) => {
+      if (prev) return null;
+      const curId = getTabId(navRef.current);
+      const otherTab = openTabs.find((t) => t.id !== curId);
+      if (otherTab) return otherTab.nav;
+      if (navRef.current.view === "journal") {
+        const recentEnt = recentVisits.find((v) => v.nav.view === "entity");
+        return recentEnt ? recentEnt.nav : { view: "timeline" };
+      }
+      return { view: "journal" };
+    });
+  }, [openTabs, recentVisits]);
+
+  const swapSplitPanes = useCallback(() => {
+    const right = splitNavRef.current;
+    if (!right) return;
+    const left = navRef.current;
+    setSplitNav(left);
+    openInTab(right);
+  }, [openInTab]);
+
+  const handleSplitDividerPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      e.preventDefault();
+      const target = e.currentTarget;
+      try {
+        target.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      const onMove = (ev: PointerEvent) => {
+        const rect = container.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const next = Math.min(0.72, Math.max(0.28, (ev.clientX - rect.left) / rect.width));
+        setSplitRatio(next);
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [],
+  );
 
   const handleTriggerSync = useCallback(async () => {
     if (!isDesktop || syncing) return undefined;
@@ -1101,6 +1244,35 @@ export function App() {
       loadSyncStatus(),
     ]);
     setEntityDetail(detail);
+    if (splitNav?.view === "entity" && splitNav.entityId === nav.entityId) {
+      setSplitEntityDetail(detail);
+    }
+    scheduleAutoSync();
+  };
+
+  const handleUpdateSplitEntity = async (patch: {
+    title?: string;
+    icon?: string;
+    docJson?: Record<string, unknown>;
+  }) => {
+    if (!splitNav || splitNav.view !== "entity") return;
+    await api.updateEntity({ id: splitNav.entityId, ...patch });
+    const [detail] = await Promise.all([
+      api.getEntityDetail(splitNav.entityId),
+      patch.title || patch.icon ? loadWorkspace(false) : Promise.resolve(),
+      loadSyncStatus(),
+    ]);
+    setSplitEntityDetail(detail);
+    if (nav.view === "entity" && nav.entityId === splitNav.entityId) {
+      setEntityDetail(detail);
+    }
+    scheduleAutoSync();
+  };
+
+  const handleToggleSplitType = async (typeId: string) => {
+    if (!splitNav || splitNav.view !== "entity") return;
+    await api.toggleEntityType(splitNav.entityId, typeId);
+    await reloadAll();
     scheduleAutoSync();
   };
 
@@ -1113,6 +1285,10 @@ export function App() {
   const handleDeleteEntity = async (entityId: string) => {
     await api.deleteEntity(entityId);
     setEntityDetail(null);
+    if (splitNav?.view === "entity" && splitNav.entityId === entityId) {
+      setSplitNav(null);
+      setSplitEntityDetail(null);
+    }
     setFavoriteIds((prev) => prev.filter((id) => id !== entityId));
     setRecentVisits((prev) =>
       prev.filter((v) => !(v.nav.view === "entity" && v.nav.entityId === entityId)),
@@ -1393,6 +1569,8 @@ export function App() {
         onGoBack={handleGoBack}
         onGoForward={handleGoForward}
         onSelectNav={openInTab}
+        splitActive={Boolean(splitNav)}
+        onToggleSplit={toggleSplitView}
         onOpenExport={() => setExportOpen(true)}
         onOpenImport={isDesktop ? () => setImportOpen(true) : undefined}
         onTriggerSync={
@@ -1538,8 +1716,22 @@ export function App() {
           onCloseTab={closeTab}
           onCloseOtherTabs={closeOtherTabs}
           onNewTab={() => setSearchOpen(true)}
+          splitActive={Boolean(splitNav)}
+          onToggleSplit={toggleSplitView}
+          onOpenTabInSplit={(tab) => setSplitNav(tab.nav)}
         />
 
+        <div
+          ref={splitContainerRef}
+          className={splitNav ? "workspace-split-shell workspace-split-active" : "workspace-split-shell"}
+          style={
+            splitNav
+              ? ({
+                  "--split-left": `${(splitRatio * 100).toFixed(2)}%`,
+                } as React.CSSProperties)
+              : undefined
+          }
+        >
         <main className="main-pane">
         {isDesktop && overview && overview.entities.length === 0 && overview.archivedEntities.length === 0 && (
           <div className="main-inner">
@@ -1716,6 +1908,249 @@ export function App() {
           />
         )}
         </main>
+
+        {splitNav && (
+          <>
+            <div
+              className="split-divider"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={tx("Trennlinie zwischen linker und rechter Ansicht", "Resize split panes")}
+              title={tx("Ziehen zum Anpassen · Doppelklick für 50/50", "Drag to resize · Double-click for 50/50")}
+              onPointerDown={handleSplitDividerPointerDown}
+              onDoubleClick={() => setSplitRatio(0.5)}
+            />
+            <aside className="split-pane" aria-label={tx("Zweite Ansicht (Split-View)", "Secondary Split-View pane")}>
+              <div className="split-pane-head">
+                <select
+                  className="select split-pane-select"
+                  value={getTabId(splitNav)}
+                  aria-label={tx("Ansicht rechts wählen", "Choose right pane view")}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === "journal") setSplitNav({ view: "journal" });
+                    else if (val === "timeline") setSplitNav({ view: "timeline" });
+                    else if (val === "recent") setSplitNav({ view: "recent" });
+                    else if (val === "types") setSplitNav({ view: "types" });
+                    else if (val === "predicates") setSplitNav({ view: "predicates" });
+                    else if (val.startsWith("entity:")) {
+                      setSplitNav({ view: "entity", entityId: val.slice("entity:".length) });
+                    }
+                  }}
+                >
+                  <optgroup label={tx("Ansichten", "Views")}>
+                    <option value="journal">📓 {tx("Journal (fortlaufend)", "Journal (continuous)")}</option>
+                    <option value="timeline">📅 {tx("Tagesprotokoll & Aufgaben", "Daily log & Tasks")}</option>
+                    <option value="recent">🕒 {tx("Zuletzt geändert", "Recently modified")}</option>
+                    <option value="types">🏷️ {tx("Typen / Datenbanken", "Types / Databases")}</option>
+                    <option value="predicates">⚙️ {tx("Eigenschaften", "Properties")}</option>
+                  </optgroup>
+                  {overview && overview.entities.length > 0 && (
+                    <optgroup label={tx("Objekte", "Objects")}>
+                      {overview.entities.slice(0, 80).map((ent) => (
+                        <option key={ent.id} value={`entity:${ent.id}`}>
+                          {ent.icon} {ent.title}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                <div className="split-pane-actions">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={swapSplitPanes}
+                    title={tx("Linke & rechte Ansicht tauschen", "Swap left and right panes")}
+                    aria-label={tx("Ansichten tauschen", "Swap panes")}
+                  >
+                    <ArrowLeftRight size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => {
+                      const right = splitNav;
+                      setSplitNav(null);
+                      openInTab(right);
+                    }}
+                    title={tx("Als Hauptansicht öffnen", "Promote to main view")}
+                    aria-label={tx("Als Hauptansicht öffnen", "Promote to main view")}
+                  >
+                    <Maximize2 size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => setSplitNav(null)}
+                    title={tx("Split-View schließen", "Close Split-View")}
+                    aria-label={tx("Split-View schließen", "Close Split-View")}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+              <div className="split-pane-body">
+                {splitNav.view === "journal" && (
+                  <JournalStreamView
+                    allEntities={overview?.entities ?? []}
+                    dailyRefreshTick={dailyRefreshTick}
+                    jumpTodayTick={0}
+                    findInNoteTick={0}
+                    onSelectEntity={(id) => setSplitNav({ view: "entity", entityId: id })}
+                    onEnsureJournalDay={ensureJournalDay}
+                    onSaveEntityDoc={async (entityId, docJson) => {
+                      await api.updateEntity({ id: entityId, docJson });
+                      await loadSyncStatus();
+                      scheduleAutoSync();
+                    }}
+                    onRevisionRestored={async () => {
+                      await loadSyncStatus();
+                      scheduleAutoSync();
+                    }}
+                    onAddAttachment={handleAddAttachment}
+                    onQuickCreateEntity={handleQuickCreateEntity}
+                    onOpenTasksTab={() => setSplitNav({ view: "timeline" })}
+                    onSyncJournalNextcloud={handleSyncJournalNextcloud}
+                    journalNextcloudSyncing={journalNextcloudSyncing}
+                    journalNextcloudFeedback={journalNextcloudFeedback}
+                    onDismissJournalNextcloudFeedback={() => setJournalNextcloudFeedback(null)}
+                  />
+                )}
+
+                {splitNav.view === "entity" && splitEntityDetail && overview && (
+                  <EntityView
+                    detail={splitEntityDetail}
+                    allEntities={overview.entities}
+                    allTypes={overview.types}
+                    allPredicates={overview.predicates}
+                    isFavorite={favoriteIds.includes(splitEntityDetail.entity.id)}
+                    onToggleFavorite={() => toggleFavorite(splitEntityDetail.entity.id)}
+                    onUpdateEntity={handleUpdateSplitEntity}
+                    onRevisionRestored={async (restored) => {
+                      const [detail] = await Promise.all([
+                        api.getEntityDetail(restored.id),
+                        loadWorkspace(false),
+                        loadSyncStatus(),
+                      ]);
+                      setSplitEntityDetail(detail);
+                      if (nav.view === "entity" && nav.entityId === restored.id) {
+                        setEntityDetail(detail);
+                      }
+                      scheduleAutoSync();
+                    }}
+                    onArchiveEntity={handleArchiveEntity}
+                    onDeleteEntity={handleDeleteEntity}
+                    onToggleType={handleToggleSplitType}
+                    onRecordFact={handleRecordFact}
+                    onRetractFact={handleRetractFact}
+                    onAddAttachment={handleAddAttachment}
+                    onDeleteAttachment={handleDeleteAttachment}
+                    onQuickCreateEntity={handleQuickCreateEntity}
+                    onOpenJournalDay={(dayKey) => {
+                      ensureJournalDay(dayKey)
+                        .then((ent) => {
+                          if (ent) setSplitNav({ view: "entity", entityId: ent.id });
+                        })
+                        .catch(() => {});
+                    }}
+                    onSyncJournalNextcloud={handleSyncJournalNextcloud}
+                    journalNextcloudSyncing={journalNextcloudSyncing}
+                    journalNextcloudFeedback={journalNextcloudFeedback}
+                    onDismissJournalNextcloudFeedback={() => setJournalNextcloudFeedback(null)}
+                    dailyRefreshTick={dailyRefreshTick}
+                    findInNoteTick={0}
+                    onSelectEntity={(id) => setSplitNav({ view: "entity", entityId: id })}
+                    onOpenQuickCaptureForEntity={(prefill, onCommit) => {
+                      inlineCommitCallbackRef.current = onCommit ?? null;
+                      setQuickPrefill(prefill);
+                      setQuickOpen(true);
+                    }}
+                  />
+                )}
+
+                {splitNav.view === "recent" && overview && (
+                  <RecentModifiedView
+                    entities={overview.entities}
+                    archivedEntities={overview.archivedEntities ?? []}
+                    types={overview.types}
+                    favoriteIds={new Set(favoriteIds)}
+                    onSelectEntity={(id) => setSplitNav({ view: "entity", entityId: id })}
+                    onToggleFavorite={toggleFavorite}
+                  />
+                )}
+
+                {splitNav.view === "timeline" && (
+                  <DailyTimeline
+                    entries={timeline}
+                    entities={overview?.entities ?? []}
+                    predicates={overview?.predicates ?? []}
+                    filter={timelineFilter}
+                    dailyRefreshTick={dailyRefreshTick}
+                    onChangeFilter={setTimelineFilter}
+                    onSelectEntity={(id) => setSplitNav({ view: "entity", entityId: id })}
+                    onOpenJournalDay={(dayKey) => {
+                      ensureJournalDay(dayKey)
+                        .then((ent) => {
+                          if (ent) setSplitNav({ view: "entity", entityId: ent.id });
+                        })
+                        .catch(() => {});
+                    }}
+                    onSyncJournalNextcloud={handleSyncJournalNextcloud}
+                    journalNextcloudSyncing={journalNextcloudSyncing}
+                    journalNextcloudFeedback={journalNextcloudFeedback}
+                    onDismissJournalNextcloudFeedback={() => setJournalNextcloudFeedback(null)}
+                    onRetractFact={handleRetractFact}
+                    onOpenQuickCapture={() => {
+                      inlineCommitCallbackRef.current = null;
+                      setQuickPrefill("");
+                      setQuickOpen(true);
+                    }}
+                  />
+                )}
+
+                {splitNav.view === "types" && overview && (
+                  <TypesView
+                    types={overview.types}
+                    archivedTypes={overview.archivedTypes ?? []}
+                    entities={overview.entities}
+                    predicates={overview.predicates}
+                    highlightedTypeId={splitNav.typeId ?? null}
+                    onCreateType={() => {
+                      setNewDialogTypeIds([]);
+                      setNewDialogKind("type");
+                    }}
+                    onUpdateType={handleUpdateType}
+                    onArchiveType={handleArchiveType}
+                    onDeleteType={handleDeleteType}
+                    onDeleteEntities={handleDeleteEntities}
+                    onArchiveEntities={handleArchiveEntities}
+                    onRemoveTypeFromEntities={handleRemoveTypeFromEntities}
+                    onCreatePredicate={handleCreatePredicate}
+                    onUpdatePredicate={handleUpdatePredicate}
+                    onDeletePredicate={handleDeletePredicate}
+                    onNewObjectForType={(typeId) => {
+                      setNewDialogTypeIds([typeId]);
+                      setNewDialogKind("object");
+                    }}
+                    onSelectEntity={(id) => setSplitNav({ view: "entity", entityId: id })}
+                  />
+                )}
+
+                {splitNav.view === "predicates" && overview && (
+                  <PredicatesView
+                    predicates={overview.predicates}
+                    archivedPredicates={overview.archivedPredicates ?? []}
+                    types={overview.types}
+                    onCreatePredicate={handleCreatePredicate}
+                    onUpdatePredicate={handleUpdatePredicate}
+                    onDeletePredicate={handleDeletePredicate}
+                  />
+                )}
+              </div>
+            </aside>
+          </>
+        )}
+        </div>
       </div>
 
       <QuickCaptureDialog
