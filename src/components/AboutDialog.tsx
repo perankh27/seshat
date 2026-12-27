@@ -12,6 +12,8 @@ interface AboutDialogProps {
   typeCount: number;
   predicateCount: number;
   syncStatus: SyncStatus | null;
+  appUpdateVersion?: string | null;
+  onCheckAppUpdates?: () => void;
   pwaUpdateVersion?: string | null;
   pwaChecking?: boolean;
   pwaUpdating?: boolean;
@@ -28,6 +30,8 @@ export function AboutDialog({
   typeCount,
   predicateCount,
   syncStatus,
+  appUpdateVersion = null,
+  onCheckAppUpdates,
   pwaUpdateVersion = null,
   pwaChecking = false,
   pwaUpdating = false,
@@ -142,6 +146,25 @@ export function AboutDialog({
                 <ExternalLink size={12} />
               </a>
             )}
+          </div>
+        )}
+
+        {onCheckAppUpdates && (
+          <div className="about-pwa-box">
+            <div className="about-pwa-actions">
+              <button
+                type="button"
+                className={appUpdateVersion ? "btn btn-primary btn-sm" : "btn btn-sm"}
+                onClick={() => {
+                  onClose();
+                  onCheckAppUpdates();
+                }}
+              >
+                {appUpdateVersion
+                  ? tx(`Update verfügbar (v${appUpdateVersion})…`, `Update available (v${appUpdateVersion})…`)
+                  : tx("Nach App-Updates suchen (GitHub)…", "Check for app updates (GitHub)…")}
+              </button>
+            </div>
           </div>
         )}
 

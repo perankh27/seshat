@@ -6,6 +6,7 @@ import type {
   AnytypeImportInput,
   AnytypeImportResult,
   AnytypePreview,
+  AppUpdateInfo,
   AssistantChatRequest,
   AssistantChatResponse,
   AssistantStatus,
@@ -790,4 +791,110 @@ export const api = {
     }
     return invoke<AiModelOption[]>("list_ai_models", { draft: draft ?? null });
   },
+
+  async checkAppUpdate(): Promise<AppUpdateInfo> {
+    if (isTauriRuntime()) {
+      return invoke<AppUpdateInfo>("check_app_update");
+    }
+    const currentVersion = __APP_VERSION__;
+    const res = await fetch("https://api.github.com/repos/perankh27/seshat/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+    });
+    if (res.status === 404) {
+      return {
+        currentVersion,
+        latestVersion: null,
+        updateAvailable: false,
+        status: "no_published_release",
+        releaseName: null,
+        releaseNotes: null,
+        publishedAt: null,
+        releaseUrl: "https://github.com/perankh27/seshat/releases",
+        downloadUrl: null,
+        downloadFilename: null,
+        canAutoInstall: false,
+        autoInstallNote: null,
+        platform: "web",
+      };
+    }
+    if (!res.ok) {
+      throw new Error(`GitHub API HTTP ${res.status}`);
+    }
+    const rel = (await res.json()) as {
+      tag_name?: string;
+      name?: string;
+      body?: string;
+      html_url?: string;
+      published_at?: string;
+      draft?: boolean;
+      prerelease?: boolean;
+    };
+    if (rel.draft || rel.prerelease || !rel.tag_name) {
+      return {
+        currentVersion,
+        latestVersion: null,
+        updateAvailable: false,
+        status: "no_published_release",
+        releaseName: null,
+        releaseNotes: null,
+        publishedAt: null,
+        releaseUrl: "https://github.com/perankh27/seshat/releases",
+        downloadUrl: null,
+        downloadFilename: null,
+        canAutoInstall: false,
+        autoInstallNote: null,
+        platform: "web",
+      };
+    }
+    const latestClean = rel.tag_name.trim().replace(/^[vV]/, "");
+    const updateAvailable = isNewerStableSemver(currentVersion, latestClean);
+    return {
+      currentVersion,
+      latestVersion: latestClean,
+      updateAvailable,
+      status: updateAvailable ? "update_available" : "up_to_date",
+      releaseName: rel.name?.trim() || null,
+      releaseNotes: rel.body?.trim() || null,
+      publishedAt: rel.published_at || null,
+      releaseUrl: rel.html_url || "https://github.com/perankh27/seshat/releases",
+      downloadUrl: null,
+      downloadFilename: null,
+      canAutoInstall: false,
+      autoInstallNote: null,
+      platform: "web",
+    };
+  },
+
+  installAppUpdate(): Promise<void> {
+    if (!isTauriRuntime()) {
+      return Promise.reject(
+        new Error(
+          tx(
+            "Automatische Installation ist nur in der Desktop-App verfügbar.",
+            "Automatic installation is only available in the desktop app.",
+          ),
+        ),
+      );
+    }
+    return invoke<void>("install_app_update");
+  },
 };
+
+function isNewerStableSemver(current: string, latest: string): boolean {
+  const cleanLat = latest.trim().replace(/^[vV]/, "").split("+")[0];
+  if (cleanLat.includes("-")) return false;
+  const latParts = cleanLat.split(".").map((n) => Number.parseInt(n, 10));
+  if (latParts.some((n) => Number.isNaN(n))) return false;
+  const [lMaj = 0, lMin = 0, lPat = 0] = latParts;
+
+  const cleanCurFull = current.trim().replace(/^[vV]/, "").split("+")[0];
+  const [curCore, curPre] = cleanCurFull.split("-");
+  const curParts = curCore.split(".").map((n) => Number.parseInt(n, 10));
+  if (curParts.some((n) => Number.isNaN(n))) return false;
+  const [cMaj = 0, cMin = 0, cPat = 0] = curParts;
+
+  if (lMaj !== cMaj) return lMaj > cMaj;
+  if (lMin !== cMin) return lMin > cMin;
+  if (lPat !== cPat) return lPat > cPat;
+  return Boolean(curPre);
+}

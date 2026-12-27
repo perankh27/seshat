@@ -54,6 +54,8 @@ interface MobileNavProps {
   onOpenImport?: () => void;
   onOpenHelp: () => void;
   onOpenAbout: () => void;
+  onCheckUpdates?: () => void;
+  appUpdateVersion?: string | null;
   pwaUpdateVersion?: string | null;
   pwaUpdating?: boolean;
   pwaUpdateError?: string | null;
@@ -86,6 +88,8 @@ export function MobileNav({
   onOpenImport,
   onOpenHelp,
   onOpenAbout,
+  onCheckUpdates,
+  appUpdateVersion = null,
   pwaUpdateVersion = null,
   pwaUpdating = false,
   pwaUpdateError = null,
@@ -578,6 +582,19 @@ export function MobileNav({
             >
               {tx(`Über (v${__APP_VERSION__})`, `About (v${__APP_VERSION__})`)}
             </button>
+            {onCheckUpdates && (
+              <button
+                type="button"
+                className={appUpdateVersion ? "btn btn-primary btn-sm" : "btn btn-sm"}
+                onClick={() => {
+                  setObjectsOpen(false);
+                  onCheckUpdates();
+                }}
+              >
+                <RefreshCw size={13} />
+                {appUpdateVersion ? `Update v${appUpdateVersion}` : tx("Updates", "Updates")}
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-sm"

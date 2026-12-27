@@ -56,6 +56,8 @@ interface MenuBarProps {
   onWebLogout?: () => void;
   onOpenHelp: () => void;
   onOpenShortcuts: () => void;
+  onCheckUpdates?: () => void;
+  hasAppUpdate?: boolean;
   onOpenAbout: () => void;
 }
 
@@ -89,6 +91,8 @@ export function MenuBar({
   onWebLogout,
   onOpenHelp,
   onOpenShortcuts,
+  onCheckUpdates,
+  hasAppUpdate = false,
   onOpenAbout,
 }: MenuBarProps) {
   const { locale, setLocale, tx } = useI18n();
@@ -370,6 +374,18 @@ export function MenuBar({
           onSelect: onOpenShortcuts,
         },
         { type: "separator", id: "sep-help-1" },
+        ...(onCheckUpdates
+          ? [
+              {
+                type: "item" as const,
+                id: "check-updates",
+                label: hasAppUpdate
+                  ? tx("Nach Updates suchen… (Update verfügbar)", "Check for updates… (Update available)")
+                  : tx("Nach Updates suchen…", "Check for updates…"),
+                onSelect: onCheckUpdates,
+              },
+            ]
+          : []),
         {
           type: "item",
           id: "about",

@@ -757,3 +757,13 @@ pub async fn list_ai_models(
         .map_err(|e| e.to_string())?;
     sync_client::list_ai_models(&cfg, draft.as_ref()).await
 }
+
+#[tauri::command]
+pub async fn check_app_update(app: AppHandle) -> Result<crate::updater::AppUpdateInfo, String> {
+    crate::updater::check_app_update(&app).await
+}
+
+#[tauri::command]
+pub async fn install_app_update(app: AppHandle) -> Result<(), String> {
+    crate::updater::install_app_update(&app).await
+}

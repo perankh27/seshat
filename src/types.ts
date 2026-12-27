@@ -648,6 +648,28 @@ export interface ZipExportResult {
   attachmentBytes: number;
 }
 
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  status: "update_available" | "up_to_date" | "no_published_release";
+  releaseName: string | null;
+  releaseNotes: string | null;
+  publishedAt: string | null;
+  releaseUrl: string;
+  downloadUrl: string | null;
+  downloadFilename: string | null;
+  canAutoInstall: boolean;
+  autoInstallNote: string | null;
+  platform: string;
+}
+
+export interface UpdateProgressEvent {
+  phase: "checking" | "downloading" | "installing" | "restarting";
+  downloaded: number;
+  total: number | null;
+}
+
 export interface JournalNoteEntry {
   entityId: string;
   title: string;

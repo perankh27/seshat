@@ -9084,3 +9084,170 @@ button.assistant-action-chip:hover {
   padding: 0.38rem 0.65rem;
   font-size: 0.9rem;
 }
+
+
+/* ==================== Auto-Updater Dialog ==================== */
+
+.update-dialog {
+  max-inline-size: 560px;
+}
+
+.update-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.update-status-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  padding: 0.8rem 0.95rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.update-status-card > svg {
+  flex-shrink: 0;
+  margin-block-start: 0.1rem;
+}
+
+.update-status-card strong {
+  display: block;
+  font-size: 0.92rem;
+  color: var(--text);
+}
+
+.update-status-card p {
+  margin: 0.2rem 0 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.update-status-card[data-tone="ok"] {
+  border-color: color-mix(in srgb, #16a34a 32%, var(--border));
+  background: color-mix(in srgb, #16a34a 9%, var(--bg-elevated));
+}
+
+.update-status-card[data-tone="ok"] > svg {
+  color: #15803d;
+}
+
+.update-status-card[data-tone="update"] {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--accent-soft) 65%, var(--bg-elevated));
+}
+
+.update-status-card[data-tone="update"] > svg {
+  color: var(--accent);
+}
+
+.update-status-card[data-tone="error"] {
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+  background: color-mix(in srgb, var(--danger) 9%, var(--bg-elevated));
+}
+
+.update-status-card[data-tone="error"] > svg {
+  color: var(--danger);
+}
+
+.update-notes-box {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.update-notes-head {
+  padding: 0.42rem 0.75rem;
+  border-block-end: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.update-notes-body {
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+  max-block-size: 210px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.update-hint-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-subtle);
+  font-size: 0.79rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.update-hint-box > svg {
+  flex-shrink: 0;
+  margin-block-start: 0.1rem;
+}
+
+.update-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: color-mix(in srgb, var(--accent-soft) 40%, var(--bg-elevated));
+}
+
+.update-progress-label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.81rem;
+  font-weight: 550;
+  color: var(--text);
+}
+
+.update-progress-track {
+  inline-size: 100%;
+  block-size: 7px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  block-size: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 160ms ease;
+}
+
+.update-progress-fill[data-indeterminate="true"] {
+  opacity: 0.72;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.update-prefs-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding-block-start: 0.45rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.update-dialog-footer {
+  flex-wrap: wrap;
+}

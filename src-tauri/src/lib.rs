@@ -1,5 +1,6 @@
 mod commands;
 mod sync_client;
+mod updater;
 
 use std::sync::{Arc, Mutex};
 
@@ -26,7 +27,13 @@ pub fn run() {
         }
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(not(mobile))]
+    let builder = builder
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+
+    builder
         .setup(|app| {
             #[cfg(not(mobile))]
             if let (Some(window), Some(icon)) =
@@ -119,6 +126,8 @@ pub fn run() {
             commands::update_server_settings,
             commands::test_server_integration,
             commands::list_ai_models,
+            commands::check_app_update,
+            commands::install_app_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Seshat");

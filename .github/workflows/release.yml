@@ -96,14 +96,33 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Configure signed updater artifacts (when signing secret is set)
+        id: updater
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > src-tauri/tauri.updater.conf.json
+            echo "config_args=-c src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
+            echo "include_updater_json=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "config_args=" >> "$GITHUB_OUTPUT"
+            echo "include_updater_json=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build & upload Tauri bundles (tag release)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
-          args: ${{ matrix.args }}
+          includeUpdaterJson: ${{ steps.updater.outputs.include_updater_json == 'true' }}
+          updaterJsonKeepUniversal: true
+          args: ${{ matrix.args }} ${{ steps.updater.outputs.config_args }}
 
       - name: Build Tauri bundles (manual workflow_dispatch)
         if: "!startsWith(github.ref, 'refs/tags/v')"

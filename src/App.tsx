@@ -33,6 +33,12 @@ import { Sidebar, type ActiveNav } from "./components/Sidebar";
 import { SyncDialog } from "./components/SyncDialog";
 import { getTabId, TabBar, type WorkspaceTab } from "./components/TabBar";
 import { TypesView } from "./components/TypesView";
+import {
+  loadUpdatePrefs,
+  saveUpdatePrefs,
+  UpdateDialog,
+  type UpdatePrefs,
+} from "./components/UpdateDialog";
 import { WebLoginScreen } from "./components/WebLoginScreen";
 import { toLocalDayKey } from "./utils/format";
 import {
@@ -49,6 +55,7 @@ import {
 } from "./utils/pwaUpdate";
 import type {
   AddAttachmentInput,
+  AppUpdateInfo,
   AssistantStatus,
   CreateEntityInput,
   CreatePredicateInput,
@@ -58,6 +65,7 @@ import type {
   PredicateDef,
   RecordFactInput,
   SyncStatus,
+  UpdateProgressEvent,
   TimelineEntry,
   TimelineFilter,
   UpdatePredicateInput,
@@ -319,6 +327,123 @@ export function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(loadShortcutMap);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [updatePrefs, setUpdatePrefs] = useState<UpdatePrefs>(loadUpdatePrefs);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const startupUpdateCheckedRef = useRef(false);
+
+  const handleChangeUpdatePrefs = useCallback((next: UpdatePrefs) => {
+    setUpdatePrefs(next);
+    saveUpdatePrefs(next);
+  }, []);
+
+  const handleInstallAppUpdate = useCallback(async () => {
+    if (updateInstalling) return;
+    setUpdateInstalling(true);
+    setUpdateError(null);
+    setUpdateProgress({ phase: "checking", downloaded: 0, total: null });
+    setUpdateOpen(true);
+    try {
+      await api.installAppUpdate();
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : String(err));
+      setUpdateInstalling(false);
+      setUpdateProgress(null);
+    }
+  }, [updateInstalling]);
+
+  const runAppUpdateCheck = useCallback(
+    async (opts?: { silent?: boolean; allowAutoInstall?: boolean }) => {
+      const silent = opts?.silent ?? false;
+      setUpdateChecking(true);
+      if (!silent) {
+        setUpdateError(null);
+      }
+      try {
+        const info = await api.checkAppUpdate();
+        setUpdateInfo(info);
+        if (!silent) {
+          setUpdateError(null);
+        }
+        const prefsNow = loadUpdatePrefs();
+        const isSkipped =
+          Boolean(info.latestVersion) && prefsNow.skippedVersion === info.latestVersion;
+        if (info.updateAvailable && !isSkipped) {
+          setUpdateBannerDismissed(false);
+          if (
+            opts?.allowAutoInstall &&
+            isDesktop &&
+            prefsNow.autoInstallOnStart &&
+            info.canAutoInstall
+          ) {
+            setUpdateInstalling(true);
+            setUpdateProgress({ phase: "checking", downloaded: 0, total: null });
+            setUpdateOpen(true);
+            try {
+              await api.installAppUpdate();
+            } catch (installErr) {
+              setUpdateError(
+                installErr instanceof Error ? installErr.message : String(installErr),
+              );
+              setUpdateInstalling(false);
+              setUpdateProgress(null);
+            }
+          }
+        }
+      } catch (err) {
+        if (!silent) {
+          setUpdateError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        setUpdateChecking(false);
+      }
+    },
+    [isDesktop],
+  );
+
+  const handleManualCheckUpdates = useCallback(() => {
+    setUpdateOpen(true);
+    runAppUpdateCheck({ silent: false, allowAutoInstall: false }).catch(() => {});
+  }, [runAppUpdateCheck]);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    let unlisten: (() => void) | null = null;
+    listen<UpdateProgressEvent>("seshat://update-progress", (event) => {
+      setUpdateProgress(event.payload);
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [isDesktop]);
+
+  useEffect(() => {
+    if (startupUpdateCheckedRef.current) return;
+    if (!webAuthed) return;
+    startupUpdateCheckedRef.current = true;
+    const prefsNow = loadUpdatePrefs();
+    if (!prefsNow.autoCheckOnStart) return;
+    const timer = window.setTimeout(() => {
+      runAppUpdateCheck({ silent: true, allowAutoInstall: true }).catch(() => {});
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [webAuthed, runAppUpdateCheck]);
+
+  const activeAppUpdateVersion =
+    updateInfo?.updateAvailable &&
+    updateInfo.latestVersion &&
+    updateInfo.latestVersion !== updatePrefs.skippedVersion
+      ? updateInfo.latestVersion
+      : null;
 
   const handleUpdateShortcuts = useCallback((next: ShortcutMap) => {
     setShortcuts(next);
@@ -1535,6 +1660,56 @@ export function App() {
         </div>
       )}
 
+      {activeAppUpdateVersion && !updateBannerDismissed && !pwaUpdateVersion && (
+        <div className="pwa-update-banner" role="status" aria-live="polite">
+          <div className="pwa-update-banner-main">
+            <span>
+              {tx(
+                `Neues Seshat Stable-Release v${activeAppUpdateVersion} verfügbar`,
+                `New Seshat stable release v${activeAppUpdateVersion} available`,
+              )}
+            </span>
+            <div className="pwa-update-actions">
+              {updateInfo?.canAutoInstall ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={updateInstalling}
+                  onClick={() => handleInstallAppUpdate().catch(() => {})}
+                >
+                  {updateInstalling
+                    ? tx("Installiere…", "Installing…")
+                    : tx("Jetzt aktualisieren", "Update now")}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => setUpdateOpen(true)}
+                >
+                  {tx("Details & Download", "Details & download")}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setUpdateOpen(true)}
+              >
+                {tx("Details", "Details")}
+              </button>
+              <button
+                type="button"
+                className="pwa-update-close"
+                aria-label={tx("Hinweis schließen", "Dismiss notice")}
+                onClick={() => setUpdateBannerDismissed(true)}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <MenuBar
         isDesktop={isDesktop}
         shortcuts={shortcuts}
@@ -1596,6 +1771,8 @@ export function App() {
         }
         onOpenHelp={() => setHelpOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        onCheckUpdates={handleManualCheckUpdates}
+        hasAppUpdate={Boolean(activeAppUpdateVersion)}
         onOpenAbout={() => setAboutOpen(true)}
       />
 
@@ -1625,6 +1802,8 @@ export function App() {
         onOpenImport={isDesktop ? () => setImportOpen(true) : undefined}
         onOpenHelp={() => setHelpOpen(true)}
         onOpenAbout={() => setAboutOpen(true)}
+        onCheckUpdates={handleManualCheckUpdates}
+        appUpdateVersion={activeAppUpdateVersion}
         pwaUpdateVersion={!isDesktop ? pwaUpdateVersion : null}
         pwaUpdating={!isDesktop && pwaUpdating}
         pwaUpdateError={!isDesktop ? pwaUpdateError : null}
@@ -2312,6 +2491,8 @@ export function App() {
         typeCount={overview?.types.length ?? 0}
         predicateCount={overview?.predicates.length ?? 0}
         syncStatus={syncStatus}
+        appUpdateVersion={activeAppUpdateVersion}
+        onCheckAppUpdates={handleManualCheckUpdates}
         pwaUpdateVersion={!isDesktop ? pwaUpdateVersion : null}
         pwaChecking={pwaChecking}
         pwaUpdating={!isDesktop && pwaUpdating}
@@ -2325,6 +2506,29 @@ export function App() {
         }
         onApplyPwaUpdate={!isDesktop ? handleApplyPwaUpdate : undefined}
         onClose={() => setAboutOpen(false)}
+      />
+
+      <UpdateDialog
+        open={updateOpen}
+        isDesktop={isDesktop}
+        checking={updateChecking}
+        installing={updateInstalling}
+        info={updateInfo}
+        error={updateError}
+        progress={updateProgress}
+        prefs={updatePrefs}
+        onChangePrefs={handleChangeUpdatePrefs}
+        onCheckNow={() => {
+          runAppUpdateCheck({ silent: false, allowAutoInstall: false }).catch(() => {});
+        }}
+        onInstallNow={() => {
+          handleInstallAppUpdate().catch(() => {});
+        }}
+        onSkipVersion={(ver) => {
+          handleChangeUpdatePrefs({ ...updatePrefs, skippedVersion: ver });
+          setUpdateBannerDismissed(true);
+        }}
+        onClose={() => setUpdateOpen(false)}
       />
 
       <SettingsDialog
