@@ -4,6 +4,20 @@ Alle wesentlichen Änderungen an **Seshat** werden in dieser Datei dokumentiert.
 
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) und [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-27
+
+### Hinzugefügt
+- **Bankdaten-Importer (CSV & CAMT.052/053 XML):** Neuer Import-Dialog (**Datei → Importieren (Bankdaten CSV / CAMT)…**) für Desktop & Web mit Auto-Erkennung für ING-DiBa CSV, Sparkasse CSV-CAMT (V2/V8), CAMT.052/053 XML sowie generische Bank-CSVs (inkl. Windows-1252-Umlauten, Live-Fortschrittsanzeige, Vorschau-Tabelle, Auto-Kategorisierung, Kontostands-Zeitreihe und idempotenter Duplikaterkennung per Fingerprint).
+- **System-Eigenschaft „🔒 Sensible Daten“ & strikte Dual-KI-Trennung:** Eingebaute System-Eigenschaft (`sensible-daten`), die Objekte (wie Konten & Überweisungen) strikt vom Standard-/Cloud-KI-Assistenten sowie von Cloud-OCR isoliert. Im neuen Einstellungs-Tab **Sensible Daten (KI)** lässt sich ein eigenes lokales Modell (z. B. Ollama) konfigurieren; der Assistent bietet einen Modus-Umschalter mit getrennten Chat-Verläufen und das neue SQL-Aggregations-Tool `query_type_facts` für exakte Finanz- und Typ-Auswertungen.
+- **Nextcloud CardDAV Kontakt-Sync für `Person`-Objekte:** Bidirektionaler Abgleich von Kontakten (Name, Geburtsdatum, Telefon, E-Mail, Adresse, Organisation) direkt am Objekt über **👤 Kontakt verknüpfen / abgleichen** (verlustfreies vCard-Update erhält Fotos & Zusatzfelder) sowie Gruppen-/Mehrfach-Abgleich unter **Datei → Kontakte abgleichen (CardDAV)…**.
+- **Immich-Fotoleiste im Tages-Journal:** Neuer Einstellungs-Tab **Fotos (Immich)** sowie automatische Tages-Fotoleiste über dem Journal-Editor (mit Lightbox-Vorschau, Orts-/Zeitangaben und 1-Klick-Einfügen als Anhang & Inline-Bild).
+- **GitHub Stable-Release Auto-Updater & Touch-Mehrfachauswahl:** Eingebaute Update-Prüfung gegen GitHub Releases inkl. signierter Artefakte sowie touch-freundlicher Mehrfach-Block-Auswahlmodus im Editor für Desktop und Mobile.
+
+### Verbessert & Behoben
+- **50–100× schnellerer Massen-Import & Bulk-Sync:** Gebatchte SQLite-Transaktionen und Bulk-Duplikat-Lookups für große Bank- und Vault-Importe.
+- **Ergonomischer Einstellungs-Dialog:** Tab-Leiste und Status-/Testergebnis-Zeile bleiben beim Scrollen oben fixiert, Dirty-State zeigt ungespeicherte Änderungen klar an, und **Speichern** schließt den Dialog nach kurzem `✓ Gespeichert`-Feedback automatisch.
+- **CardDAV XML-Dekodierung:** Dekodiert numerische XML-Entities wie `&#13;` (Nextcloud/SabreDAV) sauber inkl. vCard-4.0-Geburtstagen ohne Geburtsjahr (`--MM-DD`).
+
 ## [0.1.19] - 2026-12-24
 
 ### Hinzugefügt
