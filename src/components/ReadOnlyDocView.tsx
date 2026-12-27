@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import type { EntityDetail } from "../types";
 
 interface TipTapMark {
   type?: string;
@@ -35,6 +36,11 @@ function collectNodeText(node: TipTapNode, parts: string[]): void {
     const summary = typeof node.attrs?.summary === "string" ? node.attrs.summary : "";
     if (summary) parts.push(summary);
   }
+  if (node.type === "seshatEmbed") {
+    const title = typeof node.attrs?.title === "string" ? node.attrs.title : "";
+    if (title) parts.push(title);
+    return;
+  }
   if (Array.isArray(node.content)) {
     for (const child of node.content) {
       collectNodeText(child, parts);
@@ -60,7 +66,8 @@ export function hasMeaningfulNoteContent(docJson: Record<string, unknown>): bool
     if (
       child.type === "table" ||
       child.type === "seshatToggle" ||
-      child.type === "seshatCallout"
+      child.type === "seshatCallout" ||
+      child.type === "seshatEmbed"
     ) {
       return true;
     }
@@ -136,9 +143,78 @@ export function sliceMonthlyDocForRange(
 interface ReadOnlyDocViewProps {
   docJson: Record<string, unknown>;
   onSelectEntity: (entityId: string) => void;
+  embedDepth?: number;
 }
 
-export function ReadOnlyDocView({ docJson, onSelectEntity }: ReadOnlyDocViewProps) {
+function ReadOnlyEmbedCard({
+  entityId,
+  fallbackTitle,
+  fallbackIcon,
+  onSelectEntity,
+  embedDepth,
+}: {
+  entityId: string;
+  fallbackTitle: string;
+  fallbackIcon: string;
+  onSelectEntity: (entityId: string) => void;
+  embedDepth: number;
+}) {
+  const { tx } = useI18n();
+  const [detail, setDetail] = useState<EntityDetail | null>(null);
+
+  useEffect(() => {
+    if (!entityId) return;
+    let cancelled = false;
+    api
+      .getEntityDetail(entityId)
+      .then((d) => {
+        if (!cancelled) setDetail(d);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [entityId]);
+
+  const title = detail?.entity.title ?? fallbackTitle;
+  const icon = detail?.entity.icon ?? fallbackIcon;
+
+  return (
+    <div className="journal-ro-embed-card">
+      <div className="journal-ro-embed-head">
+        <button
+          type="button"
+          className="journal-ro-embed-title"
+          onClick={() => entityId && onSelectEntity(entityId)}
+          title={tx(`„${title}“ öffnen`, `Open "${title}"`)}
+        >
+          <span>{icon}</span>
+          <span>{title}</span>
+        </button>
+        {detail && detail.types.length > 0 && (
+          <span className="journal-ro-embed-type">
+            {detail.types[0].icon} {detail.types[0].title}
+          </span>
+        )}
+      </div>
+      {detail && embedDepth < 1 && hasMeaningfulNoteContent(detail.entity.docJson) && (
+        <div className="journal-ro-embed-body">
+          <ReadOnlyDocView
+            docJson={detail.entity.docJson}
+            onSelectEntity={onSelectEntity}
+            embedDepth={embedDepth + 1}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ReadOnlyDocView({
+  docJson,
+  onSelectEntity,
+  embedDepth = 0,
+}: ReadOnlyDocViewProps) {
   const { tx } = useI18n();
   const renderMarks = (text: string, marks: TipTapMark[] | undefined, key: string): ReactNode => {
     let el: ReactNode = text;
@@ -284,6 +360,25 @@ export function ReadOnlyDocView({ docJson, onSelectEntity }: ReadOnlyDocViewProp
       case "seshatImage":
         // Intentionally omit inline image blobs in the pure notes reading view
         return null;
+      case "seshatEmbed": {
+        const entityId = typeof node.attrs?.entityId === "string" ? node.attrs.entityId : "";
+        const title =
+          typeof node.attrs?.title === "string" && node.attrs.title
+            ? node.attrs.title
+            : tx("Eingebettetes Objekt", "Embedded object");
+        const icon =
+          typeof node.attrs?.icon === "string" && node.attrs.icon ? node.attrs.icon : "📄";
+        return (
+          <ReadOnlyEmbedCard
+            key={key}
+            entityId={entityId}
+            fallbackTitle={title}
+            fallbackIcon={icon}
+            onSelectEntity={onSelectEntity}
+            embedDepth={embedDepth}
+          />
+        );
+      }
       default:
         return children ? <div key={key}>{children}</div> : null;
     }

@@ -217,18 +217,7 @@ export function MobileNav({
                 )}
               </button>
             </>
-          ) : (
-            onWebLogout && (
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={onWebLogout}
-                aria-label={tx("Abmelden", "Sign out")}
-              >
-                <LogOut size={18} />
-              </button>
-            )
-          )}
+          ) : null}
         </div>
       </header>
 
@@ -254,7 +243,7 @@ export function MobileNav({
 
         <button
           type="button"
-          className="mobile-tab mobile-tab-capture"
+          className="mobile-tab"
           onClick={onOpenQuickCapture}
         >
           <Zap size={20} />
@@ -611,6 +600,27 @@ export function MobileNav({
                   : pwaUpdateVersion
                     ? `Update v${pwaUpdateVersion}`
                     : tx("Neu laden", "Reload")}
+              </button>
+            )}
+            {!isDesktop && onWebLogout && (
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={() => {
+                  const confirmed = window.confirm(
+                    tx(
+                      "Wirklich abmelden? Danach muss das Seshat Sync-Token erneut eingegeben werden.",
+                      "Really sign out? You will need to enter your Seshat sync token again.",
+                    ),
+                  );
+                  if (confirmed) {
+                    setObjectsOpen(false);
+                    onWebLogout();
+                  }
+                }}
+              >
+                <LogOut size={13} />
+                {tx("Abmelden", "Sign out")}
               </button>
             )}
           </div>

@@ -11,6 +11,7 @@ import { ChevronDown, ChevronRight, Image as ImageIcon, Maximize2, Trash2 } from
 import { api, isTauriRuntime } from "../api";
 import { useI18n } from "../i18n";
 import type { EntityListItem } from "../types";
+import { EmbedObjectCard } from "./EmbedObjectCard";
 
 // In-memory cache for Tauri base64 data URLs so inline images don't flicker on re-render
 const imageSrcCache = new Map<string, string>();
@@ -452,5 +453,112 @@ export const SeshatCalloutNode = Node.create({
 
   addNodeView() {
     return ReactNodeViewRenderer(CalloutNodeView);
+  },
+});
+
+// ==================== Live Embedded Object Card (Single Source of Truth) ====================
+
+export interface SeshatEmbedOptions {
+  onSelectEntity?: (entityId: string) => void;
+  getEntities?: () => EntityListItem[];
+  onMutated?: () => void;
+}
+
+// One-shot autofocus registry so newly created inline embeds immediately focus their message editor
+const pendingAutoFocusEmbedIds = new Set<string>();
+
+export function markEmbedForAutoFocus(entityId: string): void {
+  pendingAutoFocusEmbedIds.add(entityId);
+}
+
+function EmbedNodeView({ node, updateAttributes, deleteNode, extension }: NodeViewProps) {
+  const opts = extension.options as SeshatEmbedOptions;
+  const entityId = String(node.attrs.entityId ?? "");
+  const title = String(node.attrs.title ?? "Objekt");
+  const icon = String(node.attrs.icon ?? "📄");
+  const collapsed = Boolean(node.attrs.collapsed);
+
+  const [shouldAutoFocus] = useState<boolean>(() => {
+    if (entityId && pendingAutoFocusEmbedIds.has(entityId)) {
+      pendingAutoFocusEmbedIds.delete(entityId);
+      return true;
+    }
+    return false;
+  });
+
+  return (
+    <NodeViewWrapper className="editor-embed-wrap" contentEditable={false}>
+      <EmbedObjectCard
+        entityId={entityId}
+        fallbackTitle={title}
+        fallbackIcon={icon}
+        collapsed={collapsed}
+        autoFocus={shouldAutoFocus}
+        allEntities={opts.getEntities?.() ?? []}
+        onToggleCollapsed={() => updateAttributes({ collapsed: !collapsed })}
+        onDeleteEmbed={() => deleteNode()}
+        onSelectEntity={(id) => opts.onSelectEntity?.(id)}
+        onMutated={() => opts.onMutated?.()}
+      />
+    </NodeViewWrapper>
+  );
+}
+
+export const SeshatEmbedNode = Node.create<SeshatEmbedOptions>({
+  name: "seshatEmbed",
+  group: "block",
+  atom: true,
+  draggable: true,
+  selectable: true,
+
+  addOptions() {
+    return {
+      onSelectEntity: undefined,
+      getEntities: undefined,
+      onMutated: undefined,
+    };
+  },
+
+  addAttributes() {
+    return {
+      entityId: { default: "" },
+      title: { default: "" },
+      icon: { default: "📄" },
+      collapsed: { default: false },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'div[data-type="seshat-embed"]',
+        getAttrs: (el) => {
+          const dom = el as HTMLElement;
+          return {
+            entityId: dom.getAttribute("data-entity-id") ?? "",
+            title: dom.getAttribute("data-title") ?? "",
+            icon: dom.getAttribute("data-icon") ?? "📄",
+            collapsed: dom.getAttribute("data-collapsed") === "true",
+          };
+        },
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      "div",
+      mergeAttributes({
+        "data-type": "seshat-embed",
+        "data-entity-id": HTMLAttributes.entityId ?? "",
+        "data-title": HTMLAttributes.title ?? "",
+        "data-icon": HTMLAttributes.icon ?? "📄",
+        "data-collapsed": HTMLAttributes.collapsed ? "true" : "false",
+      }),
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(EmbedNodeView);
   },
 });

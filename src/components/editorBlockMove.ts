@@ -10,6 +10,7 @@ const TRAILING_PARAGRAPH_AFTER = new Set([
   "table",
   "seshatToggle",
   "seshatCallout",
+  "seshatEmbed",
 ]);
 const trailingParagraphPluginKey = new PluginKey("seshatTrailingParagraph");
 
@@ -148,6 +149,11 @@ function describeUnit(unit: FlatUnit): string {
     const emoji = String(node.attrs.emoji || "💡");
     const txt = node.textContent.replace(/\s+/g, " ").trim();
     return txt ? `${emoji} ${txt.slice(0, 36)}` : `${emoji} Callout`;
+  }
+  if (node.type.name === "seshatEmbed") {
+    const icon = String(node.attrs.icon || "📌");
+    const title = String(node.attrs.title || "Objekt").trim();
+    return `${icon} ${title.slice(0, 36)}`;
   }
   const text = node.textContent.replace(/\s+/g, " ").trim();
   if (text.length > 0) {
@@ -417,6 +423,52 @@ export function deleteFlatUnit(editor: Editor, unitIdx: number): boolean {
   }
 
   view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
+/**
+ * Selects the entire text content of the flat unit at `unitIdx` so the user
+ * can immediately apply bold/italic/code/strikethrough/etc. to the whole block.
+ */
+export function selectFlatUnit(editor: Editor, unitIdx: number): boolean {
+  const { state, view } = editor;
+  const units = flattenDocUnits(state.doc);
+  if (unitIdx < 0 || unitIdx >= units.length) return false;
+
+  const u = units[unitIdx];
+  const node = unitNode(u);
+  const tr = state.tr;
+
+  if (node.isAtom) {
+    try {
+      tr.setSelection(NodeSelection.create(state.doc, u.pos));
+    } catch {
+      return false;
+    }
+  } else {
+    // Find first and last valid inline text positions inside the block / list item
+    let from = u.pos + 1;
+    let to = Math.max(from, u.end - 1);
+    if (u.kind === "listItem") {
+      // List item wraps a paragraph (e.g. listItem -> paragraph -> text)
+      const firstChild = node.firstChild;
+      if (firstChild && !firstChild.isAtom) {
+        from = u.pos + 2;
+        to = Math.max(from, u.pos + 1 + firstChild.nodeSize - 1);
+      }
+    }
+    const maxPos = state.doc.content.size;
+    const safeFrom = Math.max(0, Math.min(from, maxPos));
+    const safeTo = Math.max(safeFrom, Math.min(to, maxPos));
+    try {
+      tr.setSelection(TextSelection.create(state.doc, safeFrom, safeTo));
+    } catch {
+      tr.setSelection(TextSelection.near(state.doc.resolve(safeFrom)));
+    }
+  }
+
+  view.dispatch(tr.scrollIntoView());
+  editor.commands.focus();
   return true;
 }
 

@@ -91,6 +91,19 @@ function findDocMatches(
       if (hay.includes(needle)) {
         matches.push({ from: pos, to: pos + node.nodeSize, kind: "node" });
       }
+      return;
+    }
+
+    if (node.type.name === "seshatEmbed") {
+      const eid = String(node.attrs.entityId ?? "");
+      const liveTitle = eid ? titleById?.get(eid) : undefined;
+      const fallbackTitle = String(node.attrs.title ?? "");
+      const hay = caseSensitive
+        ? `${liveTitle ?? ""} ${fallbackTitle}`
+        : `${liveTitle ?? ""} ${fallbackTitle}`.toLowerCase();
+      if (hay.includes(needle)) {
+        matches.push({ from: pos, to: pos + node.nodeSize, kind: "node" });
+      }
     }
   });
   return matches;

@@ -205,6 +205,16 @@ fn collect_text(node: &JsonValue, out: &mut String) {
             out.push_str(summary);
             out.push('\n');
         }
+    } else if node_type == "seshatEmbed" {
+        if let Some(title) = node
+            .get("attrs")
+            .and_then(|a| a.get("title"))
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            out.push_str(title);
+            out.push('\n');
+        }
     }
     if let Some(text) = node.get("text").and_then(|t| t.as_str()) {
         out.push_str(text);
@@ -241,10 +251,20 @@ pub fn extract_doc_mention_ids(doc: &JsonValue) -> Vec<String> {
 }
 
 fn collect_mention_ids(node: &JsonValue, out: &mut Vec<String>) {
-    if node.get("type").and_then(|t| t.as_str()) == Some("seshatMention") {
+    let node_type = node.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    if node_type == "seshatMention" {
         if let Some(id) = node
             .get("attrs")
             .and_then(|a| a.get("id"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            out.push(id.to_string());
+        }
+    } else if node_type == "seshatEmbed" {
+        if let Some(id) = node
+            .get("attrs")
+            .and_then(|a| a.get("entityId"))
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
         {
@@ -415,6 +435,15 @@ fn render_block(node: &JsonValue, out: &mut String, indent: usize) {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(fname);
             out.push_str(&format!("![{caption}](attachment:{att_id})\n\n"));
+        }
+        "seshatEmbed" => {
+            let title = node
+                .get("attrs")
+                .and_then(|a| a.get("title"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Objekt");
+            out.push_str(&format!("![[{title}]]\n\n"));
         }
         _ => {
             if let Some(children) = node.get("content").and_then(|c| c.as_array()) {

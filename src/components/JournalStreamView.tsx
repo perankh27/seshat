@@ -14,6 +14,8 @@ import {
   CalendarPlus,
   CheckSquare,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   ExternalLink,
   History,
@@ -31,7 +33,9 @@ import type {
   AttachmentMeta,
   Entity,
   EntityListItem,
+  EntityRefBadge,
   JournalNoteEntry,
+  PredicateDef,
 } from "../types";
 import { toLocalDayKey } from "../utils/format";
 import { NoteHistoryDialog } from "./NoteHistoryDialog";
@@ -87,6 +91,12 @@ function extractSearchableDocText(
   } else if (type === "seshatImage" && attrs) {
     if (typeof attrs.caption === "string" && attrs.caption) parts.push(attrs.caption);
     if (typeof attrs.filename === "string" && attrs.filename) parts.push(attrs.filename);
+  } else if (type === "seshatEmbed" && attrs) {
+    const id = typeof attrs.entityId === "string" ? attrs.entityId : "";
+    const live = id ? titleById.get(id) : undefined;
+    const fallback = typeof attrs.title === "string" ? attrs.title : "";
+    if (live) parts.push(live);
+    if (fallback && fallback !== live) parts.push(fallback);
   }
   if (Array.isArray(rec.content)) {
     for (const child of rec.content) {
@@ -99,10 +109,13 @@ function extractSearchableDocText(
 
 interface JournalStreamViewProps {
   allEntities: EntityListItem[];
+  allTypes?: EntityRefBadge[];
+  allPredicates?: PredicateDef[];
   dailyRefreshTick?: number;
   jumpTodayTick?: number;
   findInNoteTick?: number;
   onSelectEntity: (entityId: string) => void;
+  onWorkspaceMutated?: () => void;
   onEnsureJournalDay: (dayKey: string) => Promise<Entity | null>;
   onSaveEntityDoc: (entityId: string, docJson: Record<string, unknown>) => Promise<void>;
   onRevisionRestored?: (entity: Entity) => Promise<void>;
@@ -120,10 +133,13 @@ interface JournalStreamViewProps {
 
 export function JournalStreamView({
   allEntities,
+  allTypes = [],
+  allPredicates = [],
   dailyRefreshTick = 0,
   jumpTodayTick = 0,
   findInNoteTick = 0,
   onSelectEntity,
+  onWorkspaceMutated,
   onEnsureJournalDay,
   onSaveEntityDoc,
   onRevisionRestored,
@@ -502,6 +518,26 @@ export function JournalStreamView({
         <div className="journal-stream-bar-left">
           <button
             type="button"
+            className="btn btn-sm"
+            disabled={creatingDay !== null}
+            onClick={() => {
+              const activeDay =
+                notes.find((n) => n.entityId === activeEntityId)?.dayKey ?? todayKey;
+              const m = activeDay.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+              const base = m
+                ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+                : new Date();
+              const prevKey = toLocalDayKey(addDays(base, -1));
+              handleOpenOrCreateDay(prevKey).catch(() => {});
+            }}
+            title={tx("Zum Vortag springen (oder anlegen)", "Jump to previous day (or create)")}
+          >
+            <ChevronLeft size={13} />
+            <span className="journal-stream-hide-xs">{tx("Vortag", "Prev")}</span>
+          </button>
+
+          <button
+            type="button"
             className="btn btn-sm btn-primary"
             onClick={() => {
               if (todayEntry) {
@@ -514,6 +550,26 @@ export function JournalStreamView({
           >
             {newestFirst ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
             <span>{tx("Heute", "Today")}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={creatingDay !== null}
+            onClick={() => {
+              const activeDay =
+                notes.find((n) => n.entityId === activeEntityId)?.dayKey ?? todayKey;
+              const m = activeDay.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+              const base = m
+                ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+                : new Date();
+              const nextKey = toLocalDayKey(addDays(base, 1));
+              handleOpenOrCreateDay(nextKey).catch(() => {});
+            }}
+            title={tx("Zum nächsten Tag springen (oder anlegen)", "Jump to next day (or create)")}
+          >
+            <span className="journal-stream-hide-xs">{tx("Nächster Tag", "Next")}</span>
+            <ChevronRight size={13} />
           </button>
 
           <button
@@ -867,9 +923,13 @@ export function JournalStreamView({
                       entityId={entry.entityId}
                       initialDoc={entry.docJson}
                       allEntities={allEntities}
+                      allTypes={allTypes}
+                      allPredicates={allPredicates}
+                      contextDayKey={dayKey}
                       autoFocus={autoFocusActive}
                       className="journal-stream-editor"
                       onSaveDoc={(doc) => handleSaveDayDoc(entry.entityId, doc)}
+                      onEmbeddedObjectMutated={onWorkspaceMutated}
                       flushSaveRef={flushActiveSaveRef}
                       externalDocOverride={docOverrides[entry.entityId] ?? null}
                       onOpenHistory={() => {

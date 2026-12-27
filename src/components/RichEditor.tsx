@@ -46,8 +46,10 @@ import {
   Scissors,
   Search,
   Settings2,
+  Sparkles,
   Strikethrough,
   Table2,
+  TextSelect,
   Trash2,
   Undo2,
   Unlink2,
@@ -57,7 +59,20 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { tx as globalTx, useI18n } from "../i18n";
-import type { AttachmentMeta, Entity, EntityListItem } from "../types";
+import type {
+  AttachmentMeta,
+  Entity,
+  EntityListItem,
+  EntityRefBadge,
+  PredicateDef,
+} from "../types";
+import {
+  createEmbeddedObjectFromSpec,
+  detectH2H3ExtractCandidate,
+  parseInlineObjectSpec,
+  parseQuickEmbedLine,
+  type H2H3ExtractCandidate,
+} from "../utils/inlineObjectExtract";
 import {
   DEFAULT_DATETIME_PREFS,
   formatDateTimePattern,
@@ -90,6 +105,7 @@ import {
   getMeasuredUnits,
   moveCurrentBlock,
   moveFlatUnit,
+  selectFlatUnit,
   type BlockFormat,
   type MeasuredUnit,
 } from "./editorBlockMove";
@@ -101,8 +117,10 @@ import {
   SeshatLinkMark,
 } from "./editorLink";
 import {
+  markEmbedForAutoFocus,
   primeInlineImageCache,
   SeshatCalloutNode,
+  SeshatEmbedNode,
   SeshatImageNode,
   SeshatMentionNode,
   SeshatToggleNode,
@@ -139,8 +157,12 @@ interface RichEditorProps {
   entityId: string;
   initialDoc: Record<string, unknown>;
   allEntities?: EntityListItem[];
+  allTypes?: EntityRefBadge[];
+  allPredicates?: PredicateDef[];
+  contextDayKey?: string | null;
   onSaveDoc: (docJson: Record<string, unknown>) => Promise<void>;
   onSelectEntity?: (entityId: string) => void;
+  onEmbeddedObjectMutated?: () => void;
   onUploadInlineImage?: (file: File, dataBase64: string) => Promise<AttachmentMeta>;
   onQuickCreateEntity?: (
     title: string,
@@ -201,8 +223,12 @@ export function RichEditor({
   entityId,
   initialDoc,
   allEntities = [],
+  allTypes = [],
+  allPredicates = [],
+  contextDayKey = null,
   onSaveDoc,
   onSelectEntity,
+  onEmbeddedObjectMutated,
   onUploadInlineImage,
   onQuickCreateEntity,
   onOpenInlineFact,
@@ -259,6 +285,15 @@ export function RichEditor({
   const [findMatchCount, setFindMatchCount] = useState(0);
   const [findActiveIndex, setFindActiveIndex] = useState(0);
   const [shortcutMap, setShortcutMap] = useState<ShortcutMap>(loadShortcutMap);
+  const [extractCandidate, setExtractCandidate] = useState<H2H3ExtractCandidate | null>(null);
+  const [extractBusy, setExtractBusy] = useState(false);
+  const [extractError, setExtractError] = useState<string | null>(null);
+  const [quickEmbedOpen, setQuickEmbedOpen] = useState(false);
+  const [quickEmbedText, setQuickEmbedText] = useState("");
+  const [quickEmbedTypeId, setQuickEmbedTypeId] = useState("");
+  const [quickEmbedBusy, setQuickEmbedBusy] = useState(false);
+  const [quickEmbedError, setQuickEmbedError] = useState<string | null>(null);
+  const quickEmbedInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const onChanged = () => setShortcutMap(loadShortcutMap());
@@ -311,6 +346,14 @@ export function RichEditor({
   onSelectRef.current = onSelectEntity;
   const entitiesRef = useRef(allEntities);
   entitiesRef.current = allEntities;
+  const typesRef = useRef(allTypes);
+  typesRef.current = allTypes;
+  const predicatesRef = useRef(allPredicates);
+  predicatesRef.current = allPredicates;
+  const contextDayKeyRef = useRef(contextDayKey);
+  contextDayKeyRef.current = contextDayKey;
+  const onEmbeddedMutatedRef = useRef(onEmbeddedObjectMutated);
+  onEmbeddedMutatedRef.current = onEmbeddedObjectMutated;
   const onUploadImageRef = useRef(onUploadInlineImage);
   onUploadImageRef.current = onUploadInlineImage;
   const onOpenFactRef = useRef(onOpenInlineFact);
@@ -461,6 +504,11 @@ export function RichEditor({
           onSelectEntity: (id) => onSelectRef.current?.(id),
           getEntities: () => entitiesRef.current,
         }),
+        SeshatEmbedNode.configure({
+          onSelectEntity: (id) => onSelectRef.current?.(id),
+          getEntities: () => entitiesRef.current,
+          onMutated: () => onEmbeddedMutatedRef.current?.(),
+        }),
         SeshatImageNode.configure({
           onPreviewImage: (src, filename, caption) => setLightbox({ src, filename, caption }),
         }),
@@ -500,6 +548,7 @@ export function RichEditor({
       onSelectionUpdate: ({ editor: ed }) => {
         detectTrigger(ed);
         setActiveLink(getActiveLinkInfo(ed));
+        setExtractCandidate(detectH2H3ExtractCandidate(ed, typesRef.current));
         if (!dragSessionRef.current && !blockMenuOpenRef.current) {
           syncHandleToSelection(ed);
         }
@@ -507,6 +556,7 @@ export function RichEditor({
       onUpdate: ({ editor: ed }) => {
         detectTrigger(ed);
         setActiveLink(getActiveLinkInfo(ed));
+        setExtractCandidate(detectH2H3ExtractCandidate(ed, typesRef.current));
         setBlockMenu(null);
         if (findOpenRef.current) {
           const searchSt = getNoteSearchState(ed);
@@ -957,7 +1007,137 @@ export function RichEditor({
     setFindMatchCount(0);
     setFindActiveIndex(0);
     setActiveLink(null);
+    setExtractCandidate(null);
+    setExtractError(null);
+    setQuickEmbedOpen(false);
+    setQuickEmbedText("");
+    setQuickEmbedError(null);
   }, [entityId]);
+
+  const openQuickEmbedBar = (prefill = "", preferTypeName?: string, cursorPos?: number) => {
+    const types = typesRef.current;
+    let chosen: EntityRefBadge | undefined;
+    if (preferTypeName) {
+      const low = preferTypeName.toLowerCase();
+      chosen = types.find((t) => t.title.trim().toLowerCase() === low);
+    }
+    if (!chosen) {
+      chosen =
+        types.find((t) => t.title.trim().toLowerCase() === "kommunikation") ??
+        types.find((t) => t.title.trim().toLowerCase() === "page") ??
+        types[0];
+    }
+    setQuickEmbedTypeId(chosen?.id ?? "");
+    setQuickEmbedText(prefill);
+    setQuickEmbedError(null);
+    setQuickEmbedOpen(true);
+    requestAnimationFrame(() => {
+      const inp = quickEmbedInputRef.current;
+      if (inp) {
+        inp.focus();
+        const pos = cursorPos !== undefined ? Math.min(cursorPos, inp.value.length) : inp.value.length;
+        inp.setSelectionRange(pos, pos);
+      }
+    });
+  };
+
+  const parsedQuickSpec = useMemo(() => {
+    if (!quickEmbedOpen || allTypes.length === 0) return null;
+    const fallbackType = allTypes.find((t) => t.id === quickEmbedTypeId) ?? allTypes[0] ?? null;
+    return parseQuickEmbedLine(quickEmbedText, allTypes, fallbackType, {
+      allEntities,
+      dayKey: contextDayKey,
+    });
+  }, [quickEmbedOpen, quickEmbedText, quickEmbedTypeId, allTypes, allEntities, contextDayKey]);
+
+  const parsedExtractSpec = useMemo(() => {
+    if (!extractCandidate) return null;
+    return parseInlineObjectSpec(extractCandidate.h3Text, extractCandidate.typeBadge, {
+      allEntities,
+      dayKey: contextDayKey,
+    });
+  }, [extractCandidate, allEntities, contextDayKey]);
+
+  const handleSubmitQuickEmbed = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ed = editorRef.current;
+    if (!ed || !parsedQuickSpec || quickEmbedBusy) return;
+    setQuickEmbedBusy(true);
+    setQuickEmbedError(null);
+    try {
+      const created = await createEmbeddedObjectFromSpec(parsedQuickSpec, {
+        allPredicates: predicatesRef.current,
+      });
+      markEmbedForAutoFocus(created.id);
+      ed.chain()
+        .focus()
+        .insertContent([
+          {
+            type: "seshatEmbed",
+            attrs: {
+              entityId: created.id,
+              title: created.title,
+              icon: created.icon,
+              collapsed: false,
+            },
+          },
+          { type: "paragraph" },
+        ])
+        .run();
+      setQuickEmbedOpen(false);
+      setQuickEmbedText("");
+      onEmbeddedMutatedRef.current?.();
+      triggerCopyFeedback(tx(`✦ „${created.title}“ eingebettet`, `✦ Embedded "${created.title}"`));
+    } catch (err) {
+      setQuickEmbedError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQuickEmbedBusy(false);
+    }
+  };
+
+  const handleExtractH2H3 = async () => {
+    const ed = editorRef.current;
+    if (!ed || !extractCandidate || !parsedExtractSpec || extractBusy) return;
+    setExtractBusy(true);
+    setExtractError(null);
+    try {
+      const created = await createEmbeddedObjectFromSpec(parsedExtractSpec, {
+        allPredicates: predicatesRef.current,
+        bodyBlocks: extractCandidate.bodyBlocks,
+      });
+      const contentToInsert: Record<string, unknown>[] = [
+        {
+          type: "seshatEmbed",
+          attrs: {
+            entityId: created.id,
+            title: created.title,
+            icon: created.icon,
+            collapsed: false,
+          },
+        },
+      ];
+      if (extractCandidate.rangeTo >= ed.state.doc.content.size) {
+        contentToInsert.push({ type: "paragraph" });
+      }
+      if (extractCandidate.bodyBlocks.length === 0) {
+        markEmbedForAutoFocus(created.id);
+      }
+      ed.chain()
+        .focus()
+        .insertContentAt(
+          { from: extractCandidate.rangeFrom, to: extractCandidate.rangeTo },
+          contentToInsert,
+        )
+        .run();
+      setExtractCandidate(null);
+      onEmbeddedMutatedRef.current?.();
+      triggerCopyFeedback(tx(`✦ „${created.title}“ eingebettet`, `✦ Embedded "${created.title}"`));
+    } catch (err) {
+      setExtractError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExtractBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (findTriggerTick > 0 && findTriggerTick !== lastFindTickRef.current) {
@@ -1524,6 +1704,40 @@ export function RichEditor({
       },
     ];
 
+    if (typesRef.current.length > 0) {
+      const hasComm = typesRef.current.some(
+        (t) => t.title.trim().toLowerCase() === "kommunikation",
+      );
+      const embedItems: SlashCommandItem[] = [
+        {
+          id: "embedObject",
+          label: tx("Live-Objekt anlegen & einbetten", "Create & embed live object"),
+          description: tx(
+            "Echtes, durchsuchbares Objekt anlegen & direkt hier inline bearbeiten",
+            "Create a real searchable object & edit it live inline",
+          ),
+          keywords: "objekt object embed einbetten live transclude neu create eintrag",
+          icon: <Sparkles size={15} />,
+          run: () => openQuickEmbedBar(""),
+        },
+      ];
+      if (hasComm) {
+        const nowTime = formatDateTimePattern(new Date(), "HH:mm", locale);
+        embedItems.push({
+          id: "embedComm",
+          label: tx("Kommunikation einbetten (an/von …)", "Embed communication (to/from …)"),
+          description: tx(
+            `Erstellt ein Kommunikation-Objekt mit Richtung, Kontakt & Uhrzeit (${nowTime})`,
+            `Creates a Communication object with direction, contact & time (${nowTime})`,
+          ),
+          keywords: "kommunikation kom nachricht mail telefonat anruf chat an von kontakt",
+          icon: <Sparkles size={15} />,
+          run: () => openQuickEmbedBar(`an  ${nowTime}`, "Kommunikation", 3),
+        });
+      }
+      items.splice(3, 0, ...embedItems);
+    }
+
     if (onOpenFactRef.current) {
       items.splice(3, 0, {
         id: "fact",
@@ -1539,7 +1753,7 @@ export function RichEditor({
     }
 
     return items;
-  }, [locale, tx]);
+  }, [locale, tx, allTypes.length]);
 
   const filteredSlash = useMemo(() => {
     if (trigger?.kind !== "slash") return [];
@@ -2222,6 +2436,150 @@ export function RichEditor({
         </div>
       )}
 
+      {quickEmbedOpen && (
+        <form
+          className="editor-quick-embed-bar"
+          onSubmit={handleSubmitQuickEmbed}
+          role="region"
+          aria-label={tx("Live-Objekt anlegen und einbetten", "Create and embed live object")}
+        >
+          <div className="editor-quick-embed-row">
+            <Sparkles size={14} className="editor-extract-icon" />
+            <select
+              className="select editor-quick-embed-type"
+              value={quickEmbedTypeId}
+              onChange={(e) => setQuickEmbedTypeId(e.target.value)}
+              aria-label={tx("Objekttyp wählen", "Choose object type")}
+            >
+              {allTypes.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.icon} {t.title}
+                </option>
+              ))}
+            </select>
+            <input
+              ref={quickEmbedInputRef}
+              className="input editor-quick-embed-input"
+              value={quickEmbedText}
+              onChange={(e) => setQuickEmbedText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setQuickEmbedOpen(false);
+                  editor.commands.focus();
+                }
+              }}
+              placeholder={tx(
+                "z. B. an Jutta 23:04 · oder Projekt: Photovoltaik Status=Aktiv",
+                "e.g. an Jutta 23:04 · or Project: Solar Status=Active",
+              )}
+              aria-label={tx("Objekt-Kopfzeile eingeben", "Enter object header")}
+            />
+            <button
+              type="submit"
+              className="btn btn-sm btn-primary"
+              disabled={!parsedQuickSpec || quickEmbedBusy}
+            >
+              {quickEmbedBusy ? tx("Erstelle…", "Creating…") : tx("Einbetten", "Embed")}
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => {
+                setQuickEmbedOpen(false);
+                editor.commands.focus();
+              }}
+              aria-label={tx("Abbrechen", "Cancel")}
+            >
+              <X size={14} />
+            </button>
+          </div>
+          {parsedQuickSpec && (
+            <div className="editor-extract-preview">
+              <span className="editor-extract-chip">
+                {parsedQuickSpec.typeBadge.icon} <strong>{parsedQuickSpec.title}</strong>
+              </span>
+              {parsedQuickSpec.direction && (
+                <span className="editor-extract-chip">
+                  {tx("Richtung", "Direction")}: {parsedQuickSpec.direction}
+                </span>
+              )}
+              {parsedQuickSpec.contactEntity && (
+                <span className="editor-extract-chip editor-extract-chip-ref">
+                  {tx("Kontakt", "Contact")}: {parsedQuickSpec.contactEntity.icon}{" "}
+                  {parsedQuickSpec.contactEntity.title}
+                </span>
+              )}
+              {parsedQuickSpec.time && (
+                <span className="editor-extract-chip">🕒 {parsedQuickSpec.time}</span>
+              )}
+              {parsedQuickSpec.extraPairs.map((pair, idx) => (
+                <span key={`${pair.key}-${idx}`} className="editor-extract-chip">
+                  {pair.key}={pair.value}
+                </span>
+              ))}
+            </div>
+          )}
+          {quickEmbedError && <div className="editor-extract-error">{quickEmbedError}</div>}
+        </form>
+      )}
+
+      {!quickEmbedOpen && extractCandidate && parsedExtractSpec && (
+        <div
+          className="editor-extract-bar"
+          role="region"
+          aria-label={tx("Als Live-Objekt einbetten", "Embed as live object")}
+        >
+          <div className="editor-extract-info">
+            <Sparkles size={14} className="editor-extract-icon" />
+            <span className="editor-extract-label">
+              {tx("Abschnitt als Live-Objekt:", "Convert section to live object:")}
+            </span>
+            <span className="editor-extract-chip">
+              {parsedExtractSpec.typeBadge.icon} <strong>{parsedExtractSpec.title}</strong>
+            </span>
+            {parsedExtractSpec.direction && (
+              <span className="editor-extract-chip">
+                {tx("Richtung", "Dir")}: {parsedExtractSpec.direction}
+              </span>
+            )}
+            {parsedExtractSpec.contactEntity && (
+              <span className="editor-extract-chip editor-extract-chip-ref">
+                {parsedExtractSpec.contactEntity.icon} {parsedExtractSpec.contactEntity.title}
+              </span>
+            )}
+            {parsedExtractSpec.time && (
+              <span className="editor-extract-chip">🕒 {parsedExtractSpec.time}</span>
+            )}
+            {extractCandidate.bodyBlocks.length > 0 && (
+              <span className="editor-extract-chip">
+                {tx(
+                  `+${extractCandidate.bodyBlocks.length} Textblock${extractCandidate.bodyBlocks.length === 1 ? "" : "e"}`,
+                  `+${extractCandidate.bodyBlocks.length} block${extractCandidate.bodyBlocks.length === 1 ? "" : "s"}`,
+                )}
+              </span>
+            )}
+          </div>
+          <div className="editor-extract-actions">
+            {extractError && <span className="editor-extract-error">{extractError}</span>}
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={extractBusy}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleExtractH2H3().catch(() => {})}
+            >
+              <Sparkles size={13} />
+              <span>
+                {extractBusy
+                  ? tx("Wandle um…", "Converting…")
+                  : tx("Als Live-Objekt einbetten", "Embed as live object")}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {activeLink && (
         <div className="note-link-bar" role="region" aria-label={tx("Aktiver Hyperlink", "Active hyperlink")}>
           <Link2 size={14} className="note-link-bar-icon" />
@@ -2415,6 +2773,23 @@ export function RichEditor({
               ))}
             </div>
             <div className="editor-block-menu-sep" />
+            <button
+              type="button"
+              role="menuitem"
+              className="editor-block-menu-item"
+              title={tx(
+                "Gesamten Text dieses Blocks markieren (z. B. um ihn direkt fett/kursiv zu formatieren)",
+                "Select all text in this block (e.g. to apply bold/italic immediately)",
+              )}
+              onClick={() => {
+                const idx = blockMenu.idx;
+                setBlockMenu(null);
+                selectFlatUnit(editor, idx);
+              }}
+            >
+              <TextSelect size={14} />
+              <span>{tx("Block markieren", "Select block")}</span>
+            </button>
             <button
               type="button"
               role="menuitem"

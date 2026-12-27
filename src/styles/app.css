@@ -2575,8 +2575,7 @@ dialog::backdrop {
   }
 
   .mobile-tab-capture {
-    background: var(--accent);
-    color: #ffffff;
+    color: var(--text);
   }
 
   .entity-title-input {
@@ -8708,4 +8707,380 @@ button.assistant-action-chip:hover {
     flex: 1 1 100%;
     min-inline-size: 0;
   }
+}
+
+
+/* ==================== Live Inline Object Embeds (Transclusion) ==================== */
+
+.editor-embed-wrap {
+  margin-block: 0.65rem;
+}
+
+.editor-embed-card {
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  border-inline-start: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--bg-subtle) 65%, var(--bg-elevated));
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  overflow: hidden;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.editor-embed-card:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.editor-embed-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.42rem 0.6rem;
+  background: color-mix(in srgb, var(--accent-soft) 35%, var(--bg-subtle));
+  border-block-end: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  min-inline-size: 0;
+}
+
+.editor-embed-card[data-collapsed="true"] .editor-embed-head {
+  border-block-end: none;
+}
+
+.editor-embed-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 22px;
+  block-size: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs, 4px);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.editor-embed-collapse-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.editor-embed-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-inline-size: 0;
+  padding: 0.1rem 0.25rem;
+  border: none;
+  border-radius: var(--radius-xs, 4px);
+  background: transparent;
+  color: var(--text);
+  font-size: 0.88rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+
+.editor-embed-title-btn:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 50%, transparent);
+}
+
+.editor-embed-icon {
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+.editor-embed-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor-embed-type-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.08rem 0.48rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 550;
+  color: var(--text-muted);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.editor-embed-actions {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  flex-shrink: 0;
+}
+
+.editor-embed-save-state {
+  font-size: 0.72rem;
+  color: var(--text-faint);
+  padding-inline: 0.25rem;
+}
+
+.editor-embed-props {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.34rem 0.65rem;
+  background: var(--bg-elevated);
+  border-block-end: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+.editor-embed-prop-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.24rem;
+  padding: 0.1rem 0.48rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-size: 0.74rem;
+  line-height: 1.3;
+  font-family: inherit;
+}
+
+.editor-embed-prop-key {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.editor-embed-prop-link {
+  cursor: pointer;
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent-soft) 50%, var(--bg-subtle));
+  color: var(--accent);
+}
+
+.editor-embed-prop-link:hover {
+  background: var(--accent-soft);
+}
+
+.editor-embed-body {
+  padding: 0.42rem 0.7rem 0.55rem;
+  background: var(--bg-elevated);
+}
+
+.editor-embed-loading,
+.editor-embed-missing {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  padding-block: 0.25rem;
+}
+
+.embed-card-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.embed-card-mini-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  opacity: 0.45;
+  transition: opacity 140ms ease;
+}
+
+.embed-card-editor:hover .embed-card-mini-toolbar,
+.embed-card-editor:focus-within .embed-card-mini-toolbar {
+  opacity: 1;
+}
+
+.embed-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 22px;
+  block-size: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs, 4px);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.embed-mini-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.embed-mini-btn[data-active="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.embed-card-editor .ProseMirror {
+  min-block-size: 1.65rem;
+  padding: 0.1rem 0;
+  font-size: 0.92rem;
+  line-height: 1.55;
+  outline: none;
+}
+
+.embed-card-editor .ProseMirror > :first-child {
+  margin-block-start: 0;
+}
+
+.embed-card-editor .ProseMirror > :last-child {
+  margin-block-end: 0;
+}
+
+/* Contextual H2->H3 1-Click Extract & /objekt Quick-Embed Bars */
+.editor-extract-bar,
+.editor-quick-embed-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.44rem 0.72rem;
+  border-block-start: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  background: color-mix(in srgb, var(--accent-soft) 52%, var(--bg-elevated));
+  font-size: 0.8rem;
+}
+
+.editor-quick-embed-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.42rem;
+}
+
+.editor-quick-embed-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.42rem;
+}
+
+.editor-quick-embed-type {
+  flex: 0 0 auto;
+  max-inline-size: 185px;
+  padding: 0.28rem 0.5rem;
+  font-size: 0.82rem;
+}
+
+.editor-quick-embed-input {
+  flex: 1 1 220px;
+  min-inline-size: 160px;
+  padding: 0.28rem 0.55rem;
+  font-size: 0.84rem;
+}
+
+.editor-extract-info,
+.editor-extract-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  min-inline-size: 0;
+}
+
+.editor-extract-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.editor-extract-label {
+  color: var(--text-muted);
+  font-weight: 550;
+}
+
+.editor-extract-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 0.75rem;
+}
+
+.editor-extract-chip-ref {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
+  color: var(--accent);
+}
+
+.editor-extract-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-inline-start: auto;
+}
+
+.editor-extract-error {
+  color: var(--danger);
+  font-size: 0.76rem;
+}
+
+/* Read-only preview of embedded object in Journal Stream */
+.journal-ro-embed-card {
+  margin-block: 0.45rem;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
+  border-inline-start: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--bg-subtle) 55%, var(--bg-elevated));
+  overflow: hidden;
+}
+
+.journal-ro-embed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.32rem 0.6rem;
+  background: color-mix(in srgb, var(--accent-soft) 32%, var(--bg-subtle));
+  border-block-end: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+.journal-ro-embed-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.85rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+
+.journal-ro-embed-title:hover {
+  color: var(--accent);
+}
+
+.journal-ro-embed-type {
+  font-size: 0.71rem;
+  color: var(--text-muted);
+  padding: 0.06rem 0.42rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  white-space: nowrap;
+}
+
+.journal-ro-embed-body {
+  padding: 0.38rem 0.65rem;
+  font-size: 0.9rem;
 }

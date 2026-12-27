@@ -1765,10 +1765,17 @@ export function App() {
           !(isDesktop && overview && overview.entities.length === 0 && overview.archivedEntities.length === 0) && (
             <JournalStreamView
               allEntities={overview?.entities ?? []}
+              allTypes={overview?.types ?? []}
+              allPredicates={overview?.predicates ?? []}
               dailyRefreshTick={dailyRefreshTick}
               jumpTodayTick={journalJumpTodayTick}
               findInNoteTick={findInNoteTick}
               onSelectEntity={(id) => openInTab({ view: "entity", entityId: id })}
+              onWorkspaceMutated={() => {
+                loadWorkspace(false).catch(() => {});
+                loadSyncStatus().catch(() => {});
+                scheduleAutoSync();
+              }}
               onEnsureJournalDay={ensureJournalDay}
               onSaveEntityDoc={async (entityId, docJson) => {
                 await api.updateEntity({ id: entityId, docJson });
@@ -1825,6 +1832,11 @@ export function App() {
             dailyRefreshTick={dailyRefreshTick}
             findInNoteTick={findInNoteTick}
             onSelectEntity={(id) => openInTab({ view: "entity", entityId: id })}
+            onWorkspaceMutated={() => {
+              loadWorkspace(false).catch(() => {});
+              loadSyncStatus().catch(() => {});
+              scheduleAutoSync();
+            }}
             onOpenQuickCaptureForEntity={(prefill, onCommit) => {
               inlineCommitCallbackRef.current = onCommit ?? null;
               setQuickPrefill(prefill);
@@ -1996,10 +2008,17 @@ export function App() {
                 {splitNav.view === "journal" && (
                   <JournalStreamView
                     allEntities={overview?.entities ?? []}
+                    allTypes={overview?.types ?? []}
+                    allPredicates={overview?.predicates ?? []}
                     dailyRefreshTick={dailyRefreshTick}
                     jumpTodayTick={0}
                     findInNoteTick={0}
                     onSelectEntity={(id) => setSplitNav({ view: "entity", entityId: id })}
+                    onWorkspaceMutated={() => {
+                      loadWorkspace(false).catch(() => {});
+                      loadSyncStatus().catch(() => {});
+                      scheduleAutoSync();
+                    }}
                     onEnsureJournalDay={ensureJournalDay}
                     onSaveEntityDoc={async (entityId, docJson) => {
                       await api.updateEntity({ id: entityId, docJson });
@@ -2063,6 +2082,11 @@ export function App() {
                     dailyRefreshTick={dailyRefreshTick}
                     findInNoteTick={0}
                     onSelectEntity={(id) => setSplitNav({ view: "entity", entityId: id })}
+                    onWorkspaceMutated={() => {
+                      loadWorkspace(false).catch(() => {});
+                      loadSyncStatus().catch(() => {});
+                      scheduleAutoSync();
+                    }}
                     onOpenQuickCaptureForEntity={(prefill, onCommit) => {
                       inlineCommitCallbackRef.current = onCommit ?? null;
                       setQuickPrefill(prefill);

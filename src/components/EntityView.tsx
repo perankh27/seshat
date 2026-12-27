@@ -81,6 +81,7 @@ interface EntityViewProps {
   findInNoteTick?: number;
   onOpenQuickCaptureForEntity: (prefill: string, onCommitted?: (text: string) => void) => void;
   onSelectEntity: (entityId: string) => void;
+  onWorkspaceMutated?: () => void;
 }
 
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -146,6 +147,7 @@ export function EntityView({
   findInNoteTick = 0,
   onOpenQuickCaptureForEntity,
   onSelectEntity,
+  onWorkspaceMutated,
 }: EntityViewProps) {
   const { locale, tx } = useI18n();
   const { entity, types, properties, recentEvents, backlinks, outgoingLinks, attachments, conflict } = detail;
@@ -440,6 +442,7 @@ export function EntityView({
 
       {/* Header: Icon, Title, Actions, Multi-Typing Traits */}
       <header className="entity-header">
+        {!(journalDayKey && onOpenJournalDay) && (
         <div className="entity-header-top">
           <div className="entity-title-row" style={{ flex: 1 }}>
             <input
@@ -513,6 +516,7 @@ export function EntityView({
             </button>
           </div>
         </div>
+        )}
 
         <div className="entity-types-bar" aria-label={tx("Zugewiesene Typen", "Assigned types")}>
           {types.length === 0 ? (
@@ -620,6 +624,51 @@ export function EntityView({
                   : tx("Mit Kalender abgleichen", "Sync with calendar")}
               </span>
             </button>
+          )}
+
+          {journalDayKey && onOpenJournalDay && (
+            <div className="entity-header-actions" style={{ marginInlineStart: "auto" }}>
+              {onToggleFavorite && (
+                <button
+                  type="button"
+                  className="icon-btn favorite-btn"
+                  data-active={isFavorite}
+                  title={isFavorite ? tx("Aus Favoriten entfernen", "Remove from favorites") : tx("Zu Favoriten hinzufügen", "Add to favorites")}
+                  aria-label={isFavorite ? tx("Aus Favoriten entfernen", "Remove from favorites") : tx("Zu Favoriten hinzufügen", "Add to favorites")}
+                  aria-pressed={isFavorite}
+                  onClick={onToggleFavorite}
+                >
+                  <Star size={16} fill={isFavorite ? "currentColor" : "none"} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-btn"
+                title={tx("Als Markdown exportieren", "Export as Markdown")}
+                aria-label={tx("Als Markdown exportieren", "Export as Markdown")}
+                onClick={handleExportMarkdown}
+              >
+                <Download size={16} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title={entity.archived ? tx("Objekt wiederherstellen", "Restore object") : tx("Objekt archivieren", "Archive object")}
+                aria-label={entity.archived ? tx("Objekt wiederherstellen", "Restore object") : tx("Objekt archivieren", "Archive object")}
+                onClick={() => onArchiveEntity(entity.id, !entity.archived)}
+              >
+                {entity.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
+              </button>
+              <button
+                type="button"
+                className="icon-btn btn-danger"
+                title={tx("Objekt endgültig löschen", "Permanently delete object")}
+                aria-label={tx("Objekt endgültig löschen", "Permanently delete object")}
+                onClick={() => setDeleteConfirmOpen(true)}
+              >
+                <Trash2 size={16} />
+              </button>
+            </div>
           )}
         </div>
 
@@ -877,8 +926,12 @@ export function EntityView({
             entityId={entity.id}
             initialDoc={entity.docJson}
             allEntities={allEntities}
+            allTypes={allTypes}
+            allPredicates={allPredicates}
+            contextDayKey={journalDayKey}
             onSaveDoc={(docJson) => onUpdateEntity({ docJson })}
             onSelectEntity={onSelectEntity}
+            onEmbeddedObjectMutated={onWorkspaceMutated}
             onQuickCreateEntity={onQuickCreateEntity}
             onUploadInlineImage={(file, dataBase64) =>
               onAddAttachment({
