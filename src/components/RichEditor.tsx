@@ -37,6 +37,7 @@ import {
   Lightbulb,
   Link2,
   List,
+  ListChecks,
   ListOrdered,
   Minus,
   Pilcrow,
@@ -94,18 +95,26 @@ import { ModalDialog } from "./ModalDialog";
 import {
   applyBlockFormat,
   BlockMoverExtension,
+  copyFlatUnitsText,
   copyFlatUnitText,
   deleteFlatUnit,
+  deleteFlatUnits,
   duplicateFlatUnit,
+  duplicateFlatUnits,
   ensureTrailingParagraphJson,
   findUnitIndexAtPos,
+  flattenDocUnits,
   focusFlatUnit,
   focusWritableEnd,
+  formatFlatUnits,
   getActiveBlockFormat,
   getMeasuredUnits,
   moveCurrentBlock,
   moveFlatUnit,
+  moveFlatUnits,
   selectFlatUnit,
+  toggleMarkOnFlatUnits,
+  updateMultiSelectState,
   type BlockFormat,
   type MeasuredUnit,
 } from "./editorBlockMove";
@@ -294,6 +303,9 @@ export function RichEditor({
   const [quickEmbedBusy, setQuickEmbedBusy] = useState(false);
   const [quickEmbedError, setQuickEmbedError] = useState<string | null>(null);
   const quickEmbedInputRef = useRef<HTMLInputElement | null>(null);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [selectedUnits, setSelectedUnits] = useState<number[]>([]);
+  const lastSelectedUnitRef = useRef<number | null>(null);
 
   useEffect(() => {
     const onChanged = () => setShortcutMap(loadShortcutMap());
@@ -1012,7 +1024,135 @@ export function RichEditor({
     setQuickEmbedOpen(false);
     setQuickEmbedText("");
     setQuickEmbedError(null);
+    setMultiSelectMode(false);
+    setSelectedUnits([]);
+    lastSelectedUnitRef.current = null;
   }, [entityId]);
+
+  // Sync multi-block selection decorations and temporarily pause editing (prevents mobile keyboard popup!)
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    editor.setEditable(!multiSelectMode, false);
+    updateMultiSelectState(editor, multiSelectMode, selectedUnits);
+    if (multiSelectMode) {
+      setBlockMenu(null);
+      setHoveredHandle(null);
+      setTrigger(null);
+    }
+    return () => {
+      if (!editor.isDestroyed && multiSelectMode) {
+        editor.setEditable(true, false);
+        updateMultiSelectState(editor, false, []);
+      }
+    };
+  }, [editor, multiSelectMode, selectedUnits]);
+
+  // Escape key exits multi-block selection mode cleanly
+  useEffect(() => {
+    if (!multiSelectMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMultiSelectMode(false);
+        setSelectedUnits([]);
+        lastSelectedUnitRef.current = null;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [multiSelectMode]);
+
+  const enterMultiSelectMode = (initialIdx?: number) => {
+    setBlockMenu(null);
+    setHoveredHandle(null);
+    setTrigger(null);
+    setMultiSelectMode(true);
+    if (typeof initialIdx === "number" && initialIdx >= 0) {
+      setSelectedUnits([initialIdx]);
+      lastSelectedUnitRef.current = initialIdx;
+    } else {
+      setSelectedUnits([]);
+      lastSelectedUnitRef.current = null;
+    }
+  };
+
+  const exitMultiSelectMode = () => {
+    setMultiSelectMode(false);
+    setSelectedUnits([]);
+    lastSelectedUnitRef.current = null;
+    requestAnimationFrame(() => editorRef.current?.commands.focus());
+  };
+
+  const toggleMultiSelectUnit = (idx: number, shiftKey: boolean) => {
+    if (idx < 0) return;
+    if (shiftKey && lastSelectedUnitRef.current !== null) {
+      const lo = Math.min(lastSelectedUnitRef.current, idx);
+      const hi = Math.max(lastSelectedUnitRef.current, idx);
+      setSelectedUnits((prev) => {
+        const next = new Set(prev);
+        for (let i = lo; i <= hi; i++) next.add(i);
+        return Array.from(next).sort((a, b) => a - b);
+      });
+      lastSelectedUnitRef.current = idx;
+      return;
+    }
+    setSelectedUnits((prev) => {
+      if (prev.includes(idx)) {
+        return prev.filter((i) => i !== idx);
+      }
+      return [...prev, idx].sort((a, b) => a - b);
+    });
+    lastSelectedUnitRef.current = idx;
+  };
+
+  const handleMultiSelectWrapClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!multiSelectMode || !editor) return;
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    // Let clicks on bottom spacer or outside ProseMirror pass gracefully
+    if (target.closest(".editor-bottom-spacer")) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const unitEl = target.closest<HTMLElement>("[data-select-unit-idx]");
+    if (unitEl) {
+      const rawIdx = Number.parseInt(unitEl.getAttribute("data-select-unit-idx") ?? "", 10);
+      if (!Number.isNaN(rawIdx)) {
+        toggleMultiSelectUnit(rawIdx, e.shiftKey);
+        return;
+      }
+    }
+
+    // Fallback via ProseMirror coordinates
+    try {
+      const coords = editor.view.posAtCoords({ left: e.clientX, top: e.clientY });
+      if (coords) {
+        const idx = findUnitIndexAtPos(editor.state.doc, coords.pos);
+        if (idx >= 0) {
+          toggleMultiSelectUnit(idx, e.shiftKey);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const multiSelectSpanGap = useMemo(() => {
+    if (selectedUnits.length < 2) return 0;
+    const min = selectedUnits[0];
+    const max = selectedUnits[selectedUnits.length - 1];
+    return Math.max(0, max - min + 1 - selectedUnits.length);
+  }, [selectedUnits]);
+
+  const fillMultiSelectRange = () => {
+    if (selectedUnits.length < 2) return;
+    const min = selectedUnits[0];
+    const max = selectedUnits[selectedUnits.length - 1];
+    const filled: number[] = [];
+    for (let i = min; i <= max; i++) filled.push(i);
+    setSelectedUnits(filled);
+  };
 
   const openQuickEmbedBar = (prefill = "", preferTypeName?: string, cursorPos?: number) => {
     const types = typesRef.current;
@@ -2167,6 +2307,28 @@ export function RichEditor({
         <button
           type="button"
           className="toolbar-btn"
+          data-active={multiSelectMode}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            if (multiSelectMode) {
+              exitMultiSelectMode();
+            } else {
+              const curIdx = findUnitIndexAtPos(editor.state.doc, editor.state.selection.from);
+              enterMultiSelectMode(curIdx >= 0 ? curIdx : undefined);
+            }
+          }}
+          title={tx(
+            "Mehrere Blöcke auswählen (ideal für Handy & Batch-Formatierung/Verschieben)",
+            "Select multiple blocks (ideal for mobile & batch formatting/moving)",
+          )}
+          aria-pressed={multiSelectMode}
+        >
+          <ListChecks size={14} />
+          <span>{tx("Blöcke", "Blocks")}</span>
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
           data-active={findOpen}
           onClick={() => (findOpen ? closeFindBar() : openFindBar())}
           title={
@@ -2580,7 +2742,243 @@ export function RichEditor({
         </div>
       )}
 
-      {activeLink && (
+      {multiSelectMode && (
+        <div
+          className="editor-multiselect-bar"
+          role="toolbar"
+          aria-label={tx("Mehrfachauswahl von Blöcken", "Multi-block selection")}
+        >
+          <div className="editor-multiselect-top">
+            <span className="editor-multiselect-count">
+              <ListChecks size={14} />
+              {selectedUnits.length === 0
+                ? tx("Tippe Blöcke an zum Markieren", "Tap blocks to select")
+                : selectedUnits.length === 1
+                  ? tx("1 Block ausgewählt", "1 block selected")
+                  : tx(`${selectedUnits.length} Blöcke ausgewählt`, `${selectedUnits.length} blocks selected`)}
+            </span>
+
+            <div className="editor-multiselect-helpers">
+              {multiSelectSpanGap > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={fillMultiSelectRange}
+                  title={tx(
+                    "Alle Blöcke zwischen dem ersten und letzten markierten Block mitauswählen",
+                    "Select all blocks between first and last selected block",
+                  )}
+                >
+                  {tx(`Bereich füllen (+${multiSelectSpanGap})`, `Fill range (+${multiSelectSpanGap})`)}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  const total = flattenDocUnits(editor.state.doc).length;
+                  setSelectedUnits(Array.from({ length: total }, (_, i) => i));
+                }}
+              >
+                {tx("Alle", "All")}
+              </button>
+              {selectedUnits.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setSelectedUnits([]);
+                    lastSelectedUnitRef.current = null;
+                  }}
+                >
+                  {tx("Keine", "None")}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={exitMultiSelectMode}
+              >
+                {tx("Fertig", "Done")}
+              </button>
+            </div>
+          </div>
+
+          {selectedUnits.length > 0 && (
+            <div className="editor-multiselect-actions">
+              <div className="editor-multiselect-group">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => toggleMarkOnFlatUnits(editor, selectedUnits, "bold")}
+                  title={tx("Alle markierten Blöcke fett / normal umschalten", "Toggle bold on all selected blocks")}
+                >
+                  <Bold size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => toggleMarkOnFlatUnits(editor, selectedUnits, "italic")}
+                  title={tx("Alle markierten Blöcke kursiv umschalten", "Toggle italic on all selected blocks")}
+                >
+                  <Italic size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => toggleMarkOnFlatUnits(editor, selectedUnits, "strike")}
+                  title={tx("Alle markierten Blöcke durchstreichen", "Toggle strikethrough on all selected blocks")}
+                >
+                  <Strikethrough size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => toggleMarkOnFlatUnits(editor, selectedUnits, "code")}
+                  title={tx("Inline-Code umschalten", "Toggle inline code")}
+                >
+                  <Code size={13} />
+                </button>
+              </div>
+
+              <span className="toolbar-sep" />
+
+              <div className="editor-multiselect-group">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setSelectedUnits(formatFlatUnits(editor, selectedUnits, "paragraph"))}
+                  title={tx("In normalen Text umwandeln", "Convert to normal text")}
+                >
+                  <Pilcrow size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setSelectedUnits(formatFlatUnits(editor, selectedUnits, "h2"))}
+                  title={tx("In Überschrift 2 umwandeln", "Convert to Heading 2")}
+                >
+                  <Heading2 size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setSelectedUnits(formatFlatUnits(editor, selectedUnits, "h3"))}
+                  title={tx("In Überschrift 3 umwandeln", "Convert to Heading 3")}
+                >
+                  <Heading3 size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setSelectedUnits(formatFlatUnits(editor, selectedUnits, "taskList"))}
+                  title={tx("In Checkboxen umwandeln", "Convert to checkboxes")}
+                >
+                  <CheckSquare size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setSelectedUnits(formatFlatUnits(editor, selectedUnits, "bulletList"))}
+                  title={tx("In Aufzählung umwandeln", "Convert to bullet list")}
+                >
+                  <List size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setSelectedUnits(formatFlatUnits(editor, selectedUnits, "blockquote"))}
+                  title={tx("In Zitat umwandeln", "Convert to quote")}
+                >
+                  <Quote size={13} />
+                </button>
+              </div>
+
+              <span className="toolbar-sep" />
+
+              <div className="editor-multiselect-group">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={selectedUnits[0] <= 0}
+                  onClick={() => setSelectedUnits(moveFlatUnits(editor, selectedUnits, "up"))}
+                  title={tx("Auswahl nach oben verschieben", "Move selection up")}
+                >
+                  <ArrowUp size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={selectedUnits[selectedUnits.length - 1] >= flattenDocUnits(editor.state.doc).length - 1}
+                  onClick={() => setSelectedUnits(moveFlatUnits(editor, selectedUnits, "down"))}
+                  title={tx("Auswahl nach unten verschieben", "Move selection down")}
+                >
+                  <ArrowDown size={13} />
+                </button>
+              </div>
+
+              <span className="toolbar-sep" />
+
+              <div className="editor-multiselect-group">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    const ok = await copyFlatUnitsText(editor, selectedUnits);
+                    if (ok) triggerCopyFeedback(tx(`${selectedUnits.length} Blöcke kopiert ✓`, `${selectedUnits.length} blocks copied ✓`));
+                  }}
+                  title={tx("Ausgewählte Blöcke kopieren", "Copy selected blocks")}
+                >
+                  <ClipboardCopy size={13} />
+                  <span>{tx("Kopieren", "Copy")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    const count = selectedUnits.length;
+                    const ok = await copyFlatUnitsText(editor, selectedUnits);
+                    if (ok) {
+                      deleteFlatUnits(editor, selectedUnits);
+                      setSelectedUnits([]);
+                      lastSelectedUnitRef.current = null;
+                      triggerCopyFeedback(tx(`${count} Blöcke ausgeschnitten ✓`, `${count} blocks cut ✓`));
+                    }
+                  }}
+                  title={tx("Ausgewählte Blöcke ausschneiden", "Cut selected blocks")}
+                >
+                  <Scissors size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    const newIdx = duplicateFlatUnits(editor, selectedUnits);
+                    setSelectedUnits(newIdx);
+                  }}
+                  title={tx("Ausgewählte Blöcke duplizieren", "Duplicate selected blocks")}
+                >
+                  <Copy size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={() => {
+                    deleteFlatUnits(editor, selectedUnits);
+                    setSelectedUnits([]);
+                    lastSelectedUnitRef.current = null;
+                  }}
+                  title={tx("Ausgewählte Blöcke löschen", "Delete selected blocks")}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!multiSelectMode && activeLink && (
         <div className="note-link-bar" role="region" aria-label={tx("Aktiver Hyperlink", "Active hyperlink")}>
           <Link2 size={14} className="note-link-bar-icon" />
           <a
@@ -2651,8 +3049,10 @@ export function RichEditor({
         className="tiptap-wrap"
         data-dragging={dragOverlay ? "true" : "false"}
         data-links-clickable={linksClickable ? "true" : "false"}
+        data-multiselect={multiSelectMode ? "true" : "false"}
         onMouseMove={handleWrapMouseMove}
         onMouseLeave={handleWrapMouseLeave}
+        onClickCapture={handleMultiSelectWrapClick}
         onKeyDownCapture={(e) => {
           if (!trigger) return;
           if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
@@ -2691,7 +3091,7 @@ export function RichEditor({
         }}
       >
         {/* Anytype-Style Left Gutter Drag Handle */}
-        {hoveredHandle && (
+        {!multiSelectMode && hoveredHandle && (
           <button
             ref={handleBtnRef}
             type="button"
@@ -2789,6 +3189,22 @@ export function RichEditor({
             >
               <TextSelect size={14} />
               <span>{tx("Block markieren", "Select block")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="editor-block-menu-item"
+              title={tx(
+                "Mehrfachauswahl starten, um mehrere Blöcke zusammen zu formatieren, verschieben oder zu löschen",
+                "Start multi-block selection to format, move, or delete multiple blocks together",
+              )}
+              onClick={() => {
+                const idx = blockMenu.idx;
+                enterMultiSelectMode(idx);
+              }}
+            >
+              <ListChecks size={14} />
+              <span>{tx("Mehrere Blöcke auswählen", "Select multiple blocks")}</span>
             </button>
             <button
               type="button"

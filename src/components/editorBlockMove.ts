@@ -1,6 +1,7 @@
 import { Extension, type Editor } from "@tiptap/react";
 import { Fragment, type Attrs, type Node as PMNode, type NodeType } from "@tiptap/pm/model";
 import { NodeSelection, Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 
 const LIST_TYPES = new Set(["bulletList", "orderedList", "taskList"]);
 const TRAILING_PARAGRAPH_AFTER = new Set([
@@ -13,6 +14,12 @@ const TRAILING_PARAGRAPH_AFTER = new Set([
   "seshatEmbed",
 ]);
 const trailingParagraphPluginKey = new PluginKey("seshatTrailingParagraph");
+const multiSelectPluginKey = new PluginKey<MultiSelectPluginState>("seshatMultiSelect");
+
+interface MultiSelectPluginState {
+  active: boolean;
+  selected: Set<number>;
+}
 
 export type FlatUnit =
   | {
@@ -565,14 +572,29 @@ export function focusFlatUnit(editor: Editor, unitIdx: number): boolean {
 }
 
 export async function copyFlatUnitText(editor: Editor, unitIdx: number): Promise<boolean> {
+  return copyFlatUnitsText(editor, [unitIdx]);
+}
+
+export async function copyFlatUnitsText(editor: Editor, unitIndices: number[]): Promise<boolean> {
   const units = flattenDocUnits(editor.state.doc);
-  if (unitIdx < 0 || unitIdx >= units.length) return false;
-  const u = units[unitIdx];
-  const node = unitNode(u);
-  let text = node.textContent;
-  if (!text && node.type.name === "seshatImage") {
-    text = String(node.attrs.caption || node.attrs.filename || "");
+  const sorted = Array.from(
+    new Set(unitIndices.filter((i) => i >= 0 && i < units.length)),
+  ).sort((a, b) => a - b);
+  if (sorted.length === 0) return false;
+
+  const lines: string[] = [];
+  for (const idx of sorted) {
+    const u = units[idx];
+    const node = unitNode(u);
+    let text = node.textContent;
+    if (!text && node.type.name === "seshatImage") {
+      text = String(node.attrs.caption || node.attrs.filename || "");
+    } else if (!text && node.type.name === "seshatEmbed") {
+      text = String(node.attrs.title || "");
+    }
+    lines.push(text);
   }
+  const text = lines.join("\n");
 
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
@@ -598,6 +620,262 @@ export async function copyFlatUnitText(editor: Editor, unitIdx: number): Promise
   } catch {
     return false;
   }
+}
+
+export function updateMultiSelectState(
+  editor: Editor | null,
+  active: boolean,
+  selectedIndices: number[],
+): void {
+  if (!editor || editor.isDestroyed) return;
+  const tr = editor.state.tr.setMeta(multiSelectPluginKey, {
+    active,
+    selected: new Set(selectedIndices),
+  });
+  editor.view.dispatch(tr);
+}
+
+/**
+ * Toggles an inline text mark (bold, italic, strike, code) across all selected flat units
+ * in a single atomic ProseMirror transaction.
+ */
+export function toggleMarkOnFlatUnits(
+  editor: Editor,
+  unitIndices: number[],
+  markName: "bold" | "italic" | "strike" | "code",
+): boolean {
+  const { state, view } = editor;
+  const markType = state.schema.marks[markName];
+  if (!markType) return false;
+
+  const units = flattenDocUnits(state.doc);
+  const sorted = Array.from(
+    new Set(unitIndices.filter((i) => i >= 0 && i < units.length)),
+  ).sort((a, b) => a - b);
+  if (sorted.length === 0) return false;
+
+  const textRanges: { from: number; to: number; hasMark: boolean }[] = [];
+  for (const idx of sorted) {
+    const u = units[idx];
+    state.doc.nodesBetween(u.pos, u.end, (node, pos) => {
+      if (node.isText && node.text && node.text.length > 0) {
+        const hasMark = Boolean(markType.isInSet(node.marks));
+        textRanges.push({ from: pos, to: pos + node.nodeSize, hasMark });
+      }
+      return true;
+    });
+  }
+  if (textRanges.length === 0) return false;
+
+  const allHaveMark = textRanges.every((r) => r.hasMark);
+  const tr = state.tr;
+  for (const r of textRanges) {
+    if (allHaveMark) {
+      tr.removeMark(r.from, r.to, markType);
+    } else {
+      tr.addMark(r.from, r.to, markType.create());
+    }
+  }
+  if (!tr.docChanged) return false;
+  view.dispatch(tr);
+  return true;
+}
+
+function extractInlineContentFromUnit(unit: FlatUnit): Fragment {
+  const node = unitNode(unit);
+  if (node.isTextblock) return node.content;
+  if (unit.kind === "listItem" || node.type.name === "blockquote") {
+    const first = node.firstChild;
+    if (first && first.isTextblock) return first.content;
+  }
+  return Fragment.empty;
+}
+
+function isConvertibleTextUnit(unit: FlatUnit): boolean {
+  const node = unitNode(unit);
+  if (node.isTextblock) return true;
+  if (unit.kind === "listItem") return Boolean(node.firstChild?.isTextblock);
+  if (node.type.name === "blockquote") return Boolean(node.firstChild?.isTextblock);
+  return false;
+}
+
+/**
+ * Converts all selected text/list/quote units to `format` in one atomic transaction,
+ * leaving non-text atom blocks (images, embeds, tables, hr) untouched.
+ */
+export function formatFlatUnits(
+  editor: Editor,
+  unitIndices: number[],
+  format: BlockFormat,
+): number[] {
+  const { state, view } = editor;
+  const schema = state.schema;
+  const units = flattenDocUnits(state.doc);
+  const selectedSet = new Set(unitIndices.filter((i) => i >= 0 && i < units.length));
+  if (selectedSet.size === 0) return [];
+
+  const nextUnits: FlatUnit[] = units.map((u, idx) => {
+    if (!selectedSet.has(idx) || !isConvertibleTextUnit(u)) return u;
+    const inline = extractInlineContentFromUnit(u);
+
+    if (format === "paragraph" && schema.nodes.paragraph) {
+      return { kind: "top", node: schema.nodes.paragraph.create(null, inline), pos: 0, end: 0 };
+    }
+    if ((format === "h1" || format === "h2" || format === "h3") && schema.nodes.heading) {
+      const level = format === "h1" ? 1 : format === "h2" ? 2 : 3;
+      return { kind: "top", node: schema.nodes.heading.create({ level }, inline), pos: 0, end: 0 };
+    }
+    if (format === "codeBlock" && schema.nodes.codeBlock) {
+      const plain = unitNode(u).textContent;
+      const content = plain ? schema.text(plain) : null;
+      return { kind: "top", node: schema.nodes.codeBlock.create(null, content), pos: 0, end: 0 };
+    }
+    if (format === "blockquote" && schema.nodes.blockquote && schema.nodes.paragraph) {
+      const para = schema.nodes.paragraph.create(null, inline);
+      return { kind: "top", node: schema.nodes.blockquote.create(null, para), pos: 0, end: 0 };
+    }
+    if (format === "bulletList" && schema.nodes.bulletList && schema.nodes.listItem && schema.nodes.paragraph) {
+      const para = schema.nodes.paragraph.create(null, inline);
+      return {
+        kind: "listItem",
+        listType: schema.nodes.bulletList,
+        listAttrs: {},
+        itemNode: schema.nodes.listItem.create(null, para),
+        pos: 0,
+        end: 0,
+      };
+    }
+    if (format === "orderedList" && schema.nodes.orderedList && schema.nodes.listItem && schema.nodes.paragraph) {
+      const para = schema.nodes.paragraph.create(null, inline);
+      return {
+        kind: "listItem",
+        listType: schema.nodes.orderedList,
+        listAttrs: { start: 1 },
+        itemNode: schema.nodes.listItem.create(null, para),
+        pos: 0,
+        end: 0,
+      };
+    }
+    if (format === "taskList" && schema.nodes.taskList && schema.nodes.taskItem && schema.nodes.paragraph) {
+      const para = schema.nodes.paragraph.create(null, inline);
+      const checked =
+        u.kind === "listItem" && u.itemNode.type.name === "taskItem"
+          ? Boolean(u.itemNode.attrs.checked)
+          : false;
+      return {
+        kind: "listItem",
+        listType: schema.nodes.taskList,
+        listAttrs: {},
+        itemNode: schema.nodes.taskItem.create({ checked }, para),
+        pos: 0,
+        end: 0,
+      };
+    }
+    return u;
+  });
+
+  const { nodes } = rebuildTopNodes(nextUnits);
+  const tr = state.tr.replaceWith(0, state.doc.content.size, Fragment.from(nodes));
+  view.dispatch(tr);
+  return Array.from(selectedSet).sort((a, b) => a - b);
+}
+
+/**
+ * Moves a set of selected flat units together one step up or down and returns their new indices.
+ */
+export function moveFlatUnits(
+  editor: Editor,
+  unitIndices: number[],
+  direction: "up" | "down",
+): number[] {
+  const { state, view } = editor;
+  const units = flattenDocUnits(state.doc);
+  const sorted = Array.from(
+    new Set(unitIndices.filter((i) => i >= 0 && i < units.length)),
+  ).sort((a, b) => a - b);
+  if (sorted.length === 0) return [];
+
+  const next = units.slice();
+  const selFlags = units.map((_, i) => sorted.includes(i));
+  let movedAny = false;
+
+  if (direction === "up") {
+    for (let i = 1; i < next.length; i++) {
+      if (selFlags[i] && !selFlags[i - 1]) {
+        [next[i - 1], next[i]] = [next[i], next[i - 1]];
+        [selFlags[i - 1], selFlags[i]] = [selFlags[i], selFlags[i - 1]];
+        movedAny = true;
+      }
+    }
+  } else {
+    for (let i = next.length - 2; i >= 0; i--) {
+      if (selFlags[i] && !selFlags[i + 1]) {
+        [next[i + 1], next[i]] = [next[i], next[i + 1]];
+        [selFlags[i + 1], selFlags[i]] = [selFlags[i], selFlags[i + 1]];
+        movedAny = true;
+      }
+    }
+  }
+
+  if (!movedAny) return sorted;
+
+  const { nodes } = rebuildTopNodes(next);
+  const tr = state.tr.replaceWith(0, state.doc.content.size, Fragment.from(nodes));
+  view.dispatch(tr.scrollIntoView());
+
+  const newIndices: number[] = [];
+  for (let i = 0; i < selFlags.length; i++) {
+    if (selFlags[i]) newIndices.push(i);
+  }
+  return newIndices;
+}
+
+/**
+ * Duplicates all selected flat units immediately after the last selected unit
+ * and returns the indices of the newly created copies.
+ */
+export function duplicateFlatUnits(editor: Editor, unitIndices: number[]): number[] {
+  const { state, view } = editor;
+  const units = flattenDocUnits(state.doc);
+  const sorted = Array.from(
+    new Set(unitIndices.filter((i) => i >= 0 && i < units.length)),
+  ).sort((a, b) => a - b);
+  if (sorted.length === 0) return [];
+
+  const copies = sorted.map((i) => units[i]);
+  const insertPos = sorted[sorted.length - 1] + 1;
+  const nextUnits = units.slice();
+  nextUnits.splice(insertPos, 0, ...copies);
+
+  const { nodes } = rebuildTopNodes(nextUnits);
+  const tr = state.tr.replaceWith(0, state.doc.content.size, Fragment.from(nodes));
+  view.dispatch(tr.scrollIntoView());
+
+  return copies.map((_, offset) => insertPos + offset);
+}
+
+/**
+ * Deletes all selected flat units in a single atomic transaction.
+ */
+export function deleteFlatUnits(editor: Editor, unitIndices: number[]): boolean {
+  const { state, view } = editor;
+  const units = flattenDocUnits(state.doc);
+  const selectedSet = new Set(unitIndices.filter((i) => i >= 0 && i < units.length));
+  if (selectedSet.size === 0) return false;
+
+  const remaining = units.filter((_, i) => !selectedSet.has(i));
+  if (remaining.length === 0) {
+    const emptyPara = state.schema.nodes.paragraph.create();
+    const tr = state.tr.replaceWith(0, state.doc.content.size, Fragment.from([emptyPara]));
+    tr.setSelection(TextSelection.near(tr.doc.resolve(1)));
+    view.dispatch(tr.scrollIntoView());
+    return true;
+  }
+
+  const { nodes } = rebuildTopNodes(remaining);
+  const tr = state.tr.replaceWith(0, state.doc.content.size, Fragment.from(nodes));
+  view.dispatch(tr.scrollIntoView());
+  return true;
 }
 
 /**
@@ -685,6 +963,39 @@ export const BlockMoverExtension = Extension.create({
           const paragraphType = newState.schema.nodes.paragraph;
           if (!paragraphType) return null;
           return newState.tr.insert(newState.doc.content.size, paragraphType.create());
+        },
+      }),
+      new Plugin<MultiSelectPluginState>({
+        key: multiSelectPluginKey,
+        state: {
+          init: () => ({ active: false, selected: new Set<number>() }),
+          apply: (tr, prev) => {
+            const meta = tr.getMeta(multiSelectPluginKey) as MultiSelectPluginState | undefined;
+            if (meta) return meta;
+            return prev;
+          },
+        },
+        props: {
+          decorations: (state) => {
+            const st = multiSelectPluginKey.getState(state);
+            if (!st || !st.active) return DecorationSet.empty;
+            const units = flattenDocUnits(state.doc);
+            const decos: Decoration[] = [];
+            for (let idx = 0; idx < units.length; idx++) {
+              const u = units[idx];
+              const isSelected = st.selected.has(idx);
+              decos.push(
+                Decoration.node(u.pos, u.end, {
+                  class: isSelected
+                    ? "editor-unit-selectable editor-unit-selected"
+                    : "editor-unit-selectable",
+                  "data-select-unit-idx": String(idx),
+                  "data-unit-selected": isSelected ? "true" : "false",
+                }),
+              );
+            }
+            return DecorationSet.create(state.doc, decos);
+          },
         },
       }),
     ];

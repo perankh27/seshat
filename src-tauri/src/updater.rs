@@ -227,7 +227,9 @@ pub async fn check_app_update(app: &AppHandle) -> Result<AppUpdateInfo, String> 
     let update_available = is_newer_stable_version(&current_version, &latest_clean);
     let picked = pick_platform_asset(&release.assets);
 
+    #[cfg_attr(mobile, allow(unused_mut))]
     let mut can_auto_install = false;
+    #[cfg_attr(mobile, allow(unused_mut))]
     let mut auto_install_note: Option<String> = None;
 
     #[cfg(not(mobile))]
