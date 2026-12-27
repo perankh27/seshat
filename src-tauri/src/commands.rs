@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use seshat_core::db::SeshatDb;
 use seshat_core::import_anytype::{AnytypeImportInput, AnytypeImportResult, AnytypePreview};
+use seshat_core::import_bank::{BankImportInput, BankImportPreview, BankImportResult};
 use seshat_core::import_obsidian::{ObsidianImportInput, ObsidianImportResult, ObsidianPreview};
 use seshat_core::models::{
     AddAttachmentInput, AttachmentData, AttachmentMeta, CreateEntityInput, CreatePredicateInput,
@@ -553,6 +554,38 @@ pub async fn import_obsidian_vault(
 }
 
 #[tauri::command]
+pub async fn preview_bank_import(
+    state: State<'_, AppState>,
+    filename: String,
+    data_base64: String,
+) -> Result<BankImportPreview, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let bytes = seshat_core::util::base64_decode(&data_base64)
+            .map_err(|e| format!("Ungültige Dateidaten: {e}"))?;
+        let guard = db.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        seshat_core::import_bank::preview_bank_bytes(&guard, &filename, &bytes)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn import_bank_file(
+    state: State<'_, AppState>,
+    input: BankImportInput,
+) -> Result<BankImportResult, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        seshat_core::import_bank::import_bank_bytes(&guard, input).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker error: {e}"))?
+}
+
+#[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -751,11 +784,12 @@ pub async fn test_server_integration(
 pub async fn list_ai_models(
     state: State<'_, AppState>,
     draft: Option<serde_json::Value>,
+    target: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let cfg = lock_db(&state)?
         .get_sync_config()
         .map_err(|e| e.to_string())?;
-    sync_client::list_ai_models(&cfg, draft.as_ref()).await
+    sync_client::list_ai_models(&cfg, draft.as_ref(), target.as_deref()).await
 }
 
 #[tauri::command]

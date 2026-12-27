@@ -810,6 +810,12 @@ pub struct AssistantStatus {
     pub configured: bool,
     pub provider: String,
     pub model: String,
+    #[serde(default)]
+    pub sensitive_configured: bool,
+    #[serde(default)]
+    pub sensitive_provider: String,
+    #[serde(default)]
+    pub sensitive_model: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -826,6 +832,8 @@ pub struct AssistantChatRequest {
     pub locale: Option<String>,
     pub active_entity_id: Option<String>,
     pub active_entity_title: Option<String>,
+    #[serde(default)]
+    pub include_sensitive: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -845,6 +853,8 @@ pub struct AssistantChatResponse {
     pub model: String,
     pub actions: Vec<AssistantActionLog>,
     pub mutated: bool,
+    #[serde(default)]
+    pub sensitive_mode: bool,
 }
 
 pub async fn get_assistant_status(cfg: &SyncConfig) -> Result<AssistantStatus, String> {
@@ -855,6 +865,9 @@ pub async fn get_assistant_status(cfg: &SyncConfig) -> Result<AssistantStatus, S
             configured: false,
             provider: "gemini".to_string(),
             model: "gemini-3.5-flash-lite".to_string(),
+            sensitive_configured: false,
+            sensitive_provider: "ollama".to_string(),
+            sensitive_model: "qwen2.5:7b".to_string(),
         });
     }
     let endpoint = resolve_endpoint(cfg).await?;
@@ -874,6 +887,9 @@ pub async fn get_assistant_status(cfg: &SyncConfig) -> Result<AssistantStatus, S
             configured: false,
             provider: "gemini".to_string(),
             model: "gemini-3.5-flash-lite".to_string(),
+            sensitive_configured: false,
+            sensitive_provider: "ollama".to_string(),
+            sensitive_model: "qwen2.5:7b".to_string(),
         });
     }
     serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
@@ -888,7 +904,7 @@ pub async fn chat_with_assistant(
     if token.is_empty() {
         return Err("Kein Sync-Token konfiguriert.".into());
     }
-    let client = http_client(65)?;
+    let client = http_client(190)?;
     let url = format!("{endpoint}/api/v1/web/assistant/chat");
     let resp = client
         .post(&url)
@@ -973,12 +989,13 @@ pub async fn test_server_integration(
     if token.is_empty() {
         return Err("Kein Sync-Token konfiguriert.".into());
     }
-    let path = if kind == "ai" {
-        "/api/v1/web/settings/test-ai"
-    } else {
-        "/api/v1/web/settings/test-caldav"
+    let path = match kind {
+        "ai" => "/api/v1/web/settings/test-ai",
+        "sensitive_ai" => "/api/v1/web/settings/test-sensitive-ai",
+        _ => "/api/v1/web/settings/test-caldav",
     };
-    let client = http_client(30)?;
+    let timeout = if kind == "sensitive_ai" { 95 } else { 30 };
+    let client = http_client(timeout)?;
     let url = format!("{endpoint}{path}");
     let mut req = client.post(&url).bearer_auth(token);
     if let Some(payload) = draft {
@@ -999,14 +1016,20 @@ pub async fn test_server_integration(
 pub async fn list_ai_models(
     cfg: &SyncConfig,
     draft: Option<&serde_json::Value>,
+    target: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let endpoint = resolve_endpoint(cfg).await?;
     let token = cfg.token.trim();
     if token.is_empty() {
         return Err("Kein Sync-Token konfiguriert.".into());
     }
+    let path = if target == Some("sensitive") {
+        "/api/v1/web/settings/sensitive-ai-models"
+    } else {
+        "/api/v1/web/settings/ai-models"
+    };
     let client = http_client(25)?;
-    let url = format!("{endpoint}/api/v1/web/settings/ai-models");
+    let url = format!("{endpoint}{path}");
     let mut req = client.post(&url).bearer_auth(token);
     if let Some(payload) = draft {
         req = req.json(payload);

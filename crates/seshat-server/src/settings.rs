@@ -54,6 +54,8 @@ pub struct StoredServerSettings {
     #[serde(default)]
     pub ai: StoredAiSettings,
     #[serde(default)]
+    pub sensitive_ai: StoredAiSettings,
+    #[serde(default)]
     pub caldav: StoredCaldavSettings,
 }
 
@@ -93,6 +95,7 @@ pub struct UpdateCaldavSettingsInput {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateServerSettingsInput {
     pub ai: Option<UpdateAiSettingsInput>,
+    pub sensitive_ai: Option<UpdateAiSettingsInput>,
     pub caldav: Option<UpdateCaldavSettingsInput>,
 }
 
@@ -132,6 +135,7 @@ pub struct PublicCaldavSettings {
 #[serde(rename_all = "camelCase")]
 pub struct PublicServerSettings {
     pub ai: PublicAiSettings,
+    pub sensitive_ai: PublicAiSettings,
     pub caldav: PublicCaldavSettings,
 }
 
@@ -178,25 +182,32 @@ pub fn save_settings(path: &Path, settings: &StoredServerSettings) -> Result<(),
     Ok(())
 }
 
+fn apply_ai_update(target: &mut StoredAiSettings, ai: UpdateAiSettingsInput) {
+    if let Some(p) = ai.provider {
+        target.provider = p.trim().to_lowercase();
+    }
+    if ai.clear_api_key {
+        target.api_key.clear();
+    } else if let Some(key) = ai.api_key {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            target.api_key = trimmed.to_string();
+        }
+    }
+    if let Some(m) = ai.model {
+        target.model = m.trim().to_string();
+    }
+    if let Some(u) = ai.base_url {
+        target.base_url = u.trim().trim_end_matches('/').to_string();
+    }
+}
+
 pub fn apply_update(current: &mut StoredServerSettings, input: UpdateServerSettingsInput) {
     if let Some(ai) = input.ai {
-        if let Some(p) = ai.provider {
-            current.ai.provider = p.trim().to_lowercase();
-        }
-        if ai.clear_api_key {
-            current.ai.api_key.clear();
-        } else if let Some(key) = ai.api_key {
-            let trimmed = key.trim();
-            if !trimmed.is_empty() {
-                current.ai.api_key = trimmed.to_string();
-            }
-        }
-        if let Some(m) = ai.model {
-            current.ai.model = m.trim().to_string();
-        }
-        if let Some(u) = ai.base_url {
-            current.ai.base_url = u.trim().trim_end_matches('/').to_string();
-        }
+        apply_ai_update(&mut current.ai, ai);
+    }
+    if let Some(sai) = input.sensitive_ai {
+        apply_ai_update(&mut current.sensitive_ai, sai);
     }
 
     if let Some(cal) = input.caldav {

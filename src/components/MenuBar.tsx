@@ -50,6 +50,7 @@ interface MenuBarProps {
   onOpenExport: () => void;
   onOpenImport?: () => void;
   onOpenImportObsidian?: () => void;
+  onOpenImportBank?: () => void;
   onSyncJournalNextcloud?: () => void;
   onTriggerSync?: () => void;
   onOpenSync?: () => void;
@@ -85,6 +86,7 @@ export function MenuBar({
   onOpenExport,
   onOpenImport,
   onOpenImportObsidian,
+  onOpenImportBank,
   onSyncJournalNextcloud,
   onTriggerSync,
   onOpenSync,
@@ -182,6 +184,13 @@ export function MenuBar({
         : tx("Importieren (Obsidian / Markdown — nur Desktop)", "Import (Obsidian / Markdown — Desktop only)"),
       disabled: !onOpenImportObsidian,
       onSelect: () => onOpenImportObsidian?.(),
+    },
+    {
+      type: "item",
+      id: "import-bank",
+      label: tx("Importieren (Bankdaten CSV / CAMT)…", "Import (Bank CSV / CAMT)…"),
+      disabled: !onOpenImportBank,
+      onSelect: () => onOpenImportBank?.(),
     },
     {
       type: "item",

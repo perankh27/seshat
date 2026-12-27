@@ -9,8 +9,10 @@ import {
   AlertCircle,
   ExternalLink,
   Loader2,
+  Lock,
   RotateCcw,
   Send,
+  ShieldAlert,
   Sparkles,
   X,
   Zap,
@@ -32,10 +34,11 @@ interface UiMessage extends AssistantChatMessage {
 interface AssistantDrawerProps {
   open: boolean;
   status: AssistantStatus | null;
-  activeEntity?: { id: string; title: string; icon: string } | null;
+  activeEntity?: { id: string; title: string; icon: string; isSensitive?: boolean } | null;
   onClose: () => void;
   onSelectEntity: (entityId: string) => void;
   onWorkspaceMutated: () => Promise<void>;
+  onOpenSettings?: () => void;
 }
 
 function renderInlineMarkdown(text: string): ReactNode[] {
@@ -150,13 +153,21 @@ export function AssistantDrawer({
   onClose,
   onSelectEntity,
   onWorkspaceMutated,
+  onOpenSettings,
 }: AssistantDrawerProps) {
   const { locale, tx } = useI18n();
-  const [messages, setMessages] = useState<UiMessage[]>([]);
+  // Strictly separate chat histories between Standard and Sensitive mode so no sensitive message
+  // can ever accidentally leak into a subsequent Standard/Cloud LLM turn!
+  const [standardMessages, setStandardMessages] = useState<UiMessage[]>([]);
+  const [sensitiveMessages, setSensitiveMessages] = useState<UiMessage[]>([]);
+  const [sensitiveMode, setSensitiveMode] = useState(false);
   const [input, setInput] = useState("");
   const [useContext, setUseContext] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const messages = sensitiveMode ? sensitiveMessages : standardMessages;
+  const setMessages = sensitiveMode ? setSensitiveMessages : setStandardMessages;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -187,44 +198,57 @@ export function AssistantDrawer({
 
   if (!open) return null;
 
-  const isConfigured = Boolean(status?.configured);
+  const standardConfigured = Boolean(status?.configured);
+  const sensitiveConfigured = Boolean(status?.sensitiveConfigured);
+  const isConfigured = sensitiveMode ? sensitiveConfigured : standardConfigured;
+  const activeEntityBlocked = Boolean(activeEntity?.isSensitive && !sensitiveMode);
 
-  const starterPrompts = activeEntity
+  const starterPrompts = sensitiveMode
     ? [
-        tx("Fasse dieses Objekt kurz zusammen", "Summarize this object"),
-        tx("Welche Eigenschaften & Facts hat es?", "Show its properties & facts"),
-        tx("Was steht heute im Journal an?", "What's in today's journal?"),
+        tx("Ausgaben diesen Monat nach Kategorie auswerten", "Analyze this month's spending by category"),
+        tx("Vergleiche Einnahmen und Ausgaben pro Monat", "Compare monthly income and expenses"),
+        tx("Zeige die größten Ausgaben (Überweisungen)", "Show largest expenses (bank transfers)"),
       ]
-    : [
-        tx("Was steht heute im Journal an?", "What's in today's journal?"),
-        tx("Zeige meine letzten Messwerte", "Show my latest measurements"),
-        tx("Welche Typen gibt es im Workspace?", "Which types exist in my workspace?"),
-      ];
+    : activeEntity && !activeEntityBlocked
+      ? [
+          tx("Fasse dieses Objekt kurz zusammen", "Summarize this object"),
+          tx("Welche Eigenschaften & Facts hat es?", "Show its properties & facts"),
+          tx("Was steht heute im Journal an?", "What's in today's journal?"),
+        ]
+      : [
+          tx("Was steht heute im Journal an?", "What's in today's journal?"),
+          tx("Zeige meine letzten Messwerte", "Show my latest measurements"),
+          tx("Welche Typen gibt es im Workspace?", "Which types exist in my workspace?"),
+        ];
 
   const handleSend = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
     if (!text || sending || !isConfigured) return;
 
+    const targetSensitive = sensitiveMode;
+    const setTargetMessages = targetSensitive ? setSensitiveMessages : setStandardMessages;
     const userMsg: UiMessage = {
       id: `u-${Date.now()}`,
       role: "user",
       text,
     };
     const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
+    setTargetMessages(nextHistory);
     setInput("");
     setError(null);
     setSending(true);
 
     try {
+      const shareContext = Boolean(useContext && activeEntity && !activeEntityBlocked);
       const res = await api.chatWithAssistant({
         messages: nextHistory.slice(-16).map((m) => ({ role: m.role, text: m.text })),
         locale,
-        activeEntityId: useContext && activeEntity ? activeEntity.id : null,
-        activeEntityTitle: useContext && activeEntity ? activeEntity.title : null,
+        activeEntityId: shareContext && activeEntity ? activeEntity.id : null,
+        activeEntityTitle: shareContext && activeEntity ? activeEntity.title : null,
+        includeSensitive: targetSensitive,
       });
 
-      setMessages((prev) => [
+      setTargetMessages((prev) => [
         ...prev,
         {
           id: `a-${Date.now()}`,
@@ -269,11 +293,23 @@ export function AssistantDrawer({
       >
         <header className="assistant-header">
           <div className="assistant-header-title">
-            <Sparkles size={17} className="assistant-sparkle-icon" />
+            {sensitiveMode ? (
+              <Lock size={17} style={{ color: "#ef4444" }} />
+            ) : (
+              <Sparkles size={17} className="assistant-sparkle-icon" />
+            )}
             <div>
-              <div className="assistant-title-text">{tx("Seshat Assistent", "Seshat Assistant")}</div>
+              <div className="assistant-title-text">
+                {sensitiveMode
+                  ? tx("Sensible Daten (Privat)", "Sensitive Data (Private)")
+                  : tx("Seshat Assistent", "Seshat Assistant")}
+              </div>
               <div className="assistant-subtitle">
-                {status?.model || "gemini-3.5-flash-lite"}
+                {sensitiveMode
+                  ? sensitiveConfigured
+                    ? `${status?.sensitiveProvider || "ollama"} · ${status?.sensitiveModel || "qwen2.5:7b"}`
+                    : tx("Lokales Modell nicht eingerichtet", "Local model not configured")
+                  : status?.model || "gemini-3.5-flash-lite"}
               </div>
             </div>
           </div>
@@ -305,7 +341,92 @@ export function AssistantDrawer({
           </div>
         </header>
 
-        {activeEntity && isConfigured && (
+        <div
+          className="assistant-mode-bar"
+          style={{
+            display: "flex",
+            gap: "0.35rem",
+            padding: "0.45rem 0.75rem",
+            borderBottom: "1px solid var(--border)",
+            background: "var(--surface-2)",
+          }}
+        >
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={sending}
+            onClick={() => {
+              setSensitiveMode(false);
+              setError(null);
+            }}
+            style={{
+              flex: 1,
+              justifyContent: "center",
+              background: !sensitiveMode ? "var(--accent-soft)" : "transparent",
+              borderColor: !sensitiveMode ? "var(--accent)" : "var(--border)",
+              fontWeight: !sensitiveMode ? 650 : 500,
+            }}
+          >
+            <Sparkles size={13} />
+            <span>{tx("Standard", "Standard")}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={sending}
+            onClick={() => {
+              setSensitiveMode(true);
+              setError(null);
+            }}
+            style={{
+              flex: 1,
+              justifyContent: "center",
+              background: sensitiveMode ? "rgba(239, 68, 68, 0.14)" : "transparent",
+              borderColor: sensitiveMode ? "#ef4444" : "var(--border)",
+              color: sensitiveMode ? "#ef4444" : undefined,
+              fontWeight: sensitiveMode ? 650 : 500,
+            }}
+          >
+            <Lock size={13} />
+            <span>{tx("Sensible Daten", "Sensitive Data")}</span>
+          </button>
+        </div>
+
+        {activeEntity && activeEntityBlocked && (
+          <div
+            className="assistant-context-bar"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "0.5rem",
+              fontSize: "0.78rem",
+              color: "#ef4444",
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
+              <ShieldAlert size={14} />
+              <span>
+                {tx(
+                  "Aktuelles Objekt ist sensibel (für Standard-KI gesperrt).",
+                  "Current object is sensitive (blocked from standard AI).",
+                )}
+              </span>
+            </span>
+            {sensitiveConfigured && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setSensitiveMode(true)}
+              >
+                <Lock size={12} />
+                <span>{tx("Lokal öffnen", "Switch to local")}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {activeEntity && !activeEntityBlocked && isConfigured && (
           <div className="assistant-context-bar">
             <button
               type="button"
@@ -329,22 +450,65 @@ export function AssistantDrawer({
         <div ref={scrollRef} className="assistant-messages">
           {!isConfigured ? (
             <div className="assistant-unconfigured">
-              <Sparkles size={24} className="assistant-sparkle-icon" />
-              <strong>{tx("Gemini API noch nicht eingerichtet", "Gemini API not configured yet")}</strong>
-              <p>
-                {tx(
-                  "Trage deinen GEMINI_API_KEY in der Server-Konfiguration (seshat.env) ein und starte seshat-server neu. Danach kannst du auf Desktop, Android und iPhone direkt mit deinem Workspace chatten.",
-                  "Add GEMINI_API_KEY to your server configuration (seshat.env) and restart seshat-server. You can then chat with your workspace on Desktop, Android, and iPhone.",
-                )}
-              </p>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => api.openExternalUrl("https://aistudio.google.com/apikey")}
-              >
-                <ExternalLink size={13} />
-                <span>{tx("Gemini API-Key holen", "Get Gemini API key")}</span>
-              </button>
+              {sensitiveMode ? (
+                <>
+                  <Lock size={24} style={{ color: "#ef4444" }} />
+                  <strong>{tx("Lokale KI für sensible Daten nicht eingerichtet", "Local AI for sensitive data not configured")}</strong>
+                  <p>
+                    {tx(
+                      "Richte unter Einstellungen → Sensible Daten (KI) dein lokales Modell ein (z. B. Ollama unter http://ollama:11434/v1 mit qwen2.5:7b). Aus Datenschutzgründen greift die Standard-KI niemals auf sensible Daten zu.",
+                      "Configure your local model under Settings → Sensitive Data (AI) (e.g. Ollama at http://ollama:11434/v1 with qwen2.5:7b). For privacy, the standard AI never accesses sensitive data.",
+                    )}
+                  </p>
+                  {onOpenSettings && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        onClose();
+                        onOpenSettings();
+                      }}
+                    >
+                      <Lock size={13} />
+                      <span>{tx("Einstellungen öffnen", "Open settings")}</span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Sparkles size={24} className="assistant-sparkle-icon" />
+                  <strong>{tx("KI-Assistent noch nicht eingerichtet", "AI Assistant not configured yet")}</strong>
+                  <p>
+                    {tx(
+                      "Konfiguriere einen KI-Anbieter unter Einstellungen → KI-Assistent (oder GEMINI_API_KEY in seshat.env), um direkt mit deinem Workspace zu chatten.",
+                      "Configure an AI provider under Settings → AI Assistant (or GEMINI_API_KEY in seshat.env) to chat directly with your workspace.",
+                    )}
+                  </p>
+                  <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", justifyContent: "center" }}>
+                    {onOpenSettings && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => {
+                          onClose();
+                          onOpenSettings();
+                        }}
+                      >
+                        <Sparkles size={13} />
+                        <span>{tx("Einstellungen öffnen", "Open settings")}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => api.openExternalUrl("https://aistudio.google.com/apikey")}
+                    >
+                      <ExternalLink size={13} />
+                      <span>{tx("Gemini API-Key holen", "Get Gemini API key")}</span>
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           ) : messages.length === 0 ? (
             <div className="assistant-empty">

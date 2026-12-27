@@ -419,6 +419,9 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         supersedes_fact_id: None,
     })?;
 
+    // Ensure built-in system predicates (e.g. "Sensible Daten") exist
+    let _ = db.ensure_sensitive_data_predicate()?;
+
     Ok(())
 }
 

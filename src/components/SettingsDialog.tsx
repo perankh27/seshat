@@ -4,6 +4,7 @@ import {
   Calendar,
   Check,
   Loader2,
+  Lock,
   PlugZap,
   RefreshCw,
   Sparkles,
@@ -25,7 +26,7 @@ interface SettingsDialogProps {
   onSaved?: () => void;
 }
 
-type SettingsTab = "ai" | "caldav";
+type SettingsTab = "ai" | "sensitive_ai" | "caldav";
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
 
@@ -91,13 +92,15 @@ const AI_PROVIDER_PRESETS: Record<
   ollama: {
     labelDe: "Ollama (lokal & privat)",
     labelEn: "Ollama (local & private)",
-    defaultModel: "llama3.2",
+    defaultModel: "qwen2.5:7b",
     defaultBaseUrl: "http://localhost:11434/v1",
     needsKey: false,
     showBaseUrl: true,
     models: [
+      { id: "qwen2.5:7b", label: "Qwen 2.5 7B (Empfohlen · starkes Deutsch & Tools)" },
+      { id: "qwen3:8b", label: "Qwen 3 8B" },
+      { id: "qwen3:4b", label: "Qwen 3 4B (sehr schnell auf CPU)" },
       { id: "llama3.2", label: "Llama 3.2" },
-      { id: "qwen2.5", label: "Qwen 2.5" },
       { id: "gemma3", label: "Gemma 3" },
       { id: "mistral", label: "Mistral" },
     ],
@@ -131,13 +134,13 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
   const [tab, setTab] = useState<SettingsTab>("ai");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState<"ai" | "caldav" | null>(null);
+  const [testing, setTesting] = useState<"ai" | "sensitive_ai" | "caldav" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<IntegrationTestResult | null>(null);
   const [loaded, setLoaded] = useState<PublicServerSettings | null>(null);
 
-  // AI fields
+  // Standard AI fields
   const [aiProvider, setAiProvider] = useState("gemini");
   const [aiModel, setAiModel] = useState("");
   const [aiBaseUrl, setAiBaseUrl] = useState("");
@@ -146,6 +149,17 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
   const [liveModels, setLiveModels] = useState<AiModelOption[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
   const [customModelMode, setCustomModelMode] = useState(false);
+
+  // Sensitive-Data AI fields (local/private model)
+  const [sensEnabled, setSensEnabled] = useState(false);
+  const [sensProvider, setSensProvider] = useState("ollama");
+  const [sensModel, setSensModel] = useState("qwen2.5:7b");
+  const [sensBaseUrl, setSensBaseUrl] = useState("http://localhost:11434/v1");
+  const [sensApiKey, setSensApiKey] = useState("");
+  const [clearSensKey, setClearSensKey] = useState(false);
+  const [sensLiveModels, setSensLiveModels] = useState<AiModelOption[]>([]);
+  const [loadingSensModels, setLoadingSensModels] = useState(false);
+  const [sensCustomModelMode, setSensCustomModelMode] = useState(false);
 
   // CalDAV fields
   const [calMode, setCalMode] = useState<"nextcloud" | "custom">("nextcloud");
@@ -171,6 +185,14 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     setAiBaseUrl(data.ai.baseUrl || "");
     setAiApiKey("");
     setClearAiKey(false);
+
+    const sAi = data.sensitiveAi;
+    setSensEnabled(Boolean(sAi?.configured));
+    setSensProvider(sAi?.provider && sAi.provider !== "none" ? sAi.provider : "ollama");
+    setSensModel(sAi?.model || "qwen2.5:7b");
+    setSensBaseUrl(sAi?.baseUrl || "http://localhost:11434/v1");
+    setSensApiKey("");
+    setClearSensKey(false);
 
     setCalMode(data.caldav.mode === "custom" ? "custom" : "nextcloud");
     setCalBaseUrl(data.caldav.baseUrl || "");
@@ -216,6 +238,18 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     setTestResult(null);
   };
 
+  const handleSensProviderChange = (nextProvider: string) => {
+    setSensProvider(nextProvider);
+    setSensLiveModels([]);
+    setSensCustomModelMode(nextProvider === "custom");
+    const preset = AI_PROVIDER_PRESETS[nextProvider];
+    if (preset) {
+      setSensModel(preset.defaultModel);
+      setSensBaseUrl(preset.defaultBaseUrl);
+    }
+    setTestResult(null);
+  };
+
   const buildDraftPayload = (): UpdateServerSettingsInput => {
     const intervalNum = Math.max(30, Number.parseInt(calSyncInterval, 10) || 900);
     return {
@@ -226,6 +260,20 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
         apiKey: aiApiKey.trim() || undefined,
         clearApiKey: clearAiKey,
       },
+      sensitiveAi: sensEnabled
+        ? {
+            provider: sensProvider,
+            model: sensModel.trim(),
+            baseUrl: sensBaseUrl.trim(),
+            apiKey: sensApiKey.trim() || undefined,
+            clearApiKey: clearSensKey,
+          }
+        : {
+            provider: "none",
+            model: "",
+            baseUrl: "",
+            clearApiKey: true,
+          },
       caldav: {
         mode: calMode,
         baseUrl: calBaseUrl.trim(),
@@ -265,7 +313,7 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     }
   };
 
-  const handleTest = async (kind: "ai" | "caldav") => {
+  const handleTest = async (kind: "ai" | "sensitive_ai" | "caldav") => {
     setTesting(kind);
     setError(null);
     setTestResult(null);
@@ -282,12 +330,39 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     }
   };
 
-  const handleFetchModels = async () => {
+  const handleFetchModels = async (target: "standard" | "sensitive" = "standard") => {
+    if (target === "sensitive") {
+      if (loadingSensModels) return;
+      setLoadingSensModels(true);
+      setError(null);
+      try {
+        const draft = buildDraftPayload();
+        // Allow fetching models even before toggling saved state
+        draft.sensitiveAi = {
+          provider: sensProvider,
+          model: sensModel.trim(),
+          baseUrl: sensBaseUrl.trim(),
+          apiKey: sensApiKey.trim() || undefined,
+          clearApiKey: clearSensKey,
+        };
+        const models = await api.listAiModels(draft, "sensitive");
+        setSensLiveModels(models);
+        if (models.length > 0 && sensCustomModelMode && models.some((m) => m.id === sensModel.trim())) {
+          setSensCustomModelMode(false);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoadingSensModels(false);
+      }
+      return;
+    }
+
     if (loadingModels) return;
     setLoadingModels(true);
     setError(null);
     try {
-      const models = await api.listAiModels(buildDraftPayload());
+      const models = await api.listAiModels(buildDraftPayload(), "standard");
       setLiveModels(models);
       if (models.length > 0 && customModelMode && models.some((m) => m.id === aiModel.trim())) {
         setCustomModelMode(false);
@@ -300,6 +375,7 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
   };
 
   const activePreset = AI_PROVIDER_PRESETS[aiProvider] ?? AI_PROVIDER_PRESETS.gemini;
+  const activeSensPreset = AI_PROVIDER_PRESETS[sensProvider] ?? AI_PROVIDER_PRESETS.ollama;
 
   const modelOptions = useMemo(() => {
     const merged: AiModelOption[] = [];
@@ -319,11 +395,35 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     return merged;
   }, [activePreset.models, liveModels]);
 
+  const sensModelOptions = useMemo(() => {
+    const merged: AiModelOption[] = [];
+    const seen = new Set<string>();
+    for (const m of activeSensPreset.models) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        merged.push(m);
+      }
+    }
+    for (const m of sensLiveModels) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        merged.push(m);
+      }
+    }
+    return merged;
+  }, [activeSensPreset.models, sensLiveModels]);
+
   const trimmedModel = aiModel.trim();
   const isModelInOptions =
     trimmedModel === "" || modelOptions.some((m) => m.id === trimmedModel);
   const showCustomModelInput =
     customModelMode || modelOptions.length === 0 || !isModelInOptions;
+
+  const trimmedSensModel = sensModel.trim();
+  const isSensModelInOptions =
+    trimmedSensModel === "" || sensModelOptions.some((m) => m.id === trimmedSensModel);
+  const showSensCustomModelInput =
+    sensCustomModelMode || sensModelOptions.length === 0 || !isSensModelInOptions;
 
   return (
     <ModalDialog
@@ -348,6 +448,21 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
               <Sparkles size={15} />
               <span>{tx("KI-Assistent", "AI Assistant")}</span>
               {loaded?.ai.configured && <span className="entity-tab-count">✓</span>}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "sensitive_ai"}
+              className="entity-tab"
+              data-active={tab === "sensitive_ai"}
+              onClick={() => {
+                setTab("sensitive_ai");
+                setTestResult(null);
+              }}
+            >
+              <Lock size={14} />
+              <span>{tx("Sensible Daten (KI)", "Sensitive Data (AI)")}</span>
+              {loaded?.sensitiveAi?.configured && <span className="entity-tab-count">✓</span>}
             </button>
             <button
               type="button"
@@ -419,7 +534,7 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
                     type="button"
                     className="link-btn"
                     disabled={loadingModels}
-                    onClick={handleFetchModels}
+                    onClick={() => handleFetchModels("standard")}
                     title={tx(
                       "Verfügbare Modelle live vom Anbieter laden",
                       "Load available models live from provider",
@@ -554,10 +669,195 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
 
               <div className="field field-full" style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
                 {tx(
-                  "Alle 10 Seshat-Tools (Suche, Objekte, Notizen, Facts, Journal, Kalender) funktionieren mit jedem gewählten Anbieter. Speichern wirkt sofort ohne Server-Neustart.",
-                  "All 10 Seshat tools (search, objects, notes, facts, journal, calendar) work with any provider. Changes take effect immediately without restarting the server.",
+                  "Datenschutz-Schranke: Dieser Standard-Assistent hat keinen Zugriff auf Objekte mit der Systemeigenschaft „🔒 Sensible Daten“ (z. B. Banküberweisungen). Für sensible Daten kannst du im Tab „Sensible Daten (KI)“ ein lokales Modell (Ollama) einrichten.",
+                  "Privacy guard: This standard assistant cannot access objects marked with the '🔒 Sensible Daten' system property (such as bank transfers). Configure a local model (Ollama) in the 'Sensitive Data (AI)' tab for private analysis.",
                 )}
               </div>
+            </div>
+          ) : tab === "sensitive_ai" ? (
+            <div className="form-grid">
+              <div className="field field-full">
+                <label style={{ display: "flex", alignItems: "center", gap: "0.5rem", cursor: "pointer", fontWeight: 600 }}>
+                  <input
+                    type="checkbox"
+                    checked={sensEnabled}
+                    onChange={(e) => {
+                      setSensEnabled(e.target.checked);
+                      setTestResult(null);
+                    }}
+                  />
+                  <Lock size={14} style={{ color: "#ef4444" }} />
+                  <span>
+                    {tx(
+                      "Eigenes KI-Modell für „Sensible Daten“ aktivieren (z. B. lokales Ollama)",
+                      "Enable dedicated AI model for 'Sensible Daten' (e.g. local Ollama)",
+                    )}
+                  </span>
+                </label>
+                <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginBlockStart: "0.3rem" }}>
+                  {tx(
+                    "Nur dieses Modell darf Objekte mit der Systemeigenschaft „🔒 Sensible Daten“ (Bankkonten, Überweisungen, Verträge etc.) lesen, auswerten und per KI-OCR verarbeiten. Es erfolgt niemals ein automatischer Fallback auf das Standard-/Cloud-Modell.",
+                    "Only this model may read, analyze, and OCR objects marked with '🔒 Sensible Daten' (bank accounts, transfers, contracts, etc.). Seshat never falls back to the standard/cloud model.",
+                  )}
+                </div>
+              </div>
+
+              {sensEnabled && (
+                <>
+                  <div className="field field-full">
+                    <label htmlFor="set-sai-provider">{tx("KI-Anbieter für sensible Daten", "Sensitive Data AI Provider")}</label>
+                    <select
+                      id="set-sai-provider"
+                      className="select"
+                      value={sensProvider}
+                      onChange={(e) => handleSensProviderChange(e.target.value)}
+                    >
+                      {Object.entries(AI_PROVIDER_PRESETS).map(([id, preset]) => (
+                        <option key={id} value={id}>
+                          {tx(preset.labelDe, preset.labelEn)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="field">
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem" }}>
+                      <label htmlFor="set-sai-model">{tx("Modell", "Model")}</label>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        disabled={loadingSensModels}
+                        onClick={() => handleFetchModels("sensitive")}
+                        title={tx("Installierte Modelle live von Ollama/Anbieter laden", "Load installed models live")}
+                        style={{ display: "inline-flex", alignItems: "center", gap: "0.25rem", fontSize: "0.75rem" }}
+                      >
+                        <RefreshCw size={12} className={loadingSensModels ? "spin" : undefined} />
+                        <span>
+                          {loadingSensModels
+                            ? tx("Lädt…", "Loading…")
+                            : sensLiveModels.length > 0
+                              ? tx(`Geladen (${sensModelOptions.length})`, `Loaded (${sensModelOptions.length})`)
+                              : tx("Live-Liste laden", "Load live list")}
+                        </span>
+                      </button>
+                    </div>
+                    {showSensCustomModelInput ? (
+                      <div style={{ display: "flex", gap: "0.35rem" }}>
+                        <input
+                          id="set-sai-model"
+                          className="input"
+                          style={{ flex: 1, minInlineSize: 0 }}
+                          value={sensModel}
+                          onChange={(e) => {
+                            setSensModel(e.target.value);
+                            setTestResult(null);
+                          }}
+                          placeholder={activeSensPreset.defaultModel}
+                        />
+                        {sensModelOptions.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => {
+                              setSensCustomModelMode(false);
+                              if (!sensModelOptions.some((m) => m.id === sensModel.trim())) {
+                                setSensModel(sensModelOptions[0].id);
+                                setTestResult(null);
+                              }
+                            }}
+                          >
+                            {tx("Liste", "List")}
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <select
+                        id="set-sai-model"
+                        className="select"
+                        value={trimmedSensModel || activeSensPreset.defaultModel}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          if (next === CUSTOM_MODEL_SENTINEL) {
+                            setSensCustomModelMode(true);
+                            return;
+                          }
+                          setSensModel(next);
+                          setTestResult(null);
+                        }}
+                      >
+                        {sensModelOptions.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
+                          </option>
+                        ))}
+                        <option value={CUSTOM_MODEL_SENTINEL}>
+                          {tx("✏️ Eigenes Modell eingeben…", "✏️ Enter custom model…")}
+                        </option>
+                      </select>
+                    )}
+                  </div>
+
+                  <div className="field">
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <label htmlFor="set-sai-key">
+                        {activeSensPreset.needsKey
+                          ? tx("API-Key", "API Key")
+                          : tx("API-Key (für Ollama leer lassen)", "API Key (leave empty for Ollama)")}
+                      </label>
+                      {loaded?.sensitiveAi?.hasApiKey && !clearSensKey && (
+                        <span className="mode-badge">{tx("Gespeichert ✓", "Saved ✓")}</span>
+                      )}
+                    </div>
+                    <input
+                      id="set-sai-key"
+                      className="input"
+                      type="password"
+                      autoComplete="new-password"
+                      value={sensApiKey}
+                      onChange={(e) => {
+                        setSensApiKey(e.target.value);
+                        setClearSensKey(false);
+                      }}
+                      placeholder={
+                        loaded?.sensitiveAi?.hasApiKey && !clearSensKey
+                          ? tx("Leer lassen zum Beibehalten…", "Leave empty to keep existing…")
+                          : tx("Optional…", "Optional…")
+                      }
+                    />
+                    {loaded?.sensitiveAi?.hasApiKey && (
+                      <button
+                        type="button"
+                        className="new-ent-inline-link"
+                        style={{ marginBlockStart: "0.2rem", alignSelf: "flex-start" }}
+                        onClick={() => {
+                          setClearSensKey((v) => !v);
+                          setSensApiKey("");
+                        }}
+                      >
+                        <Trash2 size={11} />
+                        <span>
+                          {clearSensKey
+                            ? tx("Key wird beim Speichern entfernt", "Key will be cleared on save")
+                            : tx("Gespeicherten Key entfernen", "Clear saved key")}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  {activeSensPreset.showBaseUrl && (
+                    <div className="field field-full">
+                      <label htmlFor="set-sai-baseurl">{tx("Ollama / API Base-URL", "Ollama / API Base URL")}</label>
+                      <input
+                        id="set-sai-baseurl"
+                        className="input"
+                        value={sensBaseUrl}
+                        onChange={(e) => setSensBaseUrl(e.target.value)}
+                        placeholder="http://localhost:11434/v1"
+                      />
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           ) : (
             <div className="form-grid">

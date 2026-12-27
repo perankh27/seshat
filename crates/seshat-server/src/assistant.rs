@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use chrono::{Datelike, Local, NaiveDate};
@@ -17,7 +17,7 @@ use crate::ServerState;
 const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
 const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-mini";
 const DEFAULT_OPENROUTER_MODEL: &str = "google/gemini-2.5-flash";
-const DEFAULT_OLLAMA_MODEL: &str = "llama3.2";
+const DEFAULT_OLLAMA_MODEL: &str = "qwen2.5:7b";
 const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-4-20250514";
 const MAX_TOOL_ROUNDS: usize = 6;
 
@@ -223,6 +223,159 @@ impl AssistantConfig {
         let guard = state.settings.lock().ok()?;
         Self::resolve(&guard)
     }
+
+    /// Resolves the dedicated AI configuration for "Sensible Daten" (typically local Ollama).
+    /// NEVER falls back to the standard/cloud AI configuration (fail-closed!).
+    pub fn from_env_sensitive() -> Option<Self> {
+        let provider_id = env_non_empty(&["SESHAT_SENSITIVE_AI_PROVIDER"])
+            .map(|s| s.to_lowercase())
+            .or_else(|| {
+                if env_non_empty(&["SESHAT_SENSITIVE_AI_BASE_URL", "SESHAT_SENSITIVE_AI_MODEL"])
+                    .is_some()
+                {
+                    Some("ollama".to_string())
+                } else {
+                    None
+                }
+            })?;
+        let kind = provider_kind(&provider_id);
+        let api_key = env_non_empty(&["SESHAT_SENSITIVE_AI_API_KEY"]).unwrap_or_default();
+        let base_url = env_non_empty(&["SESHAT_SENSITIVE_AI_BASE_URL"])
+            .map(|s| s.trim_end_matches('/').to_string())
+            .unwrap_or_else(|| default_base_url_for_provider(&provider_id).to_string());
+        let model = env_non_empty(&["SESHAT_SENSITIVE_AI_MODEL"])
+            .unwrap_or_else(|| default_model_for_provider(&provider_id).to_string());
+
+        let requires_key = !matches!(provider_id.as_str(), "ollama" | "custom");
+        if requires_key && api_key.is_empty() {
+            return None;
+        }
+        if kind == AiProviderKind::OpenAiCompatible && base_url.is_empty() {
+            return None;
+        }
+        Some(Self {
+            provider_id,
+            kind,
+            api_key,
+            model,
+            base_url,
+            source: "env".to_string(),
+        })
+    }
+
+    pub fn resolve_sensitive(stored: &StoredServerSettings) -> Option<Self> {
+        let env_cfg = Self::from_env_sensitive();
+        let ui = &stored.sensitive_ai;
+        let has_ui_override = !ui.provider.is_empty()
+            || !ui.api_key.is_empty()
+            || !ui.model.is_empty()
+            || !ui.base_url.is_empty();
+
+        if !has_ui_override {
+            return env_cfg;
+        }
+
+        let provider_id = if !ui.provider.is_empty() {
+            ui.provider.clone()
+        } else if let Some(ref e) = env_cfg {
+            e.provider_id.clone()
+        } else {
+            "ollama".to_string()
+        };
+        if provider_id == "none" || provider_id == "disabled" {
+            return None;
+        }
+        let kind = provider_kind(&provider_id);
+        let api_key = if !ui.api_key.is_empty() {
+            ui.api_key.clone()
+        } else if let Some(ref e) = env_cfg {
+            if e.provider_id == provider_id {
+                e.api_key.clone()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        let base_url = if !ui.base_url.is_empty() {
+            ui.base_url.trim_end_matches('/').to_string()
+        } else if let Some(ref e) = env_cfg {
+            if e.provider_id == provider_id && !e.base_url.is_empty() {
+                e.base_url.clone()
+            } else {
+                default_base_url_for_provider(&provider_id).to_string()
+            }
+        } else {
+            default_base_url_for_provider(&provider_id).to_string()
+        };
+        let model = if !ui.model.is_empty() {
+            ui.model.clone()
+        } else if let Some(ref e) = env_cfg {
+            if e.provider_id == provider_id && !e.model.is_empty() {
+                e.model.clone()
+            } else {
+                default_model_for_provider(&provider_id).to_string()
+            }
+        } else {
+            default_model_for_provider(&provider_id).to_string()
+        };
+
+        let requires_key = !matches!(provider_id.as_str(), "ollama" | "custom");
+        if requires_key && api_key.is_empty() {
+            return None;
+        }
+        if kind == AiProviderKind::OpenAiCompatible && base_url.is_empty() {
+            return None;
+        }
+        Some(Self {
+            provider_id,
+            kind,
+            api_key,
+            model,
+            base_url,
+            source: "ui".to_string(),
+        })
+    }
+
+    pub fn resolve_sensitive_from_state(state: &ServerState) -> Option<Self> {
+        let guard = state.settings.lock().ok()?;
+        Self::resolve_sensitive(&guard)
+    }
+}
+
+pub fn public_sensitive_ai_settings(stored: &StoredServerSettings) -> PublicAiSettings {
+    if let Some(cfg) = AssistantConfig::resolve_sensitive(stored) {
+        return PublicAiSettings {
+            provider: cfg.provider_id,
+            model: cfg.model,
+            base_url: cfg.base_url,
+            has_api_key: !cfg.api_key.is_empty(),
+            configured: true,
+            source: cfg.source,
+        };
+    }
+    let ui = &stored.sensitive_ai;
+    let provider = if !ui.provider.is_empty() {
+        ui.provider.clone()
+    } else {
+        "ollama".to_string()
+    };
+    PublicAiSettings {
+        provider: provider.clone(),
+        model: if !ui.model.is_empty() {
+            ui.model.clone()
+        } else {
+            default_model_for_provider(&provider).to_string()
+        },
+        base_url: if !ui.base_url.is_empty() {
+            ui.base_url.clone()
+        } else {
+            "http://localhost:11434/v1".to_string()
+        },
+        has_api_key: !ui.api_key.is_empty(),
+        configured: false,
+        source: "none".to_string(),
+    }
 }
 
 pub fn public_ai_settings(stored: &StoredServerSettings) -> PublicAiSettings {
@@ -266,6 +419,12 @@ pub struct AssistantStatus {
     pub configured: bool,
     pub provider: String,
     pub model: String,
+    #[serde(default)]
+    pub sensitive_configured: bool,
+    #[serde(default)]
+    pub sensitive_provider: String,
+    #[serde(default)]
+    pub sensitive_model: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -285,6 +444,11 @@ pub struct AssistantChatRequest {
     pub active_entity_id: Option<String>,
     #[serde(default)]
     pub active_entity_title: Option<String>,
+    /// When true, uses the dedicated Sensitive-Data AI model (e.g. local Ollama) and allows
+    /// access to objects marked with the system property "Sensible Daten".
+    /// When false (default), sensitive objects are strictly blocked across all tools & context.
+    #[serde(default)]
+    pub include_sensitive: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -306,20 +470,29 @@ pub struct AssistantChatResponse {
     pub model: String,
     pub actions: Vec<AssistantActionLog>,
     pub mutated: bool,
+    #[serde(default)]
+    pub sensitive_mode: bool,
 }
 
-pub fn get_status(cfg: Option<&AssistantConfig>) -> AssistantStatus {
-    match cfg {
-        Some(c) => AssistantStatus {
-            configured: true,
-            provider: c.provider_id.clone(),
-            model: c.model.clone(),
-        },
-        None => AssistantStatus {
-            configured: false,
-            provider: "gemini".to_string(),
-            model: DEFAULT_GEMINI_MODEL.to_string(),
-        },
+pub fn get_status(
+    cfg: Option<&AssistantConfig>,
+    sensitive_cfg: Option<&AssistantConfig>,
+) -> AssistantStatus {
+    let (configured, provider, model) = match cfg {
+        Some(c) => (true, c.provider_id.clone(), c.model.clone()),
+        None => (false, "gemini".to_string(), DEFAULT_GEMINI_MODEL.to_string()),
+    };
+    let (sensitive_configured, sensitive_provider, sensitive_model) = match sensitive_cfg {
+        Some(c) => (true, c.provider_id.clone(), c.model.clone()),
+        None => (false, "ollama".to_string(), DEFAULT_OLLAMA_MODEL.to_string()),
+    };
+    AssistantStatus {
+        configured,
+        provider,
+        model,
+        sensitive_configured,
+        sensitive_provider,
+        sensitive_model,
     }
 }
 
@@ -499,6 +672,26 @@ fn gemini_tool_declarations() -> JsonValue {
                 }
             },
             {
+                "name": "query_type_facts",
+                "description": "Query and accurately aggregate structured objects of a given type (especially 'Überweisung' / bank transfers, orders, or expenses). Computes exact sums, income/expense totals, averages, and optional grouping by month, category, or counterparty directly in SQLite. Always use this tool for financial totals, monthly comparisons, or spending analysis instead of adding numbers manually.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "type_name": { "type": "STRING", "description": "Object type name, e.g. 'Überweisung' or 'Konto'." },
+                        "from": { "type": "STRING", "description": "Optional start date YYYY-MM-DD (inclusive)." },
+                        "to": { "type": "STRING", "description": "Optional end date YYYY-MM-DD (inclusive)." },
+                        "search": { "type": "STRING", "description": "Optional text filter matched against title, Gegenpartei, Verwendungszweck, Kategorie, and Buchungsart." },
+                        "category": { "type": "STRING", "description": "Optional exact or partial filter on Kategorie." },
+                        "counterparty": { "type": "STRING", "description": "Optional filter on Gegenpartei." },
+                        "direction": { "type": "STRING", "description": "Optional filter for numeric values: 'all' (default), 'income' (>0), or 'expense' (<0)." },
+                        "numeric_predicate": { "type": "STRING", "description": "Optional numeric property name to aggregate (defaults to 'Betrag' / 'Preis' / first numeric property)." },
+                        "group_by": { "type": "STRING", "description": "Optional grouping: 'none' (default), 'month', 'category', or 'counterparty'." },
+                        "limit": { "type": "INTEGER", "description": "Max individual matching rows to return (default 20, max 60)." }
+                    },
+                    "required": ["type_name"]
+                }
+            },
+            {
                 "name": "sync_nextcloud_tasks",
                 "description": "Trigger an immediate bidirectional sync of current month's journal @-checkboxes with Nextcloud Tasks.",
                 "parameters": { "type": "OBJECT", "properties": {} }
@@ -507,7 +700,7 @@ fn gemini_tool_declarations() -> JsonValue {
     }])
 }
 
-fn build_system_instruction(req: &AssistantChatRequest) -> String {
+fn build_system_instruction(req: &AssistantChatRequest, active_entity_is_sensitive: bool) -> String {
     let now = Local::now();
     let today_iso = now.format("%Y-%m-%d").to_string();
     let weekday = now.format("%A").to_string();
@@ -518,6 +711,7 @@ fn build_system_instruction(req: &AssistantChatRequest) -> String {
          Today is {today_iso} ({weekday}). \
          Respond concisely, helpfully, and accurately in the user's language (default UI language: {lang}). \
          Use the provided Seshat tools to look up facts, notes, time series, types, and objects before answering questions about the user's workspace. \
+         When analyzing bank transfers ('Überweisung') or computing sums/totals/monthly breakdowns, ALWAYS call 'query_type_facts' so exact SQLite aggregations are used instead of mental math. \
          When recording facts or editing notes:\n\
          - Always verify existing objects and property names via tools first so you match exact titles and predicates.\n\
          - Never invent data that was not found in the workspace.\n\
@@ -525,21 +719,37 @@ fn build_system_instruction(req: &AssistantChatRequest) -> String {
          - Summarize clearly what you read or changed."
     );
 
+    if req.include_sensitive {
+        prompt.push_str(
+            "\n\nPrivacy mode: You are running as the dedicated private 'Sensible Daten' assistant and have access to objects marked with the 'Sensible Daten' property (such as bank accounts and bank transfers).",
+        );
+    } else {
+        prompt.push_str(
+            "\n\nPrivacy guard: Objects marked with the system property 'Sensible Daten' are strictly hidden from you by the server. If the user asks about bank transfers or other sensitive objects, politely explain that they can switch to the local 'Sensible Daten' assistant mode in the chat header.",
+        );
+    }
+
     if let Some(active_id) = req
         .active_entity_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let title = req
-            .active_entity_title
-            .as_deref()
-            .unwrap_or("(unbenannt)")
-            .trim();
-        prompt.push_str(&format!(
-            "\n\nCurrently open object in the user's UI: \"{title}\" (entity_id: {active_id}). \
-             If the user refers to 'this object', 'this note', 'hier', or omits an entity name when asking to record a fact or summarize, assume they mean this currently open object."
-        ));
+        if !req.include_sensitive && active_entity_is_sensitive {
+            prompt.push_str(
+                "\n\nNote: The object currently open in the user's UI is marked as 'Sensible Daten' and is intentionally NOT shared with the standard assistant.",
+            );
+        } else {
+            let title = req
+                .active_entity_title
+                .as_deref()
+                .unwrap_or("(unbenannt)")
+                .trim();
+            prompt.push_str(&format!(
+                "\n\nCurrently open object in the user's UI: \"{title}\" (entity_id: {active_id}). \
+                 If the user refers to 'this object', 'this note', 'hier', or omits an entity name when asking to record a fact or summarize, assume they mean this currently open object."
+            ));
+        }
     }
 
     prompt
@@ -699,7 +909,12 @@ pub async fn list_available_models(cfg: &AssistantConfig) -> Result<Vec<AiModelO
 }
 
 pub async fn test_connection(cfg: &AssistantConfig) -> IntegrationTestResult {
-    let client = match Client::builder().timeout(Duration::from_secs(20)).build() {
+    let timeout_secs = if matches!(cfg.provider_id.as_str(), "ollama" | "custom") {
+        90
+    } else {
+        20
+    };
+    let client = match Client::builder().timeout(Duration::from_secs(timeout_secs)).build() {
         Ok(c) => c,
         Err(e) => {
             return IntegrationTestResult {
@@ -813,6 +1028,23 @@ pub async fn test_connection(cfg: &AssistantConfig) -> IntegrationTestResult {
     }
 }
 
+fn check_active_entity_sensitive(state: &ServerState, req: &AssistantChatRequest) -> bool {
+    let Some(active_id) = req
+        .active_entity_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    state
+        .view
+        .lock()
+        .ok()
+        .and_then(|db| db.is_entity_sensitive(active_id).ok())
+        .unwrap_or(false)
+}
+
 pub async fn run_chat(
     state: &ServerState,
     cfg: &AssistantConfig,
@@ -821,24 +1053,33 @@ pub async fn run_chat(
     if req.messages.is_empty() {
         return Err("Nachricht darf nicht leer sein.".to_string());
     }
-    match cfg.kind {
-        AiProviderKind::Gemini => run_chat_gemini(state, cfg, req).await,
-        AiProviderKind::OpenAiCompatible => run_chat_openai(state, cfg, req).await,
-        AiProviderKind::Anthropic => run_chat_anthropic(state, cfg, req).await,
-    }
+    let active_sensitive = check_active_entity_sensitive(state, req);
+    let mut resp = match cfg.kind {
+        AiProviderKind::Gemini => run_chat_gemini(state, cfg, req, active_sensitive).await?,
+        AiProviderKind::OpenAiCompatible => run_chat_openai(state, cfg, req, active_sensitive).await?,
+        AiProviderKind::Anthropic => run_chat_anthropic(state, cfg, req, active_sensitive).await?,
+    };
+    resp.sensitive_mode = req.include_sensitive;
+    Ok(resp)
 }
 
 async fn run_chat_openai(
     state: &ServerState,
     cfg: &AssistantConfig,
     req: &AssistantChatRequest,
+    active_sensitive: bool,
 ) -> Result<AssistantChatResponse, String> {
+    let timeout_secs = if matches!(cfg.provider_id.as_str(), "ollama" | "custom") {
+        180
+    } else {
+        60
+    };
     let client = Client::builder()
-        .timeout(Duration::from_secs(55))
+        .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| format!("HTTP-Client Fehler: {e}"))?;
 
-    let system_instruction = build_system_instruction(req);
+    let system_instruction = build_system_instruction(req, active_sensitive);
     let mut messages: Vec<JsonValue> = vec![json!({
         "role": "system",
         "content": system_instruction
@@ -914,6 +1155,7 @@ async fn run_chat_openai(
                 model: cfg.model.clone(),
                 actions,
                 mutated: any_mutated,
+                sensitive_mode: req.include_sensitive,
             });
         }
 
@@ -925,14 +1167,14 @@ async fn run_chat_openai(
                 .pointer("/function/name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let args_raw = tc
-                .pointer("/function/arguments")
-                .and_then(|v| v.as_str())
-                .unwrap_or("{}");
-            let args_val: JsonValue =
-                serde_json::from_str(args_raw).unwrap_or_else(|_| json!({}));
+            let args_val: JsonValue = match tc.pointer("/function/arguments") {
+                Some(JsonValue::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+                Some(v @ JsonValue::Object(_)) => v.clone(),
+                _ => json!({}),
+            };
 
-            let (tool_result, action_log) = execute_tool(state, fn_name, &args_val).await;
+            let (tool_result, action_log) =
+                execute_tool(state, fn_name, &args_val, req.include_sensitive).await;
             if let Some(log) = action_log {
                 if log.mutated {
                     any_mutated = true;
@@ -952,6 +1194,7 @@ async fn run_chat_openai(
         model: cfg.model.clone(),
         actions,
         mutated: any_mutated,
+        sensitive_mode: req.include_sensitive,
     })
 }
 
@@ -959,13 +1202,14 @@ async fn run_chat_anthropic(
     state: &ServerState,
     cfg: &AssistantConfig,
     req: &AssistantChatRequest,
+    active_sensitive: bool,
 ) -> Result<AssistantChatResponse, String> {
     let client = Client::builder()
-        .timeout(Duration::from_secs(55))
+        .timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| format!("HTTP-Client Fehler: {e}"))?;
 
-    let system_instruction = build_system_instruction(req);
+    let system_instruction = build_system_instruction(req, active_sensitive);
     let mut messages: Vec<JsonValue> = req
         .messages
         .iter()
@@ -1055,6 +1299,7 @@ async fn run_chat_anthropic(
                 model: cfg.model.clone(),
                 actions,
                 mutated: any_mutated,
+                sensitive_mode: req.include_sensitive,
             });
         }
 
@@ -1062,7 +1307,8 @@ async fn run_chat_anthropic(
 
         let mut result_blocks: Vec<JsonValue> = Vec::new();
         for (tool_id, tool_name, tool_input) in tool_uses {
-            let (tool_result, action_log) = execute_tool(state, &tool_name, &tool_input).await;
+            let (tool_result, action_log) =
+                execute_tool(state, &tool_name, &tool_input, req.include_sensitive).await;
             if let Some(log) = action_log {
                 if log.mutated {
                     any_mutated = true;
@@ -1083,6 +1329,7 @@ async fn run_chat_anthropic(
         model: cfg.model.clone(),
         actions,
         mutated: any_mutated,
+        sensitive_mode: req.include_sensitive,
     })
 }
 
@@ -1090,6 +1337,7 @@ async fn run_chat_gemini(
     state: &ServerState,
     cfg: &AssistantConfig,
     req: &AssistantChatRequest,
+    active_sensitive: bool,
 ) -> Result<AssistantChatResponse, String> {
 
     let client = Client::builder()
@@ -1118,7 +1366,7 @@ async fn run_chat_gemini(
         return Err("Nachricht darf nicht leer sein.".to_string());
     }
 
-    let system_instruction = build_system_instruction(req);
+    let system_instruction = build_system_instruction(req, active_sensitive);
     let tools = gemini_tool_declarations();
     let url = format!(
         "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
@@ -1221,6 +1469,7 @@ async fn run_chat_gemini(
                 model: cfg.model.clone(),
                 actions,
                 mutated: any_mutated,
+                sensitive_mode: req.include_sensitive,
             });
         }
 
@@ -1230,7 +1479,7 @@ async fn run_chat_gemini(
         let mut response_parts: Vec<JsonValue> = Vec::new();
         for (tool_name, tool_args) in function_calls {
             let (tool_result, action_log) =
-                execute_tool(state, &tool_name, &tool_args).await;
+                execute_tool(state, &tool_name, &tool_args, req.include_sensitive).await;
             if let Some(log) = action_log {
                 if log.mutated {
                     any_mutated = true;
@@ -1256,6 +1505,7 @@ async fn run_chat_gemini(
         model: cfg.model.clone(),
         actions,
         mutated: any_mutated,
+        sensitive_mode: req.include_sensitive,
     })
 }
 
@@ -1263,6 +1513,7 @@ async fn execute_tool(
     state: &ServerState,
     name: &str,
     args: &JsonValue,
+    allow_sensitive: bool,
 ) -> (JsonValue, Option<AssistantActionLog>) {
     if name == "sync_nextcloud_tasks" {
         let Some(nc_cfg) = NextcloudCaldavConfig::resolve_from_state(state) else {
@@ -1298,7 +1549,7 @@ async fn execute_tool(
     let exec_result: Result<(JsonValue, Option<AssistantActionLog>, bool), String> = {
         let view_guard = state.view.lock();
         match view_guard {
-            Ok(db) => execute_db_tool(&db, name, args),
+            Ok(db) => execute_db_tool(&db, name, args, allow_sensitive),
             Err(e) => Err(format!("Datenbank-Lock fehlgeschlagen: {e}")),
         }
     };
@@ -1316,11 +1567,20 @@ async fn execute_tool(
     }
 }
 
+const SENSITIVE_DENIED_MSG: &str = "Zugriff verweigert: Dieses Objekt ist als 'Sensible Daten' markiert und für den regulären KI-Assistenten gesperrt. Bitte wechsle im Assistenten auf den Modus „Sensible Daten“ (lokales Modell).";
+
 pub fn execute_db_tool(
     db: &SeshatDb,
     name: &str,
     args: &JsonValue,
+    allow_sensitive: bool,
 ) -> Result<(JsonValue, Option<AssistantActionLog>, bool), String> {
+    let sensitive_ids: HashSet<String> = if allow_sensitive {
+        HashSet::new()
+    } else {
+        db.sensitive_entity_ids().map_err(|e| e.to_string())?
+    };
+
     match name {
         "search_workspace" => {
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -1329,9 +1589,14 @@ pub fn execute_db_tool(
                 .and_then(|v| v.as_u64())
                 .unwrap_or(15)
                 .clamp(1, 40) as usize;
-            let hits = db.search_workspace(query, limit).map_err(|e| e.to_string())?;
+            let fetch_limit = if allow_sensitive { limit } else { (limit * 3).min(120) };
+            let hits = db
+                .search_workspace(query, fetch_limit)
+                .map_err(|e| e.to_string())?;
             let items: Vec<JsonValue> = hits
                 .into_iter()
+                .filter(|h| allow_sensitive || !sensitive_ids.contains(&h.entity_id))
+                .take(limit)
                 .map(|h| {
                     json!({
                         "kind": h.kind,
@@ -1349,6 +1614,9 @@ pub fn execute_db_tool(
             let overview = db.workspace_overview().map_err(|e| e.to_string())?;
             let mut counts: HashMap<String, usize> = HashMap::new();
             for ent in &overview.entities {
+                if !allow_sensitive && sensitive_ids.contains(&ent.id) {
+                    continue;
+                }
                 for t in &ent.types {
                     *counts.entry(t.id.clone()).or_default() += 1;
                 }
@@ -1356,6 +1624,7 @@ pub fn execute_db_tool(
             let types: Vec<JsonValue> = overview
                 .types
                 .iter()
+                .filter(|t| allow_sensitive || !sensitive_ids.contains(&t.id))
                 .map(|t| {
                     let preds: Vec<JsonValue> = overview
                         .predicates
@@ -1404,6 +1673,9 @@ pub fn execute_db_tool(
             let overview = db.workspace_overview().map_err(|e| e.to_string())?;
             let mut matched = Vec::new();
             for ent in &overview.entities {
+                if !allow_sensitive && sensitive_ids.contains(&ent.id) {
+                    continue;
+                }
                 if let Some(tn) = type_name {
                     if !ent.types.iter().any(|t| t.title.eq_ignore_ascii_case(tn)) {
                         continue;
@@ -1436,7 +1708,12 @@ pub fn execute_db_tool(
                 db,
                 args.get("entity_id").and_then(|v| v.as_str()),
                 args.get("title").and_then(|v| v.as_str()),
+                &sensitive_ids,
+                allow_sensitive,
             )?;
+            if !allow_sensitive && sensitive_ids.contains(&entity_id) {
+                return Err(SENSITIVE_DENIED_MSG.to_string());
+            }
             let detail = db.get_entity_detail(&entity_id).map_err(|e| e.to_string())?;
             let md = db
                 .export_entity_markdown(&entity_id)
@@ -1451,6 +1728,11 @@ pub fn execute_db_tool(
                 .properties
                 .iter()
                 .map(|p| {
+                    let ref_id = p
+                        .latest_fact
+                        .as_ref()
+                        .and_then(|f| f.value_entity_id.as_deref())
+                        .filter(|id| allow_sensitive || !sensitive_ids.contains(*id));
                     json!({
                         "title": p.predicate.title,
                         "valueType": p.predicate.value_type,
@@ -1459,7 +1741,7 @@ pub fn execute_db_tool(
                         "latestNumber": p.latest_fact.as_ref().and_then(|f| f.value_number),
                         "latestText": p.latest_fact.as_ref().and_then(|f| f.value_text.as_deref()),
                         "latestBool": p.latest_fact.as_ref().and_then(|f| f.value_bool),
-                        "latestEntityId": p.latest_fact.as_ref().and_then(|f| f.value_entity_id.as_deref()),
+                        "latestEntityId": ref_id,
                         "observedAt": p.latest_fact.as_ref().map(|f| f.observed_at.as_str()),
                         "totalCount": p.total_count,
                     })
@@ -1480,11 +1762,17 @@ pub fn execute_db_tool(
         }
         "get_timeline" => {
             let entity_id = if args.get("entity_id").is_some() || args.get("entity_title").is_some() {
-                Some(resolve_entity_id(
+                let id = resolve_entity_id(
                     db,
                     args.get("entity_id").and_then(|v| v.as_str()),
                     args.get("entity_title").and_then(|v| v.as_str()),
-                )?)
+                    &sensitive_ids,
+                    allow_sensitive,
+                )?;
+                if !allow_sensitive && sensitive_ids.contains(&id) {
+                    return Err(SENSITIVE_DENIED_MSG.to_string());
+                }
+                Some(id)
             } else {
                 None
             };
@@ -1509,6 +1797,7 @@ pub fn execute_db_tool(
                 .and_then(|v| v.as_u64())
                 .unwrap_or(40)
                 .clamp(1, 150) as usize;
+            let fetch_limit = if allow_sensitive { limit } else { (limit * 3).min(400) };
             let entries = db
                 .list_timeline_filtered(TimelineFilter {
                     entity_id,
@@ -1526,7 +1815,7 @@ pub fn execute_db_tool(
                         .filter(|s| !s.is_empty())
                         .map(str::to_string),
                     query: None,
-                    limit: Some(limit),
+                    limit: Some(fetch_limit),
                 })
                 .map_err(|e| e.to_string())?;
 
@@ -1534,11 +1823,27 @@ pub fn execute_db_tool(
             let title_by_id: HashMap<String, String> = overview
                 .entities
                 .into_iter()
+                .filter(|e| allow_sensitive || !sensitive_ids.contains(&e.id))
                 .map(|e| (e.id, e.title))
                 .collect();
 
             let items: Vec<JsonValue> = entries
                 .into_iter()
+                .filter(|row| {
+                    if allow_sensitive {
+                        return true;
+                    }
+                    if sensitive_ids.contains(&row.subject.id) {
+                        return false;
+                    }
+                    if let Some(ref ve) = row.fact.value_entity_id {
+                        if sensitive_ids.contains(ve) {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .take(limit)
                 .map(|row| {
                     let ref_title = row
                         .fact
@@ -1562,6 +1867,9 @@ pub fn execute_db_tool(
                 })
                 .collect();
             Ok((json!({ "count": items.len(), "entries": items }), None, false))
+        }
+        "query_type_facts" => {
+            execute_query_type_facts(db, args, &sensitive_ids, allow_sensitive)
         }
         "create_entity" => {
             let title = args
@@ -1633,7 +1941,12 @@ pub fn execute_db_tool(
                 db,
                 args.get("entity_id").and_then(|v| v.as_str()),
                 args.get("entity_title").and_then(|v| v.as_str()),
+                &sensitive_ids,
+                allow_sensitive,
             )?;
+            if !allow_sensitive && sensitive_ids.contains(&entity_id) {
+                return Err(SENSITIVE_DENIED_MSG.to_string());
+            }
             let entity = db.get_entity(&entity_id).map_err(|e| e.to_string())?;
             let pred_name = args
                 .get("predicate_name")
@@ -1698,8 +2011,16 @@ pub fn execute_db_tool(
                     display_value = if b { "Ja" } else { "Nein" }.to_string();
                 }
                 ValueType::EntityRef => {
-                    let target_id =
-                        resolve_entity_ref(db, &raw_val, pred.target_type_id.as_deref())?;
+                    let target_id = resolve_entity_ref(
+                        db,
+                        &raw_val,
+                        pred.target_type_id.as_deref(),
+                        &sensitive_ids,
+                        allow_sensitive,
+                    )?;
+                    if !allow_sensitive && sensitive_ids.contains(&target_id) {
+                        return Err(SENSITIVE_DENIED_MSG.to_string());
+                    }
                     let target_ent = db.get_entity(&target_id).map_err(|e| e.to_string())?;
                     value_entity_id = Some(target_id);
                     display_value = target_ent.title;
@@ -1756,7 +2077,12 @@ pub fn execute_db_tool(
                 db,
                 args.get("entity_id").and_then(|v| v.as_str()),
                 args.get("entity_title").and_then(|v| v.as_str()),
+                &sensitive_ids,
+                allow_sensitive,
             )?;
+            if !allow_sensitive && sensitive_ids.contains(&entity_id) {
+                return Err(SENSITIVE_DENIED_MSG.to_string());
+            }
             let markdown = args
                 .get("markdown")
                 .and_then(|v| v.as_str())
@@ -1924,13 +2250,370 @@ pub fn execute_db_tool(
     }
 }
 
+fn execute_query_type_facts(
+    db: &SeshatDb,
+    args: &JsonValue,
+    sensitive_ids: &HashSet<String>,
+    allow_sensitive: bool,
+) -> Result<(JsonValue, Option<AssistantActionLog>, bool), String> {
+    let type_name = args
+        .get("type_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "type_name ist erforderlich.".to_string())?;
+
+    let all_types = db.list_type_badges().map_err(|e| e.to_string())?;
+    let target_type = all_types
+        .iter()
+        .find(|t| t.title.eq_ignore_ascii_case(type_name))
+        .or_else(|| {
+            let low = type_name.to_lowercase();
+            all_types
+                .iter()
+                .find(|t| t.title.to_lowercase().contains(&low))
+        })
+        .ok_or_else(|| format!("Typ „{type_name}“ nicht gefunden."))?;
+
+    if !allow_sensitive && sensitive_ids.contains(&target_type.id) {
+        return Err(SENSITIVE_DENIED_MSG.to_string());
+    }
+
+    let view = db
+        .get_type_database_view(&target_type.id)
+        .map_err(|e| e.to_string())?;
+
+    let from_date = args
+        .get("from")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| normalize_date_str(s).or_else(|| Some(s.to_string())));
+    let to_date = args
+        .get("to")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| normalize_date_str(s).or_else(|| Some(s.to_string())));
+    let search_q = args
+        .get("search")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let category_q = args
+        .get("category")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let counterparty_q = args
+        .get("counterparty")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let direction = args
+        .get("direction")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_else(|| "all".to_string());
+    let group_by = args
+        .get("group_by")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_else(|| "none".to_string());
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .clamp(1, 60) as usize;
+
+    let find_pred_id = |names: &[&str]| -> Option<String> {
+        for name in names {
+            if let Some(p) = view
+                .predicates
+                .iter()
+                .find(|p| p.slug.eq_ignore_ascii_case(name) || p.title.eq_ignore_ascii_case(name))
+            {
+                return Some(p.id.clone());
+            }
+        }
+        None
+    };
+
+    let requested_num = args
+        .get("numeric_predicate")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let num_pred = requested_num
+        .and_then(|rn| {
+            view.predicates
+                .iter()
+                .find(|p| p.title.eq_ignore_ascii_case(rn) || p.slug.eq_ignore_ascii_case(rn))
+        })
+        .or_else(|| {
+            view.predicates.iter().find(|p| {
+                p.value_type == ValueType::Number
+                    && matches!(p.slug.as_str(), "betrag" | "preis" | "amount" | "kontostand")
+            })
+        })
+        .or_else(|| {
+            view.predicates
+                .iter()
+                .find(|p| p.value_type == ValueType::Number)
+        });
+    let num_pred_id = num_pred.map(|p| p.id.clone());
+    let num_pred_title = num_pred.map(|p| p.title.clone());
+    let num_pred_unit = num_pred.and_then(|p| p.unit.clone());
+
+    let date_pred_id = find_pred_id(&["buchungsdatum", "datum", "date", "wertstellung"]);
+    let counterparty_pred_id = find_pred_id(&["gegenpartei", "empfaenger", "auftraggeber"]);
+    let purpose_pred_id = find_pred_id(&["verwendungszweck", "beschreibung"]);
+    let category_pred_id = find_pred_id(&["kategorie", "category"]);
+    let booking_type_pred_id = find_pred_id(&["buchungsart", "buchungstext"]);
+    let account_pred_id = find_pred_id(&["konto", "bank"]);
+
+    let mut hidden_sensitive_count = 0usize;
+    let mut matched_count = 0usize;
+    let mut total_sum = 0.0f64;
+    let mut income_sum = 0.0f64;
+    let mut expense_sum = 0.0f64;
+    let mut min_val: Option<f64> = None;
+    let mut max_val: Option<f64> = None;
+    let mut num_count = 0usize;
+
+    // Group stats: key -> (count, sum, income_sum, expense_sum)
+    let mut groups: BTreeMap<String, (usize, f64, f64, f64)> = BTreeMap::new();
+    let mut matched_rows: Vec<(String, JsonValue)> = Vec::new();
+
+    for row in &view.rows {
+        if !allow_sensitive && sensitive_ids.contains(&row.entity_id) {
+            hidden_sensitive_count += 1;
+            continue;
+        }
+
+        let get_text = |pid: &Option<String>| -> String {
+            pid.as_ref()
+                .and_then(|id| row.values.get(id))
+                .and_then(|v| v.value_text.as_deref().or(v.value_entity_title.as_deref()))
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+
+        let row_date = {
+            let d = get_text(&date_pred_id);
+            if !d.is_empty() {
+                d
+            } else {
+                num_pred_id
+                    .as_ref()
+                    .and_then(|id| row.values.get(id))
+                    .map(|v| v.observed_at.chars().take(10).collect::<String>())
+                    .unwrap_or_else(|| row.updated_at.chars().take(10).collect())
+            }
+        };
+
+        if let Some(ref f) = from_date {
+            if row_date.as_str() < f.as_str() {
+                continue;
+            }
+        }
+        if let Some(ref t) = to_date {
+            if row_date.as_str() > t.as_str() {
+                continue;
+            }
+        }
+
+        let counterparty = get_text(&counterparty_pred_id);
+        let purpose = get_text(&purpose_pred_id);
+        let category = get_text(&category_pred_id);
+        let booking_type = get_text(&booking_type_pred_id);
+        let account = get_text(&account_pred_id);
+
+        if let Some(ref cq) = category_q {
+            if !category.to_lowercase().contains(cq) {
+                continue;
+            }
+        }
+        if let Some(ref cpq) = counterparty_q {
+            if !counterparty.to_lowercase().contains(cpq) {
+                continue;
+            }
+        }
+        if let Some(ref sq) = search_q {
+            let hay = format!(
+                "{} {} {} {} {} {}",
+                row.title, counterparty, purpose, category, booking_type, account
+            )
+            .to_lowercase();
+            if !hay.contains(sq) {
+                continue;
+            }
+        }
+
+        let num_val = num_pred_id
+            .as_ref()
+            .and_then(|id| row.values.get(id))
+            .and_then(|v| v.value_number);
+
+        if direction == "income" && num_val.is_none_or(|n| n <= 0.0) {
+            continue;
+        }
+        if direction == "expense" && num_val.is_none_or(|n| n >= 0.0) {
+            continue;
+        }
+
+        matched_count += 1;
+        if let Some(n) = num_val {
+            total_sum += n;
+            if n >= 0.0 {
+                income_sum += n;
+            } else {
+                expense_sum += n;
+            }
+            min_val = Some(min_val.map_or(n, |m| m.min(n)));
+            max_val = Some(max_val.map_or(n, |m| m.max(n)));
+            num_count += 1;
+        }
+
+        if group_by != "none" {
+            let key = match group_by.as_str() {
+                "month" => {
+                    if row_date.len() >= 7 {
+                        row_date[..7].to_string()
+                    } else {
+                        "Unbekannt".to_string()
+                    }
+                }
+                "category" => {
+                    if category.is_empty() {
+                        "Unkategorisiert".to_string()
+                    } else {
+                        category.clone()
+                    }
+                }
+                "counterparty" => {
+                    if counterparty.is_empty() {
+                        row.title.clone()
+                    } else {
+                        counterparty.clone()
+                    }
+                }
+                _ => "Alle".to_string(),
+            };
+            let entry = groups.entry(key).or_insert((0, 0.0, 0.0, 0.0));
+            entry.0 += 1;
+            if let Some(n) = num_val {
+                entry.1 += n;
+                if n >= 0.0 {
+                    entry.2 += n;
+                } else {
+                    entry.3 += n;
+                }
+            }
+        }
+
+        matched_rows.push((
+            row_date.clone(),
+            json!({
+                "id": row.entity_id,
+                "title": row.title,
+                "date": row_date,
+                "amount": num_val,
+                "counterparty": if counterparty.is_empty() { JsonValue::Null } else { json!(counterparty) },
+                "purpose": if purpose.is_empty() { JsonValue::Null } else { json!(purpose) },
+                "category": if category.is_empty() { JsonValue::Null } else { json!(category) },
+                "bookingType": if booking_type.is_empty() { JsonValue::Null } else { json!(booking_type) },
+                "account": if account.is_empty() { JsonValue::Null } else { json!(account) },
+            }),
+        ));
+    }
+
+    // Sort items newest first
+    matched_rows.sort_by(|a, b| b.0.cmp(&a.0));
+    let items: Vec<JsonValue> = matched_rows.into_iter().take(limit).map(|(_, v)| v).collect();
+
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
+
+    let mut group_list: Vec<JsonValue> = groups
+        .into_iter()
+        .map(|(k, (cnt, sum, inc, exp))| {
+            json!({
+                "key": k,
+                "count": cnt,
+                "sum": round2(sum),
+                "incomeSum": round2(inc),
+                "expenseSum": round2(exp),
+            })
+        })
+        .collect();
+    if group_by == "category" || group_by == "counterparty" {
+        // Sort by absolute total descending so the biggest categories/merchants come first
+        group_list.sort_by(|a, b| {
+            let av = a["sum"].as_f64().unwrap_or(0.0).abs();
+            let bv = b["sum"].as_f64().unwrap_or(0.0).abs();
+            bv.partial_cmp(&av).unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+
+    let avg = if num_count > 0 {
+        Some(round2(total_sum / num_count as f64))
+    } else {
+        None
+    };
+
+    let mut result = json!({
+        "type": target_type.title,
+        "matchedCount": matched_count,
+        "numericProperty": num_pred_title,
+        "unit": num_pred_unit,
+        "sum": round2(total_sum),
+        "incomeSum": round2(income_sum),
+        "expenseSum": round2(expense_sum),
+        "avg": avg,
+        "min": min_val.map(round2),
+        "max": max_val.map(round2),
+        "groups": group_list,
+        "items": items,
+    });
+    if !allow_sensitive && hidden_sensitive_count > 0 {
+        result["hiddenSensitiveCount"] = json!(hidden_sensitive_count);
+        result["privacyNote"] = json!(
+            "Einige oder alle Objekte dieses Typs sind als 'Sensible Daten' markiert und für die Standard-KI ausgeblendet. Bitte wechsle auf den lokalen Sensible-Daten-Assistenten."
+        );
+    }
+
+    let log = AssistantActionLog {
+        tool: "query_type_facts".to_string(),
+        summary: format!(
+            "Auswertung {}: {} Treffer (Summe {:.2} {})",
+            target_type.title,
+            matched_count,
+            round2(total_sum),
+            num_pred_unit.as_deref().unwrap_or("")
+        )
+        .trim()
+        .to_string(),
+        entity_id: None,
+        entity_title: None,
+        mutated: false,
+    };
+
+    Ok((result, Some(log), false))
+}
+
 fn resolve_entity_id(
     db: &SeshatDb,
     entity_id: Option<&str>,
     title: Option<&str>,
+    sensitive_ids: &HashSet<String>,
+    allow_sensitive: bool,
 ) -> Result<String, String> {
     if let Some(id) = entity_id.map(str::trim).filter(|s| !s.is_empty()) {
         if db.get_entity(id).is_ok() {
+            if !allow_sensitive && sensitive_ids.contains(id) {
+                return Err(SENSITIVE_DENIED_MSG.to_string());
+            }
             return Ok(id.to_string());
         }
     }
@@ -1943,6 +2626,7 @@ fn resolve_entity_id(
     if let Some(exact) = overview
         .entities
         .iter()
+        .filter(|e| allow_sensitive || !sensitive_ids.contains(&e.id))
         .find(|e| e.title.trim().to_lowercase() == q_low)
     {
         return Ok(exact.id.clone());
@@ -1950,6 +2634,7 @@ fn resolve_entity_id(
     if let Some(partial) = overview
         .entities
         .iter()
+        .filter(|e| allow_sensitive || !sensitive_ids.contains(&e.id))
         .find(|e| e.title.to_lowercase().contains(&q_low))
     {
         return Ok(partial.id.clone());
@@ -1961,9 +2646,14 @@ fn resolve_entity_ref(
     db: &SeshatDb,
     raw: &str,
     target_type_id: Option<&str>,
+    sensitive_ids: &HashSet<String>,
+    allow_sensitive: bool,
 ) -> Result<String, String> {
     let trimmed = raw.trim();
     if db.get_entity(trimmed).is_ok() {
+        if !allow_sensitive && sensitive_ids.contains(trimmed) {
+            return Err(SENSITIVE_DENIED_MSG.to_string());
+        }
         return Ok(trimmed.to_string());
     }
     let q_low = trimmed.to_lowercase();
@@ -1971,6 +2661,7 @@ fn resolve_entity_ref(
     let candidates: Vec<_> = overview
         .entities
         .iter()
+        .filter(|e| allow_sensitive || !sensitive_ids.contains(&e.id))
         .filter(|e| {
             target_type_id
                 .map(|tid| e.types.iter().any(|t| t.id == tid))
@@ -2480,7 +3171,7 @@ mod tests {
         let db = SeshatDb::open_in_memory().unwrap();
         seed_demo_data(&db).unwrap();
 
-        let (types_res, _, mutated) = execute_db_tool(&db, "list_types", &json!({})).unwrap();
+        let (types_res, _, mutated) = execute_db_tool(&db, "list_types", &json!({}), false).unwrap();
         assert!(!mutated);
         assert!(!types_res["types"].as_array().unwrap().is_empty());
 
@@ -2493,6 +3184,7 @@ mod tests {
                 "value": "11,55",
                 "note": "Nach Spaziergang"
             }),
+            false,
         )
         .unwrap();
         assert!(mutated);
@@ -2500,7 +3192,7 @@ mod tests {
         assert!(log.unwrap().mutated);
 
         let (j_res, _, j_mut) =
-            execute_db_tool(&db, "open_journal_day", &json!({ "day": "2026-12-25" })).unwrap();
+            execute_db_tool(&db, "open_journal_day", &json!({ "day": "2026-12-25" }), false).unwrap();
         assert!(j_mut);
         assert_eq!(j_res["title"], "2026-12-25");
 
@@ -2511,8 +3203,92 @@ mod tests {
                 "entity_id": j_res["id"],
                 "markdown": "- [ ] @Luna wiegen"
             }),
+            false,
         )
         .unwrap();
         assert!(a_mut);
+    }
+
+    #[test]
+    fn standard_assistant_blocks_sensitive_bank_transfers_while_sensitive_mode_aggregates_them() {
+        use seshat_core::import_bank::{import_bank_bytes, BankImportInput};
+        use seshat_core::util::base64_encode;
+
+        let db = SeshatDb::open_in_memory().unwrap();
+        seed_demo_data(&db).unwrap();
+
+        let csv = concat!(
+            "IBAN;DE89 3704 0044 0532 0130 00\n",
+            "Kontoname;ING Giro\n",
+            "Buchung;Wertstellungsdatum;Auftraggeber/Empfänger;Buchungstext;Verwendungszweck;Saldo;Währung;Betrag;Währung\n",
+            "24.12.2026;24.12.2026;REWE Markt;Lastschrift;Weihnachten;2000,00;EUR;-80,50;EUR\n",
+            "22.12.2026;22.12.2026;REWE Markt;Lastschrift;Wocheneinkauf;2080,50;EUR;-45,00;EUR\n",
+            "20.12.2026;20.12.2026;Arbeitgeber GmbH;Gehalt;Lohn Dez;2125,50;EUR;3000,00;EUR\n"
+        );
+        import_bank_bytes(
+            &db,
+            BankImportInput {
+                filename: "ing.csv".into(),
+                data_base64: base64_encode(csv.as_bytes()),
+                account_name_override: None,
+                account_iban_override: None,
+                mark_sensitive: true,
+                auto_categorize: true,
+                skip_existing: true,
+                update_account_balance: true,
+            },
+        )
+        .unwrap();
+
+        // Standard assistant (allow_sensitive = false) MUST NOT see bank transfers
+        let (search_std, _, _) =
+            execute_db_tool(&db, "search_workspace", &json!({ "query": "REWE" }), false).unwrap();
+        assert_eq!(search_std["count"], 0);
+
+        let (list_std, _, _) = execute_db_tool(
+            &db,
+            "list_entities",
+            &json!({ "type_name": "Überweisung" }),
+            false,
+        )
+        .unwrap();
+        assert_eq!(list_std["count"], 0);
+
+        let (agg_std, _, _) = execute_db_tool(
+            &db,
+            "query_type_facts",
+            &json!({ "type_name": "Überweisung" }),
+            false,
+        )
+        .unwrap();
+        assert_eq!(agg_std["matchedCount"], 0);
+        assert_eq!(agg_std["hiddenSensitiveCount"], 3);
+
+        // Even direct UUID get_entity must be denied for standard assistant
+        let sensitive_ids = db.sensitive_entity_ids().unwrap();
+        let any_sensitive_id = sensitive_ids.iter().next().unwrap().clone();
+        let denied = execute_db_tool(
+            &db,
+            "get_entity",
+            &json!({ "entity_id": any_sensitive_id }),
+            false,
+        );
+        assert!(denied.is_err());
+
+        // Sensitive assistant (allow_sensitive = true) sees and aggregates accurately
+        let (agg_priv, _, _) = execute_db_tool(
+            &db,
+            "query_type_facts",
+            &json!({
+                "type_name": "Überweisung",
+                "group_by": "category"
+            }),
+            true,
+        )
+        .unwrap();
+        assert_eq!(agg_priv["matchedCount"], 3);
+        assert!((agg_priv["incomeSum"].as_f64().unwrap() - 3000.0).abs() < 0.01);
+        assert!((agg_priv["expenseSum"].as_f64().unwrap() + 125.50).abs() < 0.01);
+        assert!((agg_priv["sum"].as_f64().unwrap() - 2874.50).abs() < 0.01);
     }
 }

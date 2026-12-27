@@ -18,6 +18,7 @@ import { ExportDialog } from "./components/ExportDialog";
 import { HelpDialog } from "./components/HelpDialog";
 import { HistoryDialog, type VisitHistoryEntry } from "./components/HistoryDialog";
 import { ImportAnytypeDialog } from "./components/ImportAnytypeDialog";
+import { ImportBankDialog } from "./components/ImportBankDialog";
 import { ImportObsidianDialog } from "./components/ImportObsidianDialog";
 import { JournalStreamView } from "./components/JournalStreamView";
 import { MenuBar } from "./components/MenuBar";
@@ -323,6 +324,7 @@ export function App() {
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importObsidianOpen, setImportObsidianOpen] = useState(false);
+  const [importBankOpen, setImportBankOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(loadShortcutMap);
@@ -467,6 +469,9 @@ export function App() {
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [assistantStatus, setAssistantStatus] = useState<AssistantStatus | null>(null);
+  const anyAssistantConfigured = Boolean(
+    assistantStatus?.configured || assistantStatus?.sensitiveConfigured,
+  );
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [journalNextcloudSyncing, setJournalNextcloudSyncing] = useState(false);
@@ -1146,7 +1151,7 @@ export function App() {
         e.preventDefault();
         setHistoryOpen((prev) => !prev);
       } else if (
-        assistantStatus?.configured &&
+        anyAssistantConfigured &&
         (e.ctrlKey || e.metaKey) &&
         e.shiftKey &&
         !e.altKey &&
@@ -1212,7 +1217,7 @@ export function App() {
     handleTriggerSync,
     handleGoBack,
     handleGoForward,
-    assistantStatus?.configured,
+    anyAssistantConfigured,
   ]);
 
   // PWA update check for Web / iPhone Standalone Home-Screen app
@@ -1751,6 +1756,7 @@ export function App() {
         onOpenExport={() => setExportOpen(true)}
         onOpenImport={isDesktop ? () => setImportOpen(true) : undefined}
         onOpenImportObsidian={isDesktop ? () => setImportObsidianOpen(true) : undefined}
+        onOpenImportBank={() => setImportBankOpen(true)}
         onTriggerSync={
           isDesktop
             ? () => {
@@ -1797,7 +1803,7 @@ export function App() {
           setQuickOpen(true);
         }}
         onOpenSearch={() => setSearchOpen(true)}
-        onOpenAssistant={assistantStatus?.configured ? () => setAssistantOpen(true) : undefined}
+        onOpenAssistant={anyAssistantConfigured ? () => setAssistantOpen(true) : undefined}
         onOpenExport={() => setExportOpen(true)}
         onOpenImport={isDesktop ? () => setImportOpen(true) : undefined}
         onOpenHelp={() => setHelpOpen(true)}
@@ -1855,7 +1861,7 @@ export function App() {
         }}
         onOpenSearch={() => setSearchOpen(true)}
         searchShortcut={shortcuts.search}
-        onOpenAssistant={assistantStatus?.configured ? () => setAssistantOpen(true) : undefined}
+        onOpenAssistant={anyAssistantConfigured ? () => setAssistantOpen(true) : undefined}
         onOpenExport={() => setExportOpen(true)}
         onOpenImport={isDesktop ? () => setImportOpen(true) : undefined}
         onNewObject={(initialTypeId) => {
@@ -2456,6 +2462,16 @@ export function App() {
         />
       )}
 
+      <ImportBankDialog
+        open={importBankOpen}
+        onClose={() => setImportBankOpen(false)}
+        onImported={async () => {
+          await reloadAll();
+          scheduleAutoSync();
+        }}
+        onOpenAccount={(entityId) => openInTab({ view: "entity", entityId })}
+      />
+
       {isDesktop && (
         <SyncDialog
           open={syncOpen}
@@ -2548,10 +2564,17 @@ export function App() {
                 id: entityDetail.entity.id,
                 title: entityDetail.entity.title,
                 icon: entityDetail.entity.icon,
+                isSensitive: entityDetail.properties.some(
+                  (p) =>
+                    (p.predicate.slug === "sensible-daten" ||
+                      p.predicate.slug === "sensitive-data") &&
+                    p.latestFact?.valueBool === true,
+                ),
               }
             : null
         }
         onClose={() => setAssistantOpen(false)}
+        onOpenSettings={() => setSettingsOpen(true)}
         onSelectEntity={(id) => openInTab({ view: "entity", entityId: id })}
         onWorkspaceMutated={async () => {
           if (isDesktop) {

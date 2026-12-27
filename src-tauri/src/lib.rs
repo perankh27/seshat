@@ -51,7 +51,10 @@ pub fn run() {
             // Only auto-seed demo data on desktop; mobile starts clean so syncing with an existing
             // server pulls the real workspace without creating duplicate demo entities.
             #[cfg(not(mobile))]
-            seed_demo_data(&db).expect("failed to seed demo data");
+            {
+                seed_demo_data(&db).expect("failed to seed demo data");
+                let _ = db.ensure_sensitive_data_predicate();
+            }
 
             let db_arc = Arc::new(Mutex::new(db));
             let runtime_arc = Arc::new(Mutex::new(SyncRuntimeState::default()));
@@ -111,6 +114,8 @@ pub fn run() {
             commands::import_anytype_export,
             commands::preview_obsidian_vault,
             commands::import_obsidian_vault,
+            commands::preview_bank_import,
+            commands::import_bank_file,
             commands::open_external_url,
             commands::get_nextcloud_birthday_status,
             commands::sync_nextcloud_birthday,

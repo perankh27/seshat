@@ -12,6 +12,9 @@ import type {
   AssistantStatus,
   AttachmentData,
   AttachmentMeta,
+  BankImportInput,
+  BankImportPreview,
+  BankImportResult,
   CreateEntityInput,
   CreatePredicateInput,
   BatchToggleNextcloudTasksResult,
@@ -608,6 +611,26 @@ export const api = {
     return invoke<ObsidianImportResult>("import_obsidian_vault", { input });
   },
 
+  previewBankImport(filename: string, dataBase64: string): Promise<BankImportPreview> {
+    if (!isTauriRuntime()) {
+      return webFetch<BankImportPreview>("/api/v1/web/import/bank/preview", {
+        method: "POST",
+        body: JSON.stringify({ filename, dataBase64 }),
+      });
+    }
+    return invoke<BankImportPreview>("preview_bank_import", { filename, dataBase64 });
+  },
+
+  importBankFile(input: BankImportInput): Promise<BankImportResult> {
+    if (!isTauriRuntime()) {
+      return webFetch<BankImportResult>("/api/v1/web/import/bank", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    }
+    return invoke<BankImportResult>("import_bank_file", { input });
+  },
+
   async openExternalUrl(url: string): Promise<void> {
     const trimmed = url.trim();
     if (!/^(?:https?:\/\/|mailto:)/i.test(trimmed)) return;
@@ -764,17 +787,20 @@ export const api = {
   },
 
   testServerIntegration(
-    kind: "ai" | "caldav",
+    kind: "ai" | "sensitive_ai" | "caldav",
     draft?: UpdateServerSettingsInput,
   ): Promise<IntegrationTestResult> {
     if (!isTauriRuntime()) {
-      return webFetch<IntegrationTestResult>(
-        kind === "ai" ? "/api/v1/web/settings/test-ai" : "/api/v1/web/settings/test-caldav",
-        {
-          method: "POST",
-          body: draft ? JSON.stringify(draft) : undefined,
-        },
-      );
+      const path =
+        kind === "ai"
+          ? "/api/v1/web/settings/test-ai"
+          : kind === "sensitive_ai"
+            ? "/api/v1/web/settings/test-sensitive-ai"
+            : "/api/v1/web/settings/test-caldav";
+      return webFetch<IntegrationTestResult>(path, {
+        method: "POST",
+        body: draft ? JSON.stringify(draft) : undefined,
+      });
     }
     return invoke<IntegrationTestResult>("test_server_integration", {
       kind,
@@ -782,14 +808,24 @@ export const api = {
     });
   },
 
-  listAiModels(draft?: UpdateServerSettingsInput): Promise<AiModelOption[]> {
+  listAiModels(
+    draft?: UpdateServerSettingsInput,
+    target: "standard" | "sensitive" = "standard",
+  ): Promise<AiModelOption[]> {
     if (!isTauriRuntime()) {
-      return webFetch<AiModelOption[]>("/api/v1/web/settings/ai-models", {
+      const path =
+        target === "sensitive"
+          ? "/api/v1/web/settings/sensitive-ai-models"
+          : "/api/v1/web/settings/ai-models";
+      return webFetch<AiModelOption[]>(path, {
         method: "POST",
         body: draft ? JSON.stringify(draft) : undefined,
       });
     }
-    return invoke<AiModelOption[]>("list_ai_models", { draft: draft ?? null });
+    return invoke<AiModelOption[]>("list_ai_models", {
+      draft: draft ?? null,
+      target,
+    });
   },
 
   async checkAppUpdate(): Promise<AppUpdateInfo> {

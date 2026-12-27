@@ -26,6 +26,11 @@ use crate::{CoreError, Result};
 
 pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 
+/// Deterministic UUID for the built-in system property "Sensible Daten" (Sensitive Data).
+/// Using a fixed UUID ensures multi-device sync never creates duplicate slug collisions.
+pub const SENSITIVE_DATA_PREDICATE_ID: &str = "00000000-0000-4000-8000-000000000053";
+pub const SENSITIVE_DATA_PREDICATE_SLUG: &str = "sensible-daten";
+
 pub struct SeshatDb {
     conn: Connection,
 }
@@ -3576,6 +3581,218 @@ impl SeshatDb {
                  LIMIT 1",
                 params![subject_id, predicate_id],
                 |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?;
+        Ok(res)
+    }
+
+    /// Ensures the built-in system property "Sensible Daten" (`sensible-daten`, Boolean) exists.
+    /// Idempotent across devices via deterministic UUID `SENSITIVE_DATA_PREDICATE_ID`.
+    pub fn ensure_sensitive_data_predicate(&self) -> Result<PredicateDef> {
+        let existing_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT p.predicate_id
+                 FROM predicate_defs p
+                 JOIN entities e ON e.id = p.predicate_id
+                 WHERE p.predicate_id = ?1
+                    OR lower(p.slug) IN ('sensible-daten', 'sensitive-data')
+                 LIMIT 1",
+                params![SENSITIVE_DATA_PREDICATE_ID],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        if let Some(pid) = existing_id {
+            // If it was archived previously, restore it so the system property remains accessible.
+            let archived: i64 = self
+                .conn
+                .query_row(
+                    "SELECT archived FROM entities WHERE id = ?1",
+                    params![&pid],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if archived != 0 {
+                let _ = self.set_entity_archived(&pid, false);
+            }
+            return self.get_predicate(&pid);
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let id = SENSITIVE_DATA_PREDICATE_ID.to_string();
+        let title = "Sensible Daten".to_string();
+        let icon = "🔒".to_string();
+        let color = Some("#ef4444".to_string());
+        let doc = json!({
+            "type": "doc",
+            "content": [{
+                "type": "paragraph",
+                "content": [{
+                    "type": "text",
+                    "text": "Systemeigenschaft: Markiert Objekte mit sensiblen Daten (z. B. Banküberweisungen, Verträge, Gesundheit). Der reguläre KI-Assistent hat keinen Zugriff auf markierte Objekte; nur das konfigurierte lokale Sensible-Daten-Modell darf sie auswerten."
+                }]
+            }]
+        });
+        let doc_str = serde_json::to_string(&doc)?;
+
+        self.conn.execute(
+            "INSERT OR IGNORE INTO entities (id, kind, title, icon, color, doc_json, created_at, updated_at, archived)
+             VALUES (?1, 'predicate', ?2, ?3, ?4, ?5, ?6, ?6, 0)",
+            params![&id, &title, &icon, &color, &doc_str, &now],
+        )?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id)
+             VALUES (?1, ?2, 'boolean', 'snapshot', NULL, NULL, NULL)",
+            params![&id, SENSITIVE_DATA_PREDICATE_SLUG],
+        )?;
+
+        self.append_local_op(SyncOpPayload::UpsertEntity {
+            id: id.clone(),
+            kind: EntityKind::Predicate,
+            title,
+            icon,
+            color,
+            doc_json: doc,
+            created_at: now.clone(),
+            updated_at: now,
+            archived: false,
+            parent_op_ids: Vec::new(),
+        })?;
+        self.append_local_op(SyncOpPayload::UpsertPredicate {
+            predicate_id: id.clone(),
+            slug: SENSITIVE_DATA_PREDICATE_SLUG.to_string(),
+            value_type: ValueType::Boolean,
+            temporal_mode: TemporalMode::Snapshot,
+            unit: None,
+            default_for_type_id: None,
+            default_for_type_ids: Some(Vec::new()),
+            target_type_id: None,
+        })?;
+
+        self.get_predicate(&id)
+    }
+
+    /// Adds `type_id` to the default types of `predicate_id` without removing existing default types.
+    pub fn ensure_predicate_default_type(&self, predicate_id: &str, type_id: &str) -> Result<()> {
+        let pred = self.get_predicate(predicate_id)?;
+        let mut ids = pred.default_for_type_ids.clone();
+        if let Some(ref primary) = pred.default_for_type_id {
+            if !ids.iter().any(|x| x == primary) {
+                ids.push(primary.clone());
+            }
+        }
+        if ids.iter().any(|x| x == type_id) {
+            return Ok(());
+        }
+        ids.push(type_id.to_string());
+        self.update_predicate(UpdatePredicateInput {
+            id: predicate_id.to_string(),
+            title: None,
+            slug: None,
+            icon: None,
+            color: None,
+            value_type: None,
+            temporal_mode: None,
+            unit: None,
+            default_for_type_id: None,
+            default_for_type_ids: Some(ids),
+            target_type_id: None,
+            archived: None,
+        })?;
+        Ok(())
+    }
+
+    /// Returns the set of all entity IDs marked as "Sensible Daten" (`sensible-daten` = true).
+    /// Also marks every object whose assigned Type itself carries `Sensible Daten = true`.
+    pub fn sensitive_entity_ids(&self) -> Result<HashSet<String>> {
+        let mut pred_stmt = self.conn.prepare(
+            "SELECT p.predicate_id
+             FROM predicate_defs p
+             JOIN entities e ON e.id = p.predicate_id
+             WHERE p.predicate_id = ?1
+                OR lower(p.slug) IN ('sensible-daten', 'sensitive-data')
+                OR lower(trim(e.title)) IN ('sensible daten', 'sensitive data')",
+        )?;
+        let pred_ids: Vec<String> = pred_stmt
+            .query_map(params![SENSITIVE_DATA_PREDICATE_ID], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(pred_stmt);
+
+        if pred_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+
+        let pred_set: HashSet<String> = pred_ids.into_iter().collect();
+
+        // Walk facts newest-first and keep only the latest non-retracted value per subject
+        let mut stmt = self.conn.prepare(
+            "SELECT f.subject_id, f.predicate_id, f.value_bool, f.value_text
+             FROM facts f
+             WHERE f.retracted_at IS NULL
+             ORDER BY f.observed_at DESC, f.recorded_at DESC",
+        )?;
+        let mut seen_subjects: HashSet<String> = HashSet::new();
+        let mut direct_sensitive: HashSet<String> = HashSet::new();
+
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let pid: String = r.get(1)?;
+            if !pred_set.contains(&pid) {
+                continue;
+            }
+            let sid: String = r.get(0)?;
+            if !seen_subjects.insert(sid.clone()) {
+                continue;
+            }
+            let val_bool: Option<i64> = r.get(2)?;
+            let val_text: Option<String> = r.get(3)?;
+            let is_true = match val_bool {
+                Some(v) => v != 0,
+                None => val_text
+                    .as_deref()
+                    .map(|s| matches!(s.trim().to_lowercase().as_str(), "true" | "1" | "ja" | "yes"))
+                    .unwrap_or(false),
+            };
+            if is_true {
+                direct_sensitive.insert(sid);
+            }
+        }
+        drop(rows);
+        drop(stmt);
+
+        if direct_sensitive.is_empty() {
+            return Ok(direct_sensitive);
+        }
+
+        // Defense-in-depth: if any Type entity is marked sensitive, include all its member objects
+        let mut expanded = direct_sensitive.clone();
+        let mut et_stmt = self
+            .conn
+            .prepare("SELECT entity_id, type_id FROM entity_types")?;
+        let mut et_rows = et_stmt.query([])?;
+        while let Some(r) = et_rows.next()? {
+            let eid: String = r.get(0)?;
+            let tid: String = r.get(1)?;
+            if direct_sensitive.contains(&tid) {
+                expanded.insert(eid);
+            }
+        }
+        Ok(expanded)
+    }
+
+    pub fn is_entity_sensitive(&self, entity_id: &str) -> Result<bool> {
+        let sensitive = self.sensitive_entity_ids()?;
+        Ok(sensitive.contains(entity_id))
+    }
+
+    pub fn get_attachment_entity_id(&self, attachment_id: &str) -> Result<Option<String>> {
+        let res = self
+            .conn
+            .query_row(
+                "SELECT entity_id FROM attachments WHERE id = ?1 AND deleted_at IS NULL",
+                params![attachment_id],
+                |r| r.get::<_, String>(0),
             )
             .optional()?;
         Ok(res)

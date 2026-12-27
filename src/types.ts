@@ -458,6 +458,9 @@ export interface AssistantStatus {
   configured: boolean;
   provider: string;
   model: string;
+  sensitiveConfigured?: boolean;
+  sensitiveProvider?: string;
+  sensitiveModel?: string;
 }
 
 export interface AssistantChatMessage {
@@ -470,6 +473,7 @@ export interface AssistantChatRequest {
   locale?: string;
   activeEntityId?: string | null;
   activeEntityTitle?: string | null;
+  includeSensitive?: boolean;
 }
 
 export interface AssistantActionLog {
@@ -485,6 +489,7 @@ export interface AssistantChatResponse {
   model: string;
   actions: AssistantActionLog[];
   mutated: boolean;
+  sensitiveMode?: boolean;
 }
 
 export interface PublicAiSettings {
@@ -517,17 +522,21 @@ export interface PublicCaldavSettings {
 
 export interface PublicServerSettings {
   ai: PublicAiSettings;
+  sensitiveAi: PublicAiSettings;
   caldav: PublicCaldavSettings;
 }
 
+export interface UpdateAiSettingsPayload {
+  provider?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  model?: string;
+  baseUrl?: string;
+}
+
 export interface UpdateServerSettingsInput {
-  ai?: {
-    provider?: string;
-    apiKey?: string;
-    clearApiKey?: boolean;
-    model?: string;
-    baseUrl?: string;
-  };
+  ai?: UpdateAiSettingsPayload;
+  sensitiveAi?: UpdateAiSettingsPayload;
   caldav?: {
     mode?: string;
     baseUrl?: string;
@@ -635,6 +644,62 @@ export interface ObsidianImportResult {
   attachmentsCreated: number;
   attachmentsSkipped: number;
   linksResolved: number;
+  warnings: string[];
+}
+
+export interface BankTransactionPreview {
+  bookingDate: string;
+  valueDate: string | null;
+  amount: number;
+  currency: string;
+  counterparty: string;
+  counterpartyIban: string | null;
+  purpose: string;
+  bookingType: string | null;
+  category: string | null;
+  balanceAfter: number | null;
+  alreadyImported: boolean;
+  fingerprint: string;
+}
+
+export interface BankImportPreview {
+  filename: string;
+  detectedFormat: string;
+  detectedBankLabel: string;
+  accountName: string | null;
+  accountIban: string | null;
+  latestBalance: number | null;
+  latestBalanceDate: string | null;
+  totalCount: number;
+  newCount: number;
+  duplicateCount: number;
+  dateFrom: string | null;
+  dateTo: string | null;
+  incomeSum: number;
+  expenseSum: number;
+  sample: BankTransactionPreview[];
+  warnings: string[];
+}
+
+export interface BankImportInput {
+  filename: string;
+  dataBase64: string;
+  accountNameOverride?: string | null;
+  accountIbanOverride?: string | null;
+  markSensitive: boolean;
+  autoCategorize: boolean;
+  skipExisting: boolean;
+  updateAccountBalance: boolean;
+}
+
+export interface BankImportResult {
+  detectedFormat: string;
+  detectedBankLabel: string;
+  accountEntityId: string | null;
+  accountEntityTitle: string | null;
+  transactionsCreated: number;
+  transactionsSkipped: number;
+  balanceRecorded: boolean;
   warnings: string[];
 }
 
