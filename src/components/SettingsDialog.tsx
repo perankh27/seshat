@@ -568,7 +568,7 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
       title={tx("Einstellungen & Integrationen", "Settings & Integrations")}
     >
       <form onSubmit={handleSave}>
-        <div className="dialog-body">
+        <div className="dialog-sticky-top">
           <div className="entity-tabs" role="tablist">
             <button
               type="button"
@@ -655,6 +655,9 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
               <span>{testResult.message}</span>
             </div>
           )}
+        </div>
+
+        <div className="dialog-body">
 
           {loading ? (
             <div className="empty-state">
@@ -1010,7 +1013,7 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
                 </>
               )}
             </div>
-          ) : (
+          ) : tab === "caldav" ? (
             <div className="form-grid">
               <div className="field field-full">
                 <label htmlFor="set-cal-mode">{tx("CalDAV-Typ", "CalDAV Mode")}</label>
@@ -1228,9 +1231,7 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
                 </>
               )}
             </div>
-          )}
-
-          {!loading && tab === "immich" && (
+          ) : (
             <div className="form-grid">
               <div className="field field-full">
                 <label htmlFor="set-immich-base-url">
