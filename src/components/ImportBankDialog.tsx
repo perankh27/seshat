@@ -1,4 +1,5 @@
-import { useRef, useState, type ChangeEvent, type DragEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   AlertCircle,
   CheckCircle2,
@@ -8,10 +9,18 @@ import {
   Lock,
   Upload,
 } from "lucide-react";
-import { api } from "../api";
+import { api, isTauriRuntime } from "../api";
 import { useI18n } from "../i18n";
 import type { BankImportPreview, BankImportResult } from "../types";
 import { ModalDialog } from "./ModalDialog";
+
+interface BankImportProgressEvent {
+  phase: "preparing" | "importing" | "committing" | "syncing";
+  processed: number;
+  total: number;
+  created: number;
+  skipped: number;
+}
 
 interface ImportBankDialogProps {
   open: boolean;
@@ -63,9 +72,25 @@ export function ImportBankDialog({
   const [dragOver, setDragOver] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [progress, setProgress] = useState<BankImportProgressEvent | null>(null);
   const [preview, setPreview] = useState<BankImportPreview | null>(null);
   const [result, setResult] = useState<BankImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !isTauriRuntime()) return;
+    let unlisten: (() => void) | null = null;
+    listen<BankImportProgressEvent>("seshat://bank-import-progress", (event) => {
+      setProgress(event.payload);
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [open]);
 
   const analyzeFile = async (file: File) => {
     setAnalyzing(true);
@@ -107,6 +132,13 @@ export function ImportBankDialog({
   const handleImport = async () => {
     if (!preview || !dataBase64 || importing) return;
     setImporting(true);
+    setProgress({
+      phase: "preparing",
+      processed: 0,
+      total: preview.totalCount,
+      created: 0,
+      skipped: 0,
+    });
     setError(null);
     setResult(null);
     try {
@@ -120,6 +152,13 @@ export function ImportBankDialog({
         skipExisting,
         updateAccountBalance: updateBalance,
       });
+      setProgress({
+        phase: "syncing",
+        processed: preview.totalCount,
+        total: preview.totalCount,
+        created: res.transactionsCreated,
+        skipped: res.transactionsSkipped,
+      });
       setResult(res);
       await onImported();
       // Refresh preview so already-imported badges update immediately
@@ -129,6 +168,7 @@ export function ImportBankDialog({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setImporting(false);
+      setProgress(null);
     }
   };
 
@@ -220,6 +260,56 @@ export function ImportBankDialog({
           <div className="sync-banner" data-kind="err">
             <AlertCircle size={16} />
             <span>{error}</span>
+          </div>
+        )}
+
+        {importing && progress && (
+          <div className="update-progress-box" role="status" aria-live="polite">
+            <div className="update-progress-label">
+              <Loader2 size={14} className="spin" />
+              <span>
+                {progress.phase === "preparing"
+                  ? tx(
+                      `Bereite Import vor (${progress.total} Buchungen)…`,
+                      `Preparing import (${progress.total} transactions)…`,
+                    )
+                  : progress.phase === "committing"
+                    ? tx(
+                        `Speichere Datenbank-Transaktion (${progress.created} neu, ${progress.skipped} übersprungen)…`,
+                        `Committing database transaction (${progress.created} new, ${progress.skipped} skipped)…`,
+                      )
+                    : progress.phase === "syncing"
+                      ? tx(
+                          `Aktualisiere Workspace (${progress.created} Buchungen importiert)…`,
+                          `Refreshing workspace (${progress.created} transactions imported)…`,
+                        )
+                      : tx(
+                          `Importiere Buchungen… ${progress.total > 0 ? Math.round((progress.processed / progress.total) * 100) : 0}% (${progress.processed} / ${progress.total} · ${progress.created} neu${progress.skipped > 0 ? `, ${progress.skipped} übersprungen` : ""})`,
+                          `Importing transactions… ${progress.total > 0 ? Math.round((progress.processed / progress.total) * 100) : 0}% (${progress.processed} / ${progress.total} · ${progress.created} new${progress.skipped > 0 ? `, ${progress.skipped} skipped` : ""})`,
+                        )}
+              </span>
+            </div>
+            <div className="update-progress-track">
+              <div
+                className="update-progress-fill"
+                style={{
+                  width:
+                    progress.phase === "importing" && progress.total > 0
+                      ? `${Math.min(100, Math.round((progress.processed / progress.total) * 100))}%`
+                      : progress.phase === "committing" || progress.phase === "syncing"
+                        ? "100%"
+                        : "100%",
+                }}
+                data-indeterminate={
+                  progress.phase === "preparing" ||
+                  progress.phase === "committing" ||
+                  progress.phase === "syncing" ||
+                  !isTauriRuntime()
+                    ? "true"
+                    : "false"
+                }
+              />
+            </div>
           </div>
         )}
 

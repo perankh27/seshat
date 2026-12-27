@@ -88,6 +88,17 @@ pub struct BankImportResult {
     pub warnings: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BankImportProgress {
+    /// "preparing" | "importing" | "committing"
+    pub phase: String,
+    pub processed: usize,
+    pub total: usize,
+    pub created: usize,
+    pub skipped: usize,
+}
+
 #[derive(Debug, Clone)]
 struct ParsedBankTx {
     booking_date: String, // YYYY-MM-DD
@@ -1497,18 +1508,41 @@ fn build_transfer_doc(tx: &ParsedBankTx, category: Option<&str>) -> serde_json::
 }
 
 pub fn import_bank_bytes(db: &SeshatDb, input: BankImportInput) -> Result<BankImportResult> {
+    import_bank_bytes_with_progress(db, input, |_| {})
+}
+
+pub fn import_bank_bytes_with_progress<F>(
+    db: &SeshatDb,
+    input: BankImportInput,
+    mut on_progress: F,
+) -> Result<BankImportResult>
+where
+    F: FnMut(BankImportProgress),
+{
     let bytes = crate::util::base64_decode(&input.data_base64)
         .map_err(|e| CoreError::InvalidInput(format!("Ungültige Base64-Dateidaten: {e}")))?;
     let parsed = parse_bank_bytes(&input.filename, &bytes)?;
+    let total = parsed.transactions.len();
+    on_progress(BankImportProgress {
+        phase: "preparing".to_string(),
+        processed: 0,
+        total,
+        created: 0,
+        skipped: 0,
+    });
 
-    db.with_transaction(|db| import_bank_parsed_in_tx(db, parsed, &input))
+    db.with_transaction(|db| import_bank_parsed_in_tx(db, parsed, &input, &mut on_progress))
 }
 
-fn import_bank_parsed_in_tx(
+fn import_bank_parsed_in_tx<F>(
     db: &SeshatDb,
     parsed: ParsedBankFile,
     input: &BankImportInput,
-) -> Result<BankImportResult> {
+    on_progress: &mut F,
+) -> Result<BankImportResult>
+where
+    F: FnMut(BankImportProgress),
+{
     let schema = ensure_bank_schema(db)?;
 
     let account_iban = input
@@ -1632,10 +1666,22 @@ fn import_bank_parsed_in_tx(
 
     let mut created_count = 0usize;
     let mut skipped_count = 0usize;
+    let total_txs = parsed.transactions.len();
+    let emit_step = if total_txs <= 40 { 1 } else { 15 };
 
-    for tx in &parsed.transactions {
+    for (idx, tx) in parsed.transactions.iter().enumerate() {
         if input.skip_existing && existing_fps.contains(&tx.fingerprint) {
             skipped_count += 1;
+            let processed = idx + 1;
+            if processed % emit_step == 0 || processed == total_txs {
+                on_progress(BankImportProgress {
+                    phase: "importing".to_string(),
+                    processed,
+                    total: total_txs,
+                    created: created_count,
+                    skipped: skipped_count,
+                });
+            }
             continue;
         }
 
@@ -1832,7 +1878,26 @@ fn import_bank_parsed_in_tx(
 
         db.set_import_mapping(SOURCE_NAME, &tx.fingerprint, &ent.id)?;
         created_count += 1;
+
+        let processed = idx + 1;
+        if processed % emit_step == 0 || processed == total_txs {
+            on_progress(BankImportProgress {
+                phase: "importing".to_string(),
+                processed,
+                total: total_txs,
+                created: created_count,
+                skipped: skipped_count,
+            });
+        }
     }
+
+    on_progress(BankImportProgress {
+        phase: "committing".to_string(),
+        processed: total_txs,
+        total: total_txs,
+        created: created_count,
+        skipped: skipped_count,
+    });
 
     let _ = SENSITIVE_DATA_PREDICATE_ID; // keep import explicit
 

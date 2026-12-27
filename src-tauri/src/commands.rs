@@ -573,13 +573,17 @@ pub async fn preview_bank_import(
 
 #[tauri::command]
 pub async fn import_bank_file(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: BankImportInput,
 ) -> Result<BankImportResult, String> {
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || {
         let guard = db.lock().map_err(|e| format!("DB lock error: {e}"))?;
-        seshat_core::import_bank::import_bank_bytes(&guard, input).map_err(|e| e.to_string())
+        seshat_core::import_bank::import_bank_bytes_with_progress(&guard, input, |progress| {
+            let _ = app.emit("seshat://bank-import-progress", &progress);
+        })
+        .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("Worker error: {e}"))?
