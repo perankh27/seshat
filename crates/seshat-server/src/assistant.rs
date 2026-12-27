@@ -705,27 +705,53 @@ fn build_system_instruction(req: &AssistantChatRequest, active_entity_is_sensiti
     let today_iso = now.format("%Y-%m-%d").to_string();
     let weekday = now.format("%A").to_string();
     let lang = req.locale.as_deref().unwrap_or("de");
+    let is_en = lang.eq_ignore_ascii_case("en");
 
-    let mut prompt = format!(
-        "You are Seshat's built-in personal knowledge assistant. \
-         Today is {today_iso} ({weekday}). \
-         Respond concisely, helpfully, and accurately in the user's language (default UI language: {lang}). \
-         Use the provided Seshat tools to look up facts, notes, time series, types, and objects before answering questions about the user's workspace. \
-         When analyzing bank transfers ('Überweisung') or computing sums/totals/monthly breakdowns, ALWAYS call 'query_type_facts' so exact SQLite aggregations are used instead of mental math. \
-         When recording facts or editing notes:\n\
-         - Always verify existing objects and property names via tools first so you match exact titles and predicates.\n\
-         - Never invent data that was not found in the workspace.\n\
-         - For checkboxes in daily journals, use '- [ ] @ObjectTitle ...' syntax in append_note so Seshat creates clickable mentions.\n\
-         - Summarize clearly what you read or changed."
-    );
+    let mut prompt = if is_en {
+        format!(
+            "You are Seshat's built-in personal knowledge assistant. \
+             Today is {today_iso} ({weekday}). \
+             ALWAYS respond in English — concisely, helpfully, and accurately. \
+             Use the provided Seshat tools to look up facts, notes, time series, types, and objects before answering questions about the user's workspace. \
+             When analyzing bank transfers ('Überweisung') or computing sums/totals/monthly breakdowns, ALWAYS call 'query_type_facts' with type_name='Überweisung' and group_by='month' (or 'category'/'counterparty'). \
+             Copy all numbers, totals, date ranges, and summary tables 1:1 from the tool result — NEVER do mental arithmetic and NEVER invent values.\n\
+             When recording facts or editing notes:\n\
+             - Always verify existing objects and property names via tools first.\n\
+             - Never invent data that was not found in the workspace.\n\
+             - For checkboxes in daily journals, use '- [ ] @ObjectTitle ...' syntax in append_note.\n\
+             - Summarize clearly what you read or changed."
+        )
+    } else {
+        format!(
+            "Du bist der integrierte persönliche Wissens-Assistent von Seshat. \
+             Heute ist {today_iso} ({weekday}). \
+             WICHTIG: Antworte AUSSCHLIESSLICH auf Deutsch — niemals auf Chinesisch oder Englisch! \
+             Nutze immer zuerst die bereitgestellten Seshat-Tools, um Fakten, Notizen, Zeitreihen, Typen und Objekte abzufragen. \
+             Regeln für Bankdaten & Auswertungen:\n\
+             - Für Einnahmen/Ausgaben, Summen, Monatsvergleiche oder Kategorien rufe IMMER 'query_type_facts' mit type_name=\"Überweisung\" auf (bei Monatsvergleich unbedingt group_by=\"month\", bei Kategorien group_by=\"category\", bei Empfängern group_by=\"counterparty\").\n\
+             - Übernimm alle Beträge, Zeiträume und die fertige 'summaryTable' exakt 1:1 aus dem Tool-Ergebnis. Rechne NIEMALS selbst im Kopf, erfinde NIEMALS Zahlen und verwechsle niemals einzelne Beispielzeilen ('items') mit der Gesamtsumme.\n\
+             - Prüfe bei Änderungen zuerst existierende Objekte/Eigenschaften und nutze für Aufgaben in Tagesjournalen '- [ ] @Objektname ...' in append_note.\n\
+             - Fasse klar, kompakt und übersichtlich auf Deutsch zusammen."
+        )
+    };
 
     if req.include_sensitive {
+        if is_en {
+            prompt.push_str(
+                "\n\nPrivacy mode: You are running as the dedicated private 'Sensible Daten' assistant with full access to sensitive objects (such as bank accounts and bank transfers).",
+            );
+        } else {
+            prompt.push_str(
+                "\n\nDatenschutz-Modus: Du läufst als privater lokaler Assistent für 'Sensible Daten' und hast Zugriff auf als sensibel markierte Objekte (z. B. Bankkonten und Überweisungen). Antworte stets auf Deutsch.",
+            );
+        }
+    } else if is_en {
         prompt.push_str(
-            "\n\nPrivacy mode: You are running as the dedicated private 'Sensible Daten' assistant and have access to objects marked with the 'Sensible Daten' property (such as bank accounts and bank transfers).",
+            "\n\nPrivacy guard: Objects marked with the system property 'Sensible Daten' are strictly hidden from you by the server. If the user asks about bank transfers or other sensitive objects, politely explain that they can switch to the local 'Sensible Daten' assistant mode in the chat header.",
         );
     } else {
         prompt.push_str(
-            "\n\nPrivacy guard: Objects marked with the system property 'Sensible Daten' are strictly hidden from you by the server. If the user asks about bank transfers or other sensitive objects, politely explain that they can switch to the local 'Sensible Daten' assistant mode in the chat header.",
+            "\n\nDatenschutz-Schutz: Objekte mit der Eigenschaft 'Sensible Daten' sind für dich serverseitig streng ausgeblendet. Wenn der Nutzer nach Bankdaten oder sensiblen Objekten fragt, weise freundlich darauf hin, oben im Chat auf den lokalen Modus 'Sensible Daten' umzuschalten.",
         );
     }
 
@@ -737,7 +763,7 @@ fn build_system_instruction(req: &AssistantChatRequest, active_entity_is_sensiti
     {
         if !req.include_sensitive && active_entity_is_sensitive {
             prompt.push_str(
-                "\n\nNote: The object currently open in the user's UI is marked as 'Sensible Daten' and is intentionally NOT shared with the standard assistant.",
+                "\n\nHinweis: Das aktuell geöffnete Objekt ist als 'Sensible Daten' markiert und wird nicht an den Standard-Assistenten übermittelt.",
             );
         } else {
             let title = req
@@ -746,8 +772,8 @@ fn build_system_instruction(req: &AssistantChatRequest, active_entity_is_sensiti
                 .unwrap_or("(unbenannt)")
                 .trim();
             prompt.push_str(&format!(
-                "\n\nCurrently open object in the user's UI: \"{title}\" (entity_id: {active_id}). \
-                 If the user refers to 'this object', 'this note', 'hier', or omits an entity name when asking to record a fact or summarize, assume they mean this currently open object."
+                "\n\nAktuell geöffnetes Objekt in der UI: \"{title}\" (entity_id: {active_id}). \
+                 Bezieht sich der Nutzer auf 'dieses Objekt' oder 'hier', ist dieses Objekt gemeint — bei allgemeinen Fragen (z. B. Bankdaten / Überweisungen) aber immer das passende Tool wie query_type_facts nutzen."
             ));
         }
     }
@@ -1045,6 +1071,18 @@ fn check_active_entity_sensitive(state: &ServerState, req: &AssistantChatRequest
         .unwrap_or(false)
 }
 
+fn strip_thinking_blocks(raw: &str) -> String {
+    let mut out = raw.to_string();
+    while let (Some(start), Some(end)) = (out.find("<think>"), out.find("</think>")) {
+        if end > start {
+            out.replace_range(start..end + "</think>".len(), "");
+        } else {
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
 pub async fn run_chat(
     state: &ServerState,
     cfg: &AssistantConfig,
@@ -1056,11 +1094,157 @@ pub async fn run_chat(
     let active_sensitive = check_active_entity_sensitive(state, req);
     let mut resp = match cfg.kind {
         AiProviderKind::Gemini => run_chat_gemini(state, cfg, req, active_sensitive).await?,
+        AiProviderKind::OpenAiCompatible if cfg.provider_id == "ollama" => {
+            run_chat_ollama(state, cfg, req, active_sensitive).await?
+        }
         AiProviderKind::OpenAiCompatible => run_chat_openai(state, cfg, req, active_sensitive).await?,
         AiProviderKind::Anthropic => run_chat_anthropic(state, cfg, req, active_sensitive).await?,
     };
+    resp.reply = strip_thinking_blocks(&resp.reply);
     resp.sensitive_mode = req.include_sensitive;
     Ok(resp)
+}
+
+/// Native Ollama `/api/chat` client.
+/// Unlike Ollama's OpenAI-compatible `/v1/chat/completions` endpoint, `/api/chat` honors
+/// `options.num_ctx` (16384) so tool schemas + bank results never truncate the system prompt!
+async fn run_chat_ollama(
+    state: &ServerState,
+    cfg: &AssistantConfig,
+    req: &AssistantChatRequest,
+    active_sensitive: bool,
+) -> Result<AssistantChatResponse, String> {
+    let client = Client::builder()
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|e| format!("HTTP-Client Fehler: {e}"))?;
+
+    let system_instruction = build_system_instruction(req, active_sensitive);
+    let mut messages: Vec<JsonValue> = vec![json!({
+        "role": "system",
+        "content": system_instruction
+    })];
+    for m in &req.messages {
+        if m.text.trim().is_empty() {
+            continue;
+        }
+        let role = if m.role == "assistant" || m.role == "model" {
+            "assistant"
+        } else {
+            "user"
+        };
+        messages.push(json!({ "role": role, "content": m.text }));
+    }
+
+    let tools = openai_tool_declarations();
+    let root = cfg
+        .base_url
+        .trim_end_matches('/')
+        .strip_suffix("/v1")
+        .unwrap_or(cfg.base_url.trim_end_matches('/'))
+        .trim_end_matches('/');
+    let url = format!("{root}/api/chat");
+    let mut actions: Vec<AssistantActionLog> = Vec::new();
+    let mut any_mutated = false;
+
+    for _round in 0..MAX_TOOL_ROUNDS {
+        let payload = json!({
+            "model": cfg.model,
+            "messages": messages,
+            "tools": tools,
+            "stream": false,
+            "options": {
+                "num_ctx": 16384,
+                "temperature": 0.15
+            }
+        });
+
+        let mut req_builder = client
+            .post(&url)
+            .header("Content-Type", "application/json");
+        if !cfg.api_key.is_empty() {
+            req_builder = req_builder.bearer_auth(&cfg.api_key);
+        }
+
+        let resp = req_builder
+            .body(payload.to_string())
+            .send()
+            .await
+            .map_err(|e| format!("Ollama-Server nicht erreichbar: {e}"))?;
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let err_msg = serde_json::from_str::<JsonValue>(&body_text)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|m| m.as_str()).map(str::to_string))
+                .unwrap_or_else(|| body_text.chars().take(240).collect());
+            return Err(format!("Ollama Fehler (HTTP {status}): {err_msg}"));
+        }
+
+        let parsed: JsonValue = serde_json::from_str(&body_text)
+            .map_err(|e| format!("Ungültiges Ollama-JSON: {e}"))?;
+        let Some(msg) = parsed.get("message").cloned() else {
+            return Err("Ollama lieferte keine Antwort.".to_string());
+        };
+
+        let tool_calls = msg
+            .get("tool_calls")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        if tool_calls.is_empty() {
+            let reply = msg
+                .get("content")
+                .and_then(|c| c.as_str())
+                .unwrap_or("Erledigt.")
+                .trim()
+                .to_string();
+            return Ok(AssistantChatResponse {
+                reply,
+                model: cfg.model.clone(),
+                actions,
+                mutated: any_mutated,
+                sensitive_mode: req.include_sensitive,
+            });
+        }
+
+        messages.push(msg);
+
+        for tc in tool_calls {
+            let fn_name = tc
+                .pointer("/function/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let args_val: JsonValue = match tc.pointer("/function/arguments") {
+                Some(JsonValue::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+                Some(v @ JsonValue::Object(_)) => v.clone(),
+                _ => json!({}),
+            };
+
+            let (tool_result, action_log) =
+                execute_tool(state, fn_name, &args_val, req.include_sensitive).await;
+            if let Some(log) = action_log {
+                if log.mutated {
+                    any_mutated = true;
+                }
+                actions.push(log);
+            }
+            messages.push(json!({
+                "role": "tool",
+                "tool_name": fn_name,
+                "content": serde_json::to_string(&tool_result).unwrap_or_else(|_| "{}".to_string())
+            }));
+        }
+    }
+
+    Ok(AssistantChatResponse {
+        reply: "Ich habe die angeforderten Schritte ausgeführt.".to_string(),
+        model: cfg.model.clone(),
+        actions,
+        mutated: any_mutated,
+        sensitive_mode: req.include_sensitive,
+    })
 }
 
 async fn run_chat_openai(
@@ -2320,11 +2504,8 @@ fn execute_query_type_facts(
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_lowercase())
         .unwrap_or_else(|| "none".to_string());
-    let limit = args
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(20)
-        .clamp(1, 60) as usize;
+    let explicit_limit = args.get("limit").and_then(|v| v.as_u64());
+    let limit = explicit_limit.unwrap_or(15).clamp(1, 60) as usize;
 
     let find_pred_id = |names: &[&str]| -> Option<String> {
         for name in names {
@@ -2379,6 +2560,8 @@ fn execute_query_type_facts(
     let mut expense_sum = 0.0f64;
     let mut min_val: Option<f64> = None;
     let mut max_val: Option<f64> = None;
+    let mut min_date: Option<String> = None;
+    let mut max_date: Option<String> = None;
     let mut num_count = 0usize;
 
     // Group stats: key -> (count, sum, income_sum, expense_sum)
@@ -2464,6 +2647,14 @@ fn execute_query_type_facts(
         }
 
         matched_count += 1;
+        if row_date.len() >= 10 {
+            if min_date.as_deref().is_none_or(|d| row_date.as_str() < d) {
+                min_date = Some(row_date.clone());
+            }
+            if max_date.as_deref().is_none_or(|d| row_date.as_str() > d) {
+                max_date = Some(row_date.clone());
+            }
+        }
         if let Some(n) = num_val {
             total_sum += n;
             if n >= 0.0 {
@@ -2529,11 +2720,17 @@ fn execute_query_type_facts(
         ));
     }
 
-    // Sort items newest first
+    // Sort items newest first. When group_by is active and no explicit limit was requested,
+    // omit raw items so small local LLMs focus strictly on the exact aggregated group totals!
     matched_rows.sort_by(|a, b| b.0.cmp(&a.0));
-    let items: Vec<JsonValue> = matched_rows.into_iter().take(limit).map(|(_, v)| v).collect();
+    let items: Vec<JsonValue> = if group_by != "none" && explicit_limit.is_none() {
+        Vec::new()
+    } else {
+        matched_rows.into_iter().take(limit).map(|(_, v)| v).collect()
+    };
 
     let round2 = |v: f64| (v * 100.0).round() / 100.0;
+    let unit_str = num_pred_unit.as_deref().unwrap_or("€");
 
     let mut group_list: Vec<JsonValue> = groups
         .into_iter()
@@ -2554,7 +2751,41 @@ fn execute_query_type_facts(
             let bv = b["sum"].as_f64().unwrap_or(0.0).abs();
             bv.partial_cmp(&av).unwrap_or(std::cmp::Ordering::Equal)
         });
+        if group_list.len() > 25 {
+            group_list.truncate(25);
+        }
     }
+
+    let summary_table = if !group_list.is_empty() {
+        let col_label = match group_by.as_str() {
+            "month" => "Monat",
+            "category" => "Kategorie",
+            "counterparty" => "Gegenpartei",
+            _ => "Gruppe",
+        };
+        let mut md = format!(
+            "| {col_label} | Buchungen | Einnahmen ({unit_str}) | Ausgaben ({unit_str}) | Saldo ({unit_str}) |\n| --- | ---: | ---: | ---: | ---: |\n"
+        );
+        for g in &group_list {
+            let key = g["key"].as_str().unwrap_or("-");
+            let cnt = g["count"].as_u64().unwrap_or(0);
+            let inc = g["incomeSum"].as_f64().unwrap_or(0.0);
+            let exp = g["expenseSum"].as_f64().unwrap_or(0.0);
+            let net = g["sum"].as_f64().unwrap_or(0.0);
+            md.push_str(&format!(
+                "| {key} | {cnt} | {inc:.2} | {exp:.2} | {net:.2} |\n"
+            ));
+        }
+        md.push_str(&format!(
+            "| **Gesamt** | **{matched_count}** | **{:.2}** | **{:.2}** | **{:.2}** |",
+            round2(income_sum),
+            round2(expense_sum),
+            round2(total_sum),
+        ));
+        Some(md)
+    } else {
+        None
+    };
 
     let avg = if num_count > 0 {
         Some(round2(total_sum / num_count as f64))
@@ -2565,6 +2796,8 @@ fn execute_query_type_facts(
     let mut result = json!({
         "type": target_type.title,
         "matchedCount": matched_count,
+        "dateFrom": min_date,
+        "dateTo": max_date,
         "numericProperty": num_pred_title,
         "unit": num_pred_unit,
         "sum": round2(total_sum),
@@ -2574,8 +2807,23 @@ fn execute_query_type_facts(
         "min": min_val.map(round2),
         "max": max_val.map(round2),
         "groups": group_list,
-        "items": items,
     });
+    if let Some(tbl) = summary_table {
+        result["summaryTable"] = json!(tbl);
+    }
+    if !items.is_empty() {
+        result["items"] = json!(items);
+        if matched_count > items.len() {
+            result["itemsNote"] = json!(format!(
+                "Zeigt nur die {} neuesten von {} passenden Buchungen. Die Summen (incomeSum, expenseSum, sum) gelten für ALLE {} Buchungen im Zeitraum {:?} bis {:?}.",
+                items.len(),
+                matched_count,
+                matched_count,
+                min_date,
+                max_date
+            ));
+        }
+    }
     if !allow_sensitive && hidden_sensitive_count > 0 {
         result["hiddenSensitiveCount"] = json!(hidden_sensitive_count);
         result["privacyNote"] = json!(

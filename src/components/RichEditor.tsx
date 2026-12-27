@@ -180,6 +180,7 @@ interface RichEditorProps {
   onOpenInlineFact?: () => void;
   onOpenHistory?: () => void;
   insertFactRef?: React.MutableRefObject<((text: string) => void) | null>;
+  insertImageRef?: React.MutableRefObject<((meta: AttachmentMeta, caption?: string) => void) | null>;
   flushSaveRef?: React.MutableRefObject<(() => Promise<void>) | null>;
   externalDocOverride?: { tick: number; docJson: Record<string, unknown> } | null;
   findTriggerTick?: number;
@@ -243,6 +244,7 @@ export function RichEditor({
   onOpenInlineFact,
   onOpenHistory,
   insertFactRef,
+  insertImageRef,
   flushSaveRef,
   externalDocOverride = null,
   findTriggerTick = 0,
@@ -1623,6 +1625,31 @@ export function RichEditor({
       };
     }
   }, [editor, insertFactRef]);
+
+  useEffect(() => {
+    if (!insertImageRef) return;
+    insertImageRef.current = (meta: AttachmentMeta, caption?: string) => {
+      if (!editor || editor.isDestroyed) return;
+      editor
+        .chain()
+        .focus("end")
+        .insertContent([
+          {
+            type: "seshatImage",
+            attrs: {
+              attachmentId: meta.id,
+              filename: meta.filename,
+              caption: caption ?? "",
+            },
+          },
+          { type: "paragraph" },
+        ])
+        .run();
+    };
+    return () => {
+      insertImageRef.current = null;
+    };
+  }, [editor, insertImageRef]);
 
   useEffect(() => {
     if (!editor) return;

@@ -24,6 +24,8 @@ import {
   Star,
   Tags,
   Trash2,
+  UserCheck,
+  UserRoundPlus,
   X,
 } from "lucide-react";
 import { api } from "../api";
@@ -32,6 +34,7 @@ import type {
   AddAttachmentInput,
   AttachmentMeta,
   Entity,
+  EntityCarddavStatus,
   EntityDetail,
   EntityListItem,
   EntityRefBadge,
@@ -49,6 +52,8 @@ import { PropertyCard } from "./PropertyCard";
 import { PropertyTable, type BirthdayCalendarControl } from "./PropertyTable";
 import { RichEditor } from "./RichEditor";
 import { ConflictResolveDialog } from "./ConflictResolveDialog";
+import { EntityContactSyncDialog } from "./EntityContactSyncDialog";
+import { JournalPhotosStrip } from "./JournalPhotosStrip";
 import { NoteHistoryDialog } from "./NoteHistoryDialog";
 import { TimeSeriesDialog } from "./TimeSeriesDialog";
 
@@ -167,6 +172,8 @@ export function EntityView({
   const [bdayStatus, setBdayStatus] = useState<NextcloudBirthdayStatus | null>(null);
   const [bdayBusy, setBdayBusy] = useState(false);
   const [bdayError, setBdayError] = useState<string | null>(null);
+  const [carddavStatus, setCarddavStatus] = useState<EntityCarddavStatus | null>(null);
+  const [contactSyncOpen, setContactSyncOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [conflictOpen, setConflictOpen] = useState(false);
   const [resolvingQuick, setResolvingQuick] = useState(false);
@@ -175,6 +182,7 @@ export function EntityView({
     docJson: Record<string, unknown>;
   } | null>(null);
   const insertFactRef = useRef<((text: string) => void) | null>(null);
+  const insertImageRef = useRef<((meta: AttachmentMeta, caption?: string) => void) | null>(null);
   const flushSaveRef = useRef<(() => Promise<void>) | null>(null);
   const tabRefs = useRef<
     Record<"notes" | "media" | "properties" | "links" | "daylog", HTMLButtonElement | null>
@@ -213,6 +221,45 @@ export function EntityView({
     [properties],
   );
   const birthdayDate = birthdaySummary?.latestFact?.valueText?.trim() ?? null;
+
+  const isPersonLike = useMemo(() => {
+    const hasPersonType = types.some((t) => {
+      const n = t.title.trim().toLowerCase();
+      return (
+        n === "person" ||
+        n === "personen" ||
+        n === "kontakt" ||
+        n === "kontakte" ||
+        n === "kontakt / ort" ||
+        n === "mensch"
+      );
+    });
+    const hasCarddavUid = properties.some(
+      (p) =>
+        (p.predicate.slug === "carddav-uid" || p.predicate.slug === "kontakt-uid") &&
+        Boolean(p.latestFact?.valueText?.trim()),
+    );
+    return hasPersonType || hasCarddavUid;
+  }, [types, properties]);
+
+  useEffect(() => {
+    if (!isPersonLike) {
+      setCarddavStatus(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getEntityCarddavStatus(entity.id)
+      .then((res) => {
+        if (!cancelled) setCarddavStatus(res);
+      })
+      .catch(() => {
+        if (!cancelled) setCarddavStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [entity.id, isPersonLike]);
 
   useEffect(() => {
     if (!birthdayDate) {
@@ -541,6 +588,41 @@ export function EntityView({
             <Tags size={13} />
             <span>{tx("Typ ändern", "Edit types")}</span>
           </button>
+
+          {isPersonLike && carddavStatus?.configured && (
+            <button
+              type="button"
+              className="bday-cal-btn"
+              data-synced={Boolean(carddavStatus.linked && !carddavStatus.hasDiff)}
+              data-stale={Boolean(carddavStatus.linked && carddavStatus.hasDiff)}
+              onClick={() => setContactSyncOpen(true)}
+              title={
+                carddavStatus.linked
+                  ? carddavStatus.hasDiff
+                    ? tx(
+                        "Abweichungen zwischen Seshat und Nextcloud-Kontakt — klicken zum Abgleichen",
+                        "Differences between Seshat and Nextcloud contact — click to sync",
+                      )
+                    : tx(
+                        `Synchronisiert mit Nextcloud-Kontakt „${carddavStatus.contact?.fullName ?? ""}“ — klicken für Details`,
+                        `Synced with Nextcloud contact "${carddavStatus.contact?.fullName ?? ""}" — click for details`,
+                      )
+                  : tx(
+                      "Mit einem Nextcloud-/Pixel-Kontakt über CardDAV verknüpfen & synchronisieren",
+                      "Link & sync with a Nextcloud/phone contact via CardDAV",
+                    )
+              }
+            >
+              {carddavStatus.linked ? <UserCheck size={13} /> : <UserRoundPlus size={13} />}
+              <span>
+                {carddavStatus.linked
+                  ? carddavStatus.hasDiff
+                    ? tx("Kontakt abgleichen", "Sync contact")
+                    : tx("Kontakt synchron", "Contact synced")
+                  : tx("Kontakt verknüpfen", "Link contact")}
+              </span>
+            </button>
+          )}
 
           {birthdayCalendarControl && (
             <span className="bday-cal-inline-group">
@@ -922,6 +1004,17 @@ export function EntityView({
             </div>
           )}
 
+          {journalDayKey && (
+            <JournalPhotosStrip
+              dayKey={journalDayKey}
+              entityId={entity.id}
+              onAddAttachment={onAddAttachment}
+              onInsertInlineImage={(meta, caption) => {
+                insertImageRef.current?.(meta, caption);
+              }}
+            />
+          )}
+
           <RichEditor
             entityId={entity.id}
             initialDoc={entity.docJson}
@@ -942,6 +1035,7 @@ export function EntityView({
               })
             }
             insertFactRef={insertFactRef}
+            insertImageRef={insertImageRef}
             flushSaveRef={flushSaveRef}
             externalDocOverride={docOverride}
             findTriggerTick={findInNoteTick}
@@ -1461,6 +1555,18 @@ export function EntityView({
           </button>
         </div>
       </ModalDialog>
+
+      <EntityContactSyncDialog
+        open={contactSyncOpen}
+        entityId={entity.id}
+        entityTitle={titleDraft.trim() || entity.title}
+        initialStatus={carddavStatus}
+        onClose={() => setContactSyncOpen(false)}
+        onSynced={async (nextStatus) => {
+          setCarddavStatus(nextStatus);
+          await onWorkspaceMutated?.();
+        }}
+      />
 
       <NoteHistoryDialog
         open={historyOpen}

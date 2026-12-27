@@ -46,6 +46,23 @@ pub struct StoredCaldavSettings {
     pub seshat_public_url: String,
     #[serde(default)]
     pub sync_interval_secs: Option<u64>,
+    #[serde(default)]
+    pub carddav_addressbook: String,
+    #[serde(default)]
+    pub carddav_url: String,
+    #[serde(default)]
+    pub carddav_sync_group: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredImmichSettings {
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub public_url: String,
+    #[serde(default)]
+    pub api_key: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -57,6 +74,8 @@ pub struct StoredServerSettings {
     pub sensitive_ai: StoredAiSettings,
     #[serde(default)]
     pub caldav: StoredCaldavSettings,
+    #[serde(default)]
+    pub immich: StoredImmichSettings,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -89,6 +108,19 @@ pub struct UpdateCaldavSettingsInput {
     pub web_calendar_url: Option<String>,
     pub seshat_public_url: Option<String>,
     pub sync_interval_secs: Option<u64>,
+    pub carddav_addressbook: Option<String>,
+    pub carddav_url: Option<String>,
+    pub carddav_sync_group: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateImmichSettingsInput {
+    pub base_url: Option<String>,
+    pub public_url: Option<String>,
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -97,6 +129,7 @@ pub struct UpdateServerSettingsInput {
     pub ai: Option<UpdateAiSettingsInput>,
     pub sensitive_ai: Option<UpdateAiSettingsInput>,
     pub caldav: Option<UpdateCaldavSettingsInput>,
+    pub immich: Option<UpdateImmichSettingsInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +160,22 @@ pub struct PublicCaldavSettings {
     pub web_calendar_url: String,
     pub seshat_public_url: String,
     pub sync_interval_secs: u64,
+    #[serde(default)]
+    pub carddav_addressbook: String,
+    #[serde(default)]
+    pub carddav_url: String,
+    #[serde(default)]
+    pub carddav_sync_group: String,
+    pub configured: bool,
+    pub source: String, // "ui" | "env" | "none"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicImmichSettings {
+    pub base_url: String,
+    pub public_url: String,
+    pub has_api_key: bool,
     pub configured: bool,
     pub source: String, // "ui" | "env" | "none"
 }
@@ -137,6 +186,7 @@ pub struct PublicServerSettings {
     pub ai: PublicAiSettings,
     pub sensitive_ai: PublicAiSettings,
     pub caldav: PublicCaldavSettings,
+    pub immich: PublicImmichSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -257,6 +307,32 @@ pub fn apply_update(current: &mut StoredServerSettings, input: UpdateServerSetti
         }
         if let Some(secs) = cal.sync_interval_secs {
             current.caldav.sync_interval_secs = Some(secs.max(30));
+        }
+        if let Some(ab) = cal.carddav_addressbook {
+            current.caldav.carddav_addressbook = ab.trim().trim_matches('/').to_string();
+        }
+        if let Some(u) = cal.carddav_url {
+            current.caldav.carddav_url = u.trim().to_string();
+        }
+        if let Some(g) = cal.carddav_sync_group {
+            current.caldav.carddav_sync_group = g.trim().to_string();
+        }
+    }
+
+    if let Some(im) = input.immich {
+        if let Some(u) = im.base_url {
+            current.immich.base_url = u.trim().trim_end_matches('/').to_string();
+        }
+        if let Some(u) = im.public_url {
+            current.immich.public_url = u.trim().trim_end_matches('/').to_string();
+        }
+        if im.clear_api_key {
+            current.immich.api_key.clear();
+        } else if let Some(key) = im.api_key {
+            let trimmed = key.trim();
+            if !trimmed.is_empty() {
+                current.immich.api_key = trimmed.to_string();
+            }
         }
     }
 }

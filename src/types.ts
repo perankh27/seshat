@@ -516,6 +516,17 @@ export interface PublicCaldavSettings {
   webCalendarUrl: string;
   seshatPublicUrl: string;
   syncIntervalSecs: number;
+  carddavAddressbook?: string;
+  carddavUrl?: string;
+  carddavSyncGroup?: string;
+  configured: boolean;
+  source: string;
+}
+
+export interface PublicImmichSettings {
+  baseUrl: string;
+  publicUrl: string;
+  hasApiKey: boolean;
   configured: boolean;
   source: string;
 }
@@ -524,6 +535,7 @@ export interface PublicServerSettings {
   ai: PublicAiSettings;
   sensitiveAi: PublicAiSettings;
   caldav: PublicCaldavSettings;
+  immich?: PublicImmichSettings;
 }
 
 export interface UpdateAiSettingsPayload {
@@ -553,7 +565,112 @@ export interface UpdateServerSettingsInput {
     webCalendarUrl?: string;
     seshatPublicUrl?: string;
     syncIntervalSecs?: number;
+    carddavAddressbook?: string;
+    carddavUrl?: string;
+    carddavSyncGroup?: string;
   };
+  immich?: {
+    baseUrl?: string;
+    publicUrl?: string;
+    apiKey?: string;
+    clearApiKey?: boolean;
+  };
+}
+
+export interface ImmichPhotoItem {
+  id: string;
+  originalFileName: string;
+  mediaType: string;
+  takenAt: string;
+  localTime: string | null;
+  city: string | null;
+  country: string | null;
+  description: string | null;
+  width: number | null;
+  height: number | null;
+  duration: string | null;
+  webUrl: string;
+}
+
+export interface ImmichDayPhotosResponse {
+  configured: boolean;
+  dayKey: string;
+  publicUrl: string;
+  photos: ImmichPhotoItem[];
+}
+
+export interface ImmichAssetDataResponse {
+  assetId: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
+export interface CarddavContactSummary {
+  uid: string;
+  href: string;
+  fullName: string;
+  birthday: string | null;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  organization: string | null;
+  categories: string[];
+  note: string | null;
+  linkedEntityId: string | null;
+  linkedEntityTitle: string | null;
+}
+
+export interface EntityContactFields {
+  title: string;
+  carddavUid: string | null;
+  birthday: string | null;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  organization: string | null;
+}
+
+export interface EntityCarddavStatus {
+  configured: boolean;
+  addressbook: string;
+  linked: boolean;
+  contact: CarddavContactSummary | null;
+  suggestedMatches: CarddavContactSummary[];
+  localFields: EntityContactFields;
+  hasDiff: boolean;
+}
+
+export interface SyncEntityContactRequest {
+  mode?: "pull" | "push" | "both";
+  contactUid?: string | null;
+  contactHref?: string | null;
+  createInCarddav?: boolean;
+}
+
+export interface SyncEntityContactResult {
+  ok: boolean;
+  action: string;
+  updatedFacts: number;
+  pushedToCarddav: boolean;
+  status: EntityCarddavStatus;
+}
+
+export interface BulkSyncContactsRequest {
+  scope?: "linked_only" | "category" | "with_birthday" | "all";
+  category?: string | null;
+  contactUids?: string[];
+  markSensitive?: boolean;
+}
+
+export interface BulkSyncContactsResult {
+  ok: boolean;
+  totalContactsInAddressbook: number;
+  matchedContacts: number;
+  createdPersons: number;
+  updatedPersons: number;
+  updatedFacts: number;
+  unchanged: number;
+  categoriesFound: string[];
 }
 
 export interface IntegrationTestResult {

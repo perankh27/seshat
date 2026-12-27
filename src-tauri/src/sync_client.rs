@@ -992,6 +992,7 @@ pub async fn test_server_integration(
     let path = match kind {
         "ai" => "/api/v1/web/settings/test-ai",
         "sensitive_ai" => "/api/v1/web/settings/test-sensitive-ai",
+        "immich" => "/api/v1/web/settings/test-immich",
         _ => "/api/v1/web/settings/test-caldav",
     };
     let timeout = if kind == "sensitive_ai" { 95 } else { 30 };
@@ -1047,6 +1048,240 @@ pub async fn list_ai_models(
             }
         }
         return Err(format!("Server-Fehler (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn get_immich_day_photos(
+    cfg: &SyncConfig,
+    date: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    if cfg.token.trim().is_empty()
+        || (cfg.server_url.trim().is_empty() && cfg.lan_url.trim().is_empty())
+    {
+        return Ok(serde_json::json!({
+            "configured": false,
+            "dayKey": date,
+            "publicUrl": "",
+            "photos": []
+        }));
+    }
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    let client = http_client(15)?;
+    let mut url = format!("{endpoint}/api/v1/web/immich/day?date={date}");
+    if let Some(f) = from.filter(|s| !s.is_empty()) {
+        url.push_str("&from=");
+        url.push_str(f);
+    }
+    if let Some(t) = to.filter(|s| !s.is_empty()) {
+        url.push_str("&to=");
+        url.push_str(t);
+    }
+    let resp = client
+        .get(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("Immich-Abruf fehlgeschlagen (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn get_immich_asset_data(
+    cfg: &SyncConfig,
+    asset_id: &str,
+    size: &str,
+) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let clean_size = if size == "preview" { "preview" } else { "thumbnail" };
+    let client = http_client(25)?;
+    let url = format!("{endpoint}/api/v1/web/immich/assets/{asset_id}/data?size={clean_size}");
+    let resp = client
+        .get(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("Immich-Bildabruf fehlgeschlagen (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+fn parse_server_err(status: reqwest::StatusCode, text: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
+        if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+            return msg.to_string();
+        }
+    }
+    format!("Server-Fehler (HTTP {status})")
+}
+
+fn percent_encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+pub async fn list_carddav_contacts(
+    cfg: &SyncConfig,
+    query: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(30)?;
+    let url = match query.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(q) => format!(
+            "{endpoint}/api/v1/web/carddav/contacts?q={}",
+            percent_encode_query(q)
+        ),
+        None => format!("{endpoint}/api/v1/web/carddav/contacts"),
+    };
+    let resp = client
+        .get(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(parse_server_err(status, &text));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn get_entity_carddav_status(
+    cfg: &SyncConfig,
+    entity_id: &str,
+) -> Result<serde_json::Value, String> {
+    if cfg.token.trim().is_empty()
+        || (cfg.server_url.trim().is_empty() && cfg.lan_url.trim().is_empty())
+    {
+        return Ok(serde_json::json!({
+            "configured": false,
+            "addressbook": "contacts",
+            "linked": false,
+            "contact": null,
+            "suggestedMatches": [],
+            "localFields": { "title": "" },
+            "hasDiff": false
+        }));
+    }
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    let client = http_client(25)?;
+    let url = format!("{endpoint}/api/v1/web/entities/{entity_id}/carddav-contact");
+    let resp = client
+        .get(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(parse_server_err(status, &text));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn sync_entity_carddav_contact(
+    cfg: &SyncConfig,
+    entity_id: &str,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(35)?;
+    let url = format!("{endpoint}/api/v1/web/entities/{entity_id}/carddav-contact/sync");
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(parse_server_err(status, &text));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn unlink_entity_carddav_contact(
+    cfg: &SyncConfig,
+    entity_id: &str,
+) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(25)?;
+    let url = format!("{endpoint}/api/v1/web/entities/{entity_id}/carddav-contact");
+    let resp = client
+        .delete(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(parse_server_err(status, &text));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn bulk_sync_carddav_contacts(
+    cfg: &SyncConfig,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(60)?;
+    let url = format!("{endpoint}/api/v1/web/carddav/sync");
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(parse_server_err(status, &text));
     }
     serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
 }

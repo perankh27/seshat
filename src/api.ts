@@ -15,15 +15,21 @@ import type {
   BankImportInput,
   BankImportPreview,
   BankImportResult,
+  BulkSyncContactsRequest,
+  BulkSyncContactsResult,
+  CarddavContactSummary,
   CreateEntityInput,
   CreatePredicateInput,
   BatchToggleNextcloudTasksResult,
   Entity,
+  EntityCarddavStatus,
   EntityDetail,
   EntityRefBadge,
   EntityRevision,
   Fact,
   HealthResponse,
+  ImmichAssetDataResponse,
+  ImmichDayPhotosResponse,
   IntegrationTestResult,
   JournalNoteEntry,
   JournalTaskSyncResult,
@@ -41,6 +47,8 @@ import type {
   RescheduleTaskEntry,
   SearchHit,
   SyncConfig,
+  SyncEntityContactRequest,
+  SyncEntityContactResult,
   SyncRunResult,
   SyncStatus,
   TimelineEntry,
@@ -787,7 +795,7 @@ export const api = {
   },
 
   testServerIntegration(
-    kind: "ai" | "sensitive_ai" | "caldav",
+    kind: "ai" | "sensitive_ai" | "caldav" | "immich",
     draft?: UpdateServerSettingsInput,
   ): Promise<IntegrationTestResult> {
     if (!isTauriRuntime()) {
@@ -796,7 +804,9 @@ export const api = {
           ? "/api/v1/web/settings/test-ai"
           : kind === "sensitive_ai"
             ? "/api/v1/web/settings/test-sensitive-ai"
-            : "/api/v1/web/settings/test-caldav";
+            : kind === "immich"
+              ? "/api/v1/web/settings/test-immich"
+              : "/api/v1/web/settings/test-caldav";
       return webFetch<IntegrationTestResult>(path, {
         method: "POST",
         body: draft ? JSON.stringify(draft) : undefined,
@@ -806,6 +816,40 @@ export const api = {
       kind,
       draft: draft ?? null,
     });
+  },
+
+  getImmichDayPhotos(
+    date: string,
+    range?: { from?: string; to?: string },
+  ): Promise<ImmichDayPhotosResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ImmichDayPhotosResponse>("get_immich_day_photos", {
+        date,
+        from: range?.from ?? null,
+        to: range?.to ?? null,
+      });
+    }
+    const qs = new URLSearchParams({ date });
+    if (range?.from) qs.set("from", range.from);
+    if (range?.to) qs.set("to", range.to);
+    return webFetch<ImmichDayPhotosResponse>(`/api/v1/web/immich/day?${qs.toString()}`);
+  },
+
+  getImmichAssetData(
+    assetId: string,
+    size: "thumbnail" | "preview" = "thumbnail",
+  ): Promise<ImmichAssetDataResponse> {
+    if (isTauriRuntime()) {
+      return invoke<ImmichAssetDataResponse>("get_immich_asset_data", { assetId, size });
+    }
+    return webFetch<ImmichAssetDataResponse>(
+      `/api/v1/web/immich/assets/${encodeURIComponent(assetId)}/data?size=${size}`,
+    );
+  },
+
+  getWebImmichAssetUrl(assetId: string, size: "thumbnail" | "preview" = "thumbnail"): string {
+    const token = encodeURIComponent(getWebToken().trim());
+    return `/api/v1/web/immich/assets/${encodeURIComponent(assetId)}/${size}?token=${token}`;
   },
 
   listAiModels(
@@ -913,6 +957,66 @@ export const api = {
       );
     }
     return invoke<void>("install_app_update");
+  },
+
+  listCarddavContacts(query?: string): Promise<CarddavContactSummary[]> {
+    if (!isTauriRuntime()) {
+      const qs = query?.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
+      return webFetch<CarddavContactSummary[]>(`/api/v1/web/carddav/contacts${qs}`);
+    }
+    return invoke<CarddavContactSummary[]>("list_carddav_contacts", {
+      query: query?.trim() || null,
+    });
+  },
+
+  getEntityCarddavStatus(entityId: string): Promise<EntityCarddavStatus> {
+    if (!isTauriRuntime()) {
+      return webFetch<EntityCarddavStatus>(
+        `/api/v1/web/entities/${encodeURIComponent(entityId)}/carddav-contact`,
+      );
+    }
+    return invoke<EntityCarddavStatus>("get_entity_carddav_status", { entityId });
+  },
+
+  syncEntityCarddavContact(
+    entityId: string,
+    payload: SyncEntityContactRequest,
+  ): Promise<SyncEntityContactResult> {
+    if (!isTauriRuntime()) {
+      return webFetch<SyncEntityContactResult>(
+        `/api/v1/web/entities/${encodeURIComponent(entityId)}/carddav-contact/sync`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+      );
+    }
+    return invoke<SyncEntityContactResult>("sync_entity_carddav_contact", {
+      entityId,
+      payload,
+    });
+  },
+
+  unlinkEntityCarddavContact(entityId: string): Promise<EntityCarddavStatus> {
+    if (!isTauriRuntime()) {
+      return webFetch<EntityCarddavStatus>(
+        `/api/v1/web/entities/${encodeURIComponent(entityId)}/carddav-contact`,
+        { method: "DELETE" },
+      );
+    }
+    return invoke<EntityCarddavStatus>("unlink_entity_carddav_contact", { entityId });
+  },
+
+  bulkSyncCarddavContacts(
+    payload: BulkSyncContactsRequest,
+  ): Promise<BulkSyncContactsResult> {
+    if (!isTauriRuntime()) {
+      return webFetch<BulkSyncContactsResult>("/api/v1/web/carddav/sync", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    }
+    return invoke<BulkSyncContactsResult>("bulk_sync_carddav_contacts", { payload });
   },
 };
 

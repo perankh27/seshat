@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertCircle,
   Calendar,
+  Camera,
   Check,
   Loader2,
   Lock,
@@ -26,7 +27,7 @@ interface SettingsDialogProps {
   onSaved?: () => void;
 }
 
-type SettingsTab = "ai" | "sensitive_ai" | "caldav";
+type SettingsTab = "ai" | "sensitive_ai" | "caldav" | "immich";
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
 
@@ -134,11 +135,13 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
   const [tab, setTab] = useState<SettingsTab>("ai");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState<"ai" | "sensitive_ai" | "caldav" | null>(null);
+  const [testing, setTesting] = useState<"ai" | "sensitive_ai" | "caldav" | "immich" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<IntegrationTestResult | null>(null);
   const [loaded, setLoaded] = useState<PublicServerSettings | null>(null);
+  const [initialSnapshot, setInitialSnapshot] = useState<string>("");
+  const [justSaved, setJustSaved] = useState(false);
 
   // Standard AI fields
   const [aiProvider, setAiProvider] = useState("gemini");
@@ -177,38 +180,119 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
   const [calWebCalendarUrl, setCalWebCalendarUrl] = useState("");
   const [calSeshatPublicUrl, setCalSeshatPublicUrl] = useState("");
   const [calSyncInterval, setCalSyncInterval] = useState("900");
+  const [calCarddavAddressbook, setCalCarddavAddressbook] = useState("contacts");
+  const [calCarddavUrl, setCalCarddavUrl] = useState("");
+  const [calCarddavSyncGroup, setCalCarddavSyncGroup] = useState("");
+
+  // Immich Photos fields
+  const [immichBaseUrl, setImmichBaseUrl] = useState("");
+  const [immichPublicUrl, setImmichPublicUrl] = useState("");
+  const [immichApiKey, setImmichApiKey] = useState("");
+  const [clearImmichKey, setClearImmichKey] = useState(false);
 
   const hydrateFromServer = (data: PublicServerSettings) => {
     setLoaded(data);
-    setAiProvider(data.ai.provider || "gemini");
-    setAiModel(data.ai.model || "");
-    setAiBaseUrl(data.ai.baseUrl || "");
+    const nextAiProvider = data.ai.provider || "gemini";
+    const nextAiModel = data.ai.model || "";
+    const nextAiBaseUrl = data.ai.baseUrl || "";
+    setAiProvider(nextAiProvider);
+    setAiModel(nextAiModel);
+    setAiBaseUrl(nextAiBaseUrl);
     setAiApiKey("");
     setClearAiKey(false);
 
     const sAi = data.sensitiveAi;
-    setSensEnabled(Boolean(sAi?.configured));
-    setSensProvider(sAi?.provider && sAi.provider !== "none" ? sAi.provider : "ollama");
-    setSensModel(sAi?.model || "qwen2.5:7b");
-    setSensBaseUrl(sAi?.baseUrl || "http://localhost:11434/v1");
+    const nextSensEnabled = Boolean(sAi?.configured);
+    const nextSensProvider = sAi?.provider && sAi.provider !== "none" ? sAi.provider : "ollama";
+    const nextSensModel = sAi?.model || "qwen2.5:7b";
+    const nextSensBaseUrl = sAi?.baseUrl || "http://localhost:11434/v1";
+    setSensEnabled(nextSensEnabled);
+    setSensProvider(nextSensProvider);
+    setSensModel(nextSensModel);
+    setSensBaseUrl(nextSensBaseUrl);
     setSensApiKey("");
     setClearSensKey(false);
 
-    setCalMode(data.caldav.mode === "custom" ? "custom" : "nextcloud");
-    setCalBaseUrl(data.caldav.baseUrl || "");
-    setCalPublicUrl(data.caldav.publicUrl || "");
-    setCalUsername(data.caldav.username || "");
+    const nextCalMode: "nextcloud" | "custom" = data.caldav.mode === "custom" ? "custom" : "nextcloud";
+    const nextCalBaseUrl = data.caldav.baseUrl || "";
+    const nextCalPublicUrl = data.caldav.publicUrl || "";
+    const nextCalUsername = data.caldav.username || "";
+    const nextCalCalendar = data.caldav.calendar || "personal";
+    const nextCalCalendarLabel = data.caldav.calendarLabel || "Persönlich";
+    const nextCalTasksCalendar = data.caldav.tasksCalendar || "aufgaben";
+    const nextCalEventsUrl = data.caldav.eventsCalendarUrl || "";
+    const nextCalTasksUrl = data.caldav.tasksCalendarUrl || "";
+    const nextCalWebTasksUrl = data.caldav.webTasksUrl || "";
+    const nextCalWebCalendarUrl = data.caldav.webCalendarUrl || "";
+    const nextCalSeshatPublicUrl = data.caldav.seshatPublicUrl || "";
+    const nextCalSyncInterval = String(data.caldav.syncIntervalSecs || 900);
+    const nextCarddavAddressbook = data.caldav.carddavAddressbook || "contacts";
+    const nextCarddavUrl = data.caldav.carddavUrl || "";
+    const nextCarddavSyncGroup = data.caldav.carddavSyncGroup || "";
+
+    setCalMode(nextCalMode);
+    setCalBaseUrl(nextCalBaseUrl);
+    setCalPublicUrl(nextCalPublicUrl);
+    setCalUsername(nextCalUsername);
     setCalPassword("");
     setClearCalPassword(false);
-    setCalCalendar(data.caldav.calendar || "personal");
-    setCalCalendarLabel(data.caldav.calendarLabel || "Persönlich");
-    setCalTasksCalendar(data.caldav.tasksCalendar || "aufgaben");
-    setCalEventsUrl(data.caldav.eventsCalendarUrl || "");
-    setCalTasksUrl(data.caldav.tasksCalendarUrl || "");
-    setCalWebTasksUrl(data.caldav.webTasksUrl || "");
-    setCalWebCalendarUrl(data.caldav.webCalendarUrl || "");
-    setCalSeshatPublicUrl(data.caldav.seshatPublicUrl || "");
-    setCalSyncInterval(String(data.caldav.syncIntervalSecs || 900));
+    setCalCalendar(nextCalCalendar);
+    setCalCalendarLabel(nextCalCalendarLabel);
+    setCalTasksCalendar(nextCalTasksCalendar);
+    setCalEventsUrl(nextCalEventsUrl);
+    setCalTasksUrl(nextCalTasksUrl);
+    setCalWebTasksUrl(nextCalWebTasksUrl);
+    setCalWebCalendarUrl(nextCalWebCalendarUrl);
+    setCalSeshatPublicUrl(nextCalSeshatPublicUrl);
+    setCalSyncInterval(nextCalSyncInterval);
+    setCalCarddavAddressbook(nextCarddavAddressbook);
+    setCalCarddavUrl(nextCarddavUrl);
+    setCalCarddavSyncGroup(nextCarddavSyncGroup);
+
+    const nextImmichBaseUrl = data.immich?.baseUrl || "";
+    const nextImmichPublicUrl = data.immich?.publicUrl || "";
+    setImmichBaseUrl(nextImmichBaseUrl);
+    setImmichPublicUrl(nextImmichPublicUrl);
+    setImmichApiKey("");
+    setClearImmichKey(false);
+
+    setInitialSnapshot(
+      JSON.stringify({
+        aiProvider: nextAiProvider,
+        aiModel: nextAiModel.trim(),
+        aiBaseUrl: nextAiBaseUrl.trim(),
+        aiApiKey: "",
+        clearAiKey: false,
+        sensEnabled: nextSensEnabled,
+        sensProvider: nextSensProvider,
+        sensModel: nextSensModel.trim(),
+        sensBaseUrl: nextSensBaseUrl.trim(),
+        sensApiKey: "",
+        clearSensKey: false,
+        calMode: nextCalMode,
+        calBaseUrl: nextCalBaseUrl.trim(),
+        calPublicUrl: nextCalPublicUrl.trim(),
+        calUsername: nextCalUsername.trim(),
+        calPassword: "",
+        clearCalPassword: false,
+        calCalendar: nextCalCalendar.trim(),
+        calCalendarLabel: nextCalCalendarLabel.trim(),
+        calTasksCalendar: nextCalTasksCalendar.trim(),
+        calEventsUrl: nextCalEventsUrl.trim(),
+        calTasksUrl: nextCalTasksUrl.trim(),
+        calWebTasksUrl: nextCalWebTasksUrl.trim(),
+        calWebCalendarUrl: nextCalWebCalendarUrl.trim(),
+        calSeshatPublicUrl: nextCalSeshatPublicUrl.trim(),
+        calSyncInterval: nextCalSyncInterval.trim(),
+        calCarddavAddressbook: nextCarddavAddressbook.trim(),
+        calCarddavUrl: nextCarddavUrl.trim(),
+        calCarddavSyncGroup: nextCarddavSyncGroup.trim(),
+        immichBaseUrl: nextImmichBaseUrl.trim(),
+        immichPublicUrl: nextImmichPublicUrl.trim(),
+        immichApiKey: "",
+        clearImmichKey: false,
+      }),
+    );
   };
 
   useEffect(() => {
@@ -216,6 +300,7 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     setError(null);
     setSaveNotice(null);
     setTestResult(null);
+    setJustSaved(false);
     setLoading(true);
     api
       .getServerSettings()
@@ -225,6 +310,43 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
       })
       .finally(() => setLoading(false));
   }, [open]);
+
+  const currentSnapshot = JSON.stringify({
+    aiProvider,
+    aiModel: aiModel.trim(),
+    aiBaseUrl: aiBaseUrl.trim(),
+    aiApiKey: aiApiKey.trim(),
+    clearAiKey,
+    sensEnabled,
+    sensProvider,
+    sensModel: sensModel.trim(),
+    sensBaseUrl: sensBaseUrl.trim(),
+    sensApiKey: sensApiKey.trim(),
+    clearSensKey,
+    calMode,
+    calBaseUrl: calBaseUrl.trim(),
+    calPublicUrl: calPublicUrl.trim(),
+    calUsername: calUsername.trim(),
+    calPassword: calPassword.trim(),
+    clearCalPassword,
+    calCalendar: calCalendar.trim(),
+    calCalendarLabel: calCalendarLabel.trim(),
+    calTasksCalendar: calTasksCalendar.trim(),
+    calEventsUrl: calEventsUrl.trim(),
+    calTasksUrl: calTasksUrl.trim(),
+    calWebTasksUrl: calWebTasksUrl.trim(),
+    calWebCalendarUrl: calWebCalendarUrl.trim(),
+    calSeshatPublicUrl: calSeshatPublicUrl.trim(),
+    calSyncInterval: calSyncInterval.trim(),
+    calCarddavAddressbook: calCarddavAddressbook.trim(),
+    calCarddavUrl: calCarddavUrl.trim(),
+    calCarddavSyncGroup: calCarddavSyncGroup.trim(),
+    immichBaseUrl: immichBaseUrl.trim(),
+    immichPublicUrl: immichPublicUrl.trim(),
+    immichApiKey: immichApiKey.trim(),
+    clearImmichKey,
+  });
+  const isDirty = Boolean(initialSnapshot) && currentSnapshot !== initialSnapshot;
 
   const handleProviderChange = (nextProvider: string) => {
     setAiProvider(nextProvider);
@@ -290,13 +412,22 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
         webCalendarUrl: calWebCalendarUrl.trim(),
         seshatPublicUrl: calSeshatPublicUrl.trim(),
         syncIntervalSecs: intervalNum,
+        carddavAddressbook: calCarddavAddressbook.trim(),
+        carddavUrl: calCarddavUrl.trim(),
+        carddavSyncGroup: calCarddavSyncGroup.trim(),
+      },
+      immich: {
+        baseUrl: immichBaseUrl.trim(),
+        publicUrl: immichPublicUrl.trim(),
+        apiKey: immichApiKey.trim() || undefined,
+        clearApiKey: clearImmichKey,
       },
     };
   };
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || !isDirty) return;
     setSaving(true);
     setError(null);
     setSaveNotice(null);
@@ -304,8 +435,13 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     try {
       const updated = await api.updateServerSettings(buildDraftPayload());
       hydrateFromServer(updated);
+      window.dispatchEvent(new CustomEvent("seshat:immich-settings-changed"));
+      setJustSaved(true);
       setSaveNotice(tx("Einstellungen auf dem Server gespeichert.", "Settings saved on server."));
       onSaved?.();
+      window.setTimeout(() => {
+        onClose();
+      }, 450);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -313,7 +449,7 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     }
   };
 
-  const handleTest = async (kind: "ai" | "sensitive_ai" | "caldav") => {
+  const handleTest = async (kind: "ai" | "sensitive_ai" | "caldav" | "immich") => {
     setTesting(kind);
     setError(null);
     setTestResult(null);
@@ -478,6 +614,21 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
               <Calendar size={15} />
               <span>{tx("Kalender & Aufgaben (CalDAV)", "Calendar & Tasks (CalDAV)")}</span>
               {loaded?.caldav.configured && <span className="entity-tab-count">✓</span>}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "immich"}
+              className="entity-tab"
+              data-active={tab === "immich"}
+              onClick={() => {
+                setTab("immich");
+                setTestResult(null);
+              }}
+            >
+              <Camera size={15} />
+              <span>{tx("Fotos (Immich)", "Photos (Immich)")}</span>
+              {loaded?.immich?.configured && <span className="entity-tab-count">✓</span>}
             </button>
           </div>
 
@@ -1000,6 +1151,47 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
                 />
               </div>
 
+              <div className="field">
+                <label htmlFor="set-cal-carddav-ab">
+                  {tx("CardDAV-Adressbuch (Slug)", "CardDAV Address Book (Slug)")}
+                </label>
+                <input
+                  id="set-cal-carddav-ab"
+                  className="input"
+                  value={calCarddavAddressbook}
+                  onChange={(e) => setCalCarddavAddressbook(e.target.value)}
+                  placeholder="contacts"
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="set-cal-carddav-grp">
+                  {tx("Standard-Kontaktgruppe (optional)", "Default Contact Group (optional)")}
+                </label>
+                <input
+                  id="set-cal-carddav-grp"
+                  className="input"
+                  value={calCarddavSyncGroup}
+                  onChange={(e) => setCalCarddavSyncGroup(e.target.value)}
+                  placeholder={tx("z. B. Seshat", "e.g. Seshat")}
+                />
+              </div>
+
+              {calMode === "custom" && (
+                <div className="field field-full">
+                  <label htmlFor="set-cal-carddav-url">
+                    {tx("CardDAV Adressbuch-URL (optional, für Kontakte)", "CardDAV Address Book URL (optional)")}
+                  </label>
+                  <input
+                    id="set-cal-carddav-url"
+                    className="input"
+                    value={calCarddavUrl}
+                    onChange={(e) => setCalCarddavUrl(e.target.value)}
+                    placeholder="https://dav.example.com/user/contacts/"
+                  />
+                </div>
+              )}
+
               <div className="field field-full">
                 <label htmlFor="set-cal-seshat-url">{tx("Öffentliche Seshat-URL (optional, für Rücklinks in Aufgaben)", "Public Seshat URL (optional, for backlinks in tasks)")}</label>
                 <input
@@ -1037,6 +1229,94 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
               )}
             </div>
           )}
+
+          {!loading && tab === "immich" && (
+            <div className="form-grid">
+              <div className="field field-full">
+                <label htmlFor="set-immich-base-url">
+                  {tx("Immich Server-URL (API)", "Immich Server URL (API)")}
+                </label>
+                <input
+                  id="set-immich-base-url"
+                  className="input"
+                  value={immichBaseUrl}
+                  onChange={(e) => setImmichBaseUrl(e.target.value)}
+                  placeholder="https://photos.example.com  oder  http://immich-server:2283"
+                />
+                <small style={{ color: "var(--text-muted)" }}>
+                  {tx(
+                    "Wird vom Seshat-Server angesprochen (Container-Hostname oder LAN-URL funktioniert auch unterwegs über die Seshat-PWA).",
+                    "Called by the Seshat server (container hostname or LAN URL works even remotely via the Seshat PWA).",
+                  )}
+                </small>
+              </div>
+
+              <div className="field field-full">
+                <label htmlFor="set-immich-public-url">
+                  {tx("Öffentliche Immich-URL (optional, für „In Immich öffnen“)", "Public Immich URL (optional, for 'Open in Immich' links)")}
+                </label>
+                <input
+                  id="set-immich-public-url"
+                  className="input"
+                  value={immichPublicUrl}
+                  onChange={(e) => setImmichPublicUrl(e.target.value)}
+                  placeholder="https://photos.example.com"
+                />
+              </div>
+
+              <div className="field field-full">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <label htmlFor="set-immich-key">Immich API-Key</label>
+                  {loaded?.immich?.hasApiKey && !clearImmichKey && (
+                    <span className="mode-badge">{tx("Gespeichert ✓", "Saved ✓")}</span>
+                  )}
+                </div>
+                <input
+                  id="set-immich-key"
+                  className="input"
+                  type="password"
+                  autoComplete="new-password"
+                  value={immichApiKey}
+                  onChange={(e) => {
+                    setImmichApiKey(e.target.value);
+                    setClearImmichKey(false);
+                  }}
+                  placeholder={
+                    loaded?.immich?.hasApiKey && !clearImmichKey
+                      ? tx("Leer lassen zum Beibehalten…", "Leave empty to keep existing…")
+                      : tx("API-Schlüssel aus Immich einfügen…", "Paste API key from Immich…")
+                  }
+                />
+                <small style={{ color: "var(--text-muted)" }}>
+                  {tx(
+                    "In Immich erstellen unter: Profilbild → Kontoeinstellungen → API-Schlüssel → Neuer API-Schlüssel (Leserechte für Assets & Benutzer genügen).",
+                    "Create in Immich under: Profile → Account Settings → API Keys → New API Key (asset & user read permissions are sufficient).",
+                  )}
+                </small>
+                {loaded?.immich?.hasApiKey && !clearImmichKey && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ alignSelf: "flex-start", marginBlockStart: "0.25rem" }}
+                    onClick={() => {
+                      setClearImmichKey(true);
+                      setImmichApiKey("");
+                    }}
+                  >
+                    <Trash2 size={13} />
+                    <span>{tx("Gespeicherten API-Key entfernen", "Remove saved API key")}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="field field-full" style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
+                {tx(
+                  "Sobald Immich verbunden ist, zeigt Seshat in jedem Tagesjournal automatisch eine kompakte Foto-Leiste mit den Aufnahmen dieses Tages (inkl. Lightbox & 1-Klick-Einfügen ins Journal).",
+                  "Once connected, Seshat automatically displays a compact photo strip in every daily journal with that day's photos (including Lightbox & 1-click insert into the journal).",
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="dialog-footer">
@@ -1051,11 +1331,29 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
             <span>{tx("Verbindung testen", "Test connection")}</span>
           </button>
 
-          <button type="button" className="btn" onClick={onClose}>
-            {tx("Schließen", "Close")}
+          <button type="button" className="btn" onClick={onClose} disabled={saving}>
+            {isDirty ? tx("Abbrechen", "Cancel") : tx("Schließen", "Close")}
           </button>
-          <button type="submit" className="btn btn-primary" disabled={loading || saving}>
-            {saving ? tx("Speichere…", "Saving…") : tx("Speichern", "Save")}
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={loading || saving || (!isDirty && !justSaved)}
+          >
+            {saving ? (
+              <>
+                <Loader2 size={14} className="spin" />
+                <span>{tx("Speichere…", "Saving…")}</span>
+              </>
+            ) : justSaved ? (
+              <>
+                <Check size={14} />
+                <span>{tx("Gespeichert", "Saved")}</span>
+              </>
+            ) : isDirty ? (
+              <span>{tx("Speichern", "Save")}</span>
+            ) : (
+              <span>{tx("Gespeichert", "Saved")}</span>
+            )}
           </button>
         </div>
       </form>

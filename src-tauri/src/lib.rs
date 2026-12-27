@@ -133,6 +133,13 @@ pub fn run() {
             commands::list_ai_models,
             commands::check_app_update,
             commands::install_app_update,
+            commands::get_immich_day_photos,
+            commands::get_immich_asset_data,
+            commands::list_carddav_contacts,
+            commands::get_entity_carddav_status,
+            commands::sync_entity_carddav_contact,
+            commands::unlink_entity_carddav_contact,
+            commands::bulk_sync_carddav_contacts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Seshat");

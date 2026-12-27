@@ -12,6 +12,7 @@ import {
 import { useI18n } from "./i18n";
 import { AboutDialog } from "./components/AboutDialog";
 import { AssistantDrawer } from "./components/AssistantDrawer";
+import { CarddavSyncDialog } from "./components/CarddavSyncDialog";
 import { DailyTimeline } from "./components/DailyTimeline";
 import { EntityView } from "./components/EntityView";
 import { ExportDialog } from "./components/ExportDialog";
@@ -325,6 +326,7 @@ export function App() {
   const [importOpen, setImportOpen] = useState(false);
   const [importObsidianOpen, setImportObsidianOpen] = useState(false);
   const [importBankOpen, setImportBankOpen] = useState(false);
+  const [carddavSyncOpen, setCarddavSyncOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(loadShortcutMap);
@@ -1757,6 +1759,7 @@ export function App() {
         onOpenImport={isDesktop ? () => setImportOpen(true) : undefined}
         onOpenImportObsidian={isDesktop ? () => setImportObsidianOpen(true) : undefined}
         onOpenImportBank={() => setImportBankOpen(true)}
+        onOpenCarddavSync={() => setCarddavSyncOpen(true)}
         onTriggerSync={
           isDesktop
             ? () => {
@@ -2470,6 +2473,21 @@ export function App() {
           scheduleAutoSync();
         }}
         onOpenAccount={(entityId) => openInTab({ view: "entity", entityId })}
+      />
+
+      <CarddavSyncDialog
+        open={carddavSyncOpen}
+        onClose={() => setCarddavSyncOpen(false)}
+        onSynced={async () => {
+          if (isDesktop) {
+            try {
+              await api.triggerSync();
+            } catch {
+              // ignore
+            }
+          }
+          await reloadAll();
+        }}
       />
 
       {isDesktop && (

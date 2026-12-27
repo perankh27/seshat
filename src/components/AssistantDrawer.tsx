@@ -118,6 +118,66 @@ function renderSimpleMarkdown(md: string): ReactNode[] {
       continue;
     }
 
+    if (
+      trimmed.startsWith("|") &&
+      trimmed.endsWith("|") &&
+      i + 1 < lines.length &&
+      /^\|[\s:|-]+\|$/.test(lines[i + 1].trim())
+    ) {
+      const start = i;
+      const parseRow = (line: string): string[] =>
+        line
+          .trim()
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map((c) => c.trim());
+      const headers = parseRow(lines[i]);
+      const aligns = parseRow(lines[i + 1]).map((sep) => {
+        if (sep.startsWith(":") && sep.endsWith(":")) return "center" as const;
+        if (sep.endsWith(":")) return "right" as const;
+        return "left" as const;
+      });
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (i < lines.length) {
+        const t = lines[i].trim();
+        if (t.startsWith("|") && t.endsWith("|")) {
+          bodyRows.push(parseRow(t));
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      out.push(
+        <div key={`tbl-${start}`} className="assistant-md-table-wrap">
+          <table className="assistant-md-table">
+            <thead>
+              <tr>
+                {headers.map((h, ci) => (
+                  <th key={ci} style={{ textAlign: aligns[ci] ?? "left" }}>
+                    {renderInlineMarkdown(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {bodyRows.map((row, ri) => (
+                <tr key={ri}>
+                  {headers.map((_, ci) => (
+                    <td key={ci} style={{ textAlign: aligns[ci] ?? "left" }}>
+                      {renderInlineMarkdown(row[ci] ?? "")}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      continue;
+    }
+
     const paraLines: string[] = [];
     const start = i;
     while (i < lines.length) {
@@ -129,6 +189,7 @@ function renderSimpleMarkdown(md: string): ReactNode[] {
         t.startsWith("### ") ||
         t.startsWith("- ") ||
         t.startsWith("* ") ||
+        (t.startsWith("|") && t.endsWith("|")) ||
         /^\d+\.\s+/.test(t)
       ) {
         break;

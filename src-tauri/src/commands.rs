@@ -805,3 +805,85 @@ pub async fn check_app_update(app: AppHandle) -> Result<crate::updater::AppUpdat
 pub async fn install_app_update(app: AppHandle) -> Result<(), String> {
     crate::updater::install_app_update(&app).await
 }
+
+#[tauri::command]
+pub async fn get_immich_day_photos(
+    state: State<'_, AppState>,
+    date: String,
+    from: Option<String>,
+    to: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::get_immich_day_photos(&cfg, &date, from.as_deref(), to.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn get_immich_asset_data(
+    state: State<'_, AppState>,
+    asset_id: String,
+    size: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::get_immich_asset_data(&cfg, &asset_id, size.as_deref().unwrap_or("thumbnail"))
+        .await
+}
+
+#[tauri::command]
+pub async fn list_carddav_contacts(
+    state: State<'_, AppState>,
+    query: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::list_carddav_contacts(&cfg, query.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn get_entity_carddav_status(
+    state: State<'_, AppState>,
+    entity_id: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::get_entity_carddav_status(&cfg, &entity_id).await
+}
+
+#[tauri::command]
+pub async fn sync_entity_carddav_contact(
+    state: State<'_, AppState>,
+    entity_id: String,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::sync_entity_carddav_contact(&cfg, &entity_id, &payload).await
+}
+
+#[tauri::command]
+pub async fn unlink_entity_carddav_contact(
+    state: State<'_, AppState>,
+    entity_id: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::unlink_entity_carddav_contact(&cfg, &entity_id).await
+}
+
+#[tauri::command]
+pub async fn bulk_sync_carddav_contacts(
+    state: State<'_, AppState>,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::bulk_sync_carddav_contacts(&cfg, &payload).await
+}

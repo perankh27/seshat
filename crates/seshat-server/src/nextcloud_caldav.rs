@@ -362,6 +362,15 @@ impl NextcloudCaldavConfig {
 }
 
 pub fn public_caldav_settings(stored: &StoredServerSettings) -> PublicCaldavSettings {
+    let ui = &stored.caldav;
+    let carddav_addressbook = if ui.carddav_addressbook.trim().is_empty() {
+        "contacts".to_string()
+    } else {
+        ui.carddav_addressbook.trim().trim_matches('/').to_string()
+    };
+    let carddav_url = ui.carddav_url.clone();
+    let carddav_sync_group = ui.carddav_sync_group.clone();
+
     if let Some(cfg) = NextcloudCaldavConfig::resolve(stored) {
         return PublicCaldavSettings {
             mode: cfg.mode,
@@ -378,11 +387,13 @@ pub fn public_caldav_settings(stored: &StoredServerSettings) -> PublicCaldavSett
             web_calendar_url: cfg.web_calendar_url.unwrap_or_default(),
             seshat_public_url: cfg.seshat_public_url,
             sync_interval_secs: cfg.sync_interval_secs,
+            carddav_addressbook,
+            carddav_url,
+            carddav_sync_group,
             configured: true,
             source: cfg.source,
         };
     }
-    let ui = &stored.caldav;
     PublicCaldavSettings {
         mode: if ui.mode.is_empty() { "nextcloud".to_string() } else { ui.mode.clone() },
         base_url: ui.base_url.clone(),
@@ -398,6 +409,9 @@ pub fn public_caldav_settings(stored: &StoredServerSettings) -> PublicCaldavSett
         web_calendar_url: ui.web_calendar_url.clone(),
         seshat_public_url: ui.seshat_public_url.clone(),
         sync_interval_secs: ui.sync_interval_secs.unwrap_or(900),
+        carddav_addressbook,
+        carddav_url,
+        carddav_sync_group,
         configured: false,
         source: "none".to_string(),
     }

@@ -51,6 +51,7 @@ interface MenuBarProps {
   onOpenImport?: () => void;
   onOpenImportObsidian?: () => void;
   onOpenImportBank?: () => void;
+  onOpenCarddavSync?: () => void;
   onSyncJournalNextcloud?: () => void;
   onTriggerSync?: () => void;
   onOpenSync?: () => void;
@@ -87,6 +88,7 @@ export function MenuBar({
   onOpenImport,
   onOpenImportObsidian,
   onOpenImportBank,
+  onOpenCarddavSync,
   onSyncJournalNextcloud,
   onTriggerSync,
   onOpenSync,
@@ -191,6 +193,13 @@ export function MenuBar({
       label: tx("Importieren (Bankdaten CSV / CAMT)…", "Import (Bank CSV / CAMT)…"),
       disabled: !onOpenImportBank,
       onSelect: () => onOpenImportBank?.(),
+    },
+    {
+      type: "item",
+      id: "sync-carddav-contacts",
+      label: tx("Kontakte abgleichen (CardDAV)…", "Sync contacts (CardDAV)…"),
+      disabled: !onOpenCarddavSync,
+      onSelect: () => onOpenCarddavSync?.(),
     },
     {
       type: "item",

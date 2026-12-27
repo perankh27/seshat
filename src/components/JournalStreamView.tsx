@@ -38,6 +38,7 @@ import type {
   PredicateDef,
 } from "../types";
 import { toLocalDayKey } from "../utils/format";
+import { JournalPhotosStrip } from "./JournalPhotosStrip";
 import { NoteHistoryDialog } from "./NoteHistoryDialog";
 import { hasMeaningfulNoteContent, ReadOnlyDocView } from "./ReadOnlyDocView";
 import { RichEditor } from "./RichEditor";
@@ -176,6 +177,7 @@ export function JournalStreamView({
   >({});
   const streamFindInputRef = useRef<HTMLInputElement | null>(null);
   const flushActiveSaveRef = useRef<(() => Promise<void>) | null>(null);
+  const insertActiveImageRef = useRef<((meta: AttachmentMeta, caption?: string) => void) | null>(null);
   const lastFindTickRef = useRef(findInNoteTick);
 
   const todayKey = toLocalDayKey(new Date());
@@ -918,42 +920,53 @@ export function JournalStreamView({
 
                 <div className="journal-stream-day-body">
                   {entry && isActive ? (
-                    <RichEditor
-                      key={entry.entityId}
-                      entityId={entry.entityId}
-                      initialDoc={entry.docJson}
-                      allEntities={allEntities}
-                      allTypes={allTypes}
-                      allPredicates={allPredicates}
-                      contextDayKey={dayKey}
-                      autoFocus={autoFocusActive}
-                      className="journal-stream-editor"
-                      onSaveDoc={(doc) => handleSaveDayDoc(entry.entityId, doc)}
-                      onEmbeddedObjectMutated={onWorkspaceMutated}
-                      flushSaveRef={flushActiveSaveRef}
-                      externalDocOverride={docOverrides[entry.entityId] ?? null}
-                      onOpenHistory={() => {
-                        Promise.resolve(flushActiveSaveRef.current?.())
-                          .catch(() => {})
-                          .finally(() =>
-                            setHistoryTarget({
-                              entityId: entry.entityId,
-                              title: entry.title,
-                              icon: entry.icon,
-                            }),
-                          );
-                      }}
-                      onSelectEntity={onSelectEntity}
-                      onQuickCreateEntity={onQuickCreateEntity}
-                      onUploadInlineImage={(file, dataBase64) =>
-                        onAddAttachment({
-                          entityId: entry.entityId,
-                          filename: file.name,
-                          mimeType: file.type || "image/png",
-                          dataBase64,
-                        })
-                      }
-                    />
+                    <>
+                      <JournalPhotosStrip
+                        dayKey={dayKey}
+                        entityId={entry.entityId}
+                        onAddAttachment={onAddAttachment}
+                        onInsertInlineImage={(meta, caption) => {
+                          insertActiveImageRef.current?.(meta, caption);
+                        }}
+                      />
+                      <RichEditor
+                        key={entry.entityId}
+                        entityId={entry.entityId}
+                        initialDoc={entry.docJson}
+                        allEntities={allEntities}
+                        allTypes={allTypes}
+                        allPredicates={allPredicates}
+                        contextDayKey={dayKey}
+                        autoFocus={autoFocusActive}
+                        className="journal-stream-editor"
+                        onSaveDoc={(doc) => handleSaveDayDoc(entry.entityId, doc)}
+                        onEmbeddedObjectMutated={onWorkspaceMutated}
+                        insertImageRef={insertActiveImageRef}
+                        flushSaveRef={flushActiveSaveRef}
+                        externalDocOverride={docOverrides[entry.entityId] ?? null}
+                        onOpenHistory={() => {
+                          Promise.resolve(flushActiveSaveRef.current?.())
+                            .catch(() => {})
+                            .finally(() =>
+                              setHistoryTarget({
+                                entityId: entry.entityId,
+                                title: entry.title,
+                                icon: entry.icon,
+                              }),
+                            );
+                        }}
+                        onSelectEntity={onSelectEntity}
+                        onQuickCreateEntity={onQuickCreateEntity}
+                        onUploadInlineImage={(file, dataBase64) =>
+                          onAddAttachment({
+                            entityId: entry.entityId,
+                            filename: file.name,
+                            mimeType: file.type || "image/png",
+                            dataBase64,
+                          })
+                        }
+                      />
+                    </>
                   ) : entry ? (
                     <div
                       className="journal-stream-readonly"
