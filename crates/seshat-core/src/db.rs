@@ -57,6 +57,8 @@ impl SeshatDb {
         self.conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA temp_store = MEMORY;
             PRAGMA foreign_keys = ON;
 
             CREATE TABLE IF NOT EXISTS entities (
@@ -269,6 +271,25 @@ impl SeshatDb {
         Ok(())
     }
 
+    pub fn with_transaction<T, F>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&Self) -> Result<T>,
+    {
+        self.conn.execute_batch("SAVEPOINT seshat_tx;")?;
+        match f(self) {
+            Ok(val) => {
+                self.conn.execute_batch("RELEASE SAVEPOINT seshat_tx;")?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch(
+                    "ROLLBACK TO SAVEPOINT seshat_tx; RELEASE SAVEPOINT seshat_tx;",
+                );
+                Err(err)
+            }
+        }
+    }
+
     pub(crate) fn get_import_mapping(&self, source: &str, external_id: &str) -> Result<Option<String>> {
         self.conn
             .query_row(
@@ -278,6 +299,16 @@ impl SeshatDb {
             )
             .optional()
             .map_err(Into::into)
+    }
+
+    pub(crate) fn list_import_mapping_keys(&self, source: &str) -> Result<HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT external_id FROM import_map WHERE source = ?1")?;
+        let rows = stmt
+            .query_map(params![source], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<HashSet<_>, _>>()?;
+        Ok(rows)
     }
 
     pub(crate) fn set_import_mapping(
@@ -2748,13 +2779,18 @@ impl SeshatDb {
     }
 
     pub fn mark_ops_acked(&self, acked: &[AckedOp]) -> Result<()> {
-        for ack in acked {
-            self.conn.execute(
-                "UPDATE sync_ops SET server_seq = ?1 WHERE op_id = ?2",
-                params![ack.server_seq, ack.op_id],
-            )?;
+        if acked.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        self.with_transaction(|db| {
+            let mut stmt = db
+                .conn
+                .prepare("UPDATE sync_ops SET server_seq = ?1 WHERE op_id = ?2")?;
+            for ack in acked {
+                stmt.execute(params![ack.server_seq, ack.op_id])?;
+            }
+            Ok(())
+        })
     }
 
     pub fn last_pulled_seq(&self) -> Result<i64> {
@@ -2775,7 +2811,7 @@ impl SeshatDb {
 
         // Disable FK checks during replay so out-of-order op batches never fail
         self.conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
-        let res = (|| -> Result<()> {
+        let res = self.with_transaction(|db| -> Result<()> {
             for op in ops {
                 if let Some(seq) = op.server_seq {
                     if seq > max_seq {
@@ -2784,7 +2820,7 @@ impl SeshatDb {
                 }
 
                 // Skip ops we already know about (idempotency & self-echo skip)
-                let exists: Option<i64> = self
+                let exists: Option<i64> = db
                     .conn
                     .query_row(
                         "SELECT 1 FROM sync_ops WHERE op_id = ?1",
@@ -2794,7 +2830,7 @@ impl SeshatDb {
                     .optional()?;
                 if exists.is_some() {
                     if let Some(seq) = op.server_seq {
-                        self.conn.execute(
+                        db.conn.execute(
                             "UPDATE sync_ops SET server_seq = ?1 WHERE op_id = ?2 AND server_seq IS NULL",
                             params![seq, op.op_id],
                         )?;
@@ -2807,16 +2843,16 @@ impl SeshatDb {
                         touched_upsert_entities.push(id.clone());
                     }
                 } else if let SyncOpPayload::DeleteEntity { ref id, .. } = op.payload {
-                    let _ = self.conn.execute(
+                    let _ = db.conn.execute(
                         "DELETE FROM entity_conflicts WHERE entity_id = ?1",
                         params![id],
                     );
                 }
 
-                self.apply_single_payload(&op.payload)?;
+                db.apply_single_payload(&op.payload)?;
 
                 let payload_json = serde_json::to_string(&op.payload)?;
-                self.conn.execute(
+                db.conn.execute(
                     "INSERT OR IGNORE INTO sync_ops (op_id, device_id, payload_json, created_at, server_seq)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![
@@ -2830,11 +2866,11 @@ impl SeshatDb {
                 applied += 1;
             }
             for eid in &touched_upsert_entities {
-                self.reconcile_entity_heads(eid)?;
+                db.reconcile_entity_heads(eid)?;
             }
-            self.set_meta("last_pulled_seq", &max_seq.to_string())?;
+            db.set_meta("last_pulled_seq", &max_seq.to_string())?;
             Ok(())
-        })();
+        });
         let _ = self.conn.execute_batch("PRAGMA foreign_keys = ON;");
         res?;
         Ok(applied)
@@ -3519,6 +3555,29 @@ impl SeshatDb {
             )
             .optional()?;
         Ok(id)
+    }
+
+    pub fn list_text_fact_values_for_predicate(
+        &self,
+        type_id: &str,
+        predicate_id: &str,
+    ) -> Result<HashSet<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT trim(f.value_text)
+             FROM facts f
+             JOIN entity_types et ON et.entity_id = f.subject_id AND et.type_id = ?1
+             JOIN entities e ON e.id = f.subject_id
+             WHERE e.archived = 0
+               AND e.kind = 'object'
+               AND f.predicate_id = ?2
+               AND f.retracted_at IS NULL
+               AND f.value_text IS NOT NULL
+               AND trim(f.value_text) != ''",
+        )?;
+        let vals = stmt
+            .query_map(params![type_id, predicate_id], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<HashSet<_>, _>>()?;
+        Ok(vals)
     }
 
     /// Fast single-query fetch of all active `(entity_id, entity_title)` for a given `type_id`,

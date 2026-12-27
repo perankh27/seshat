@@ -1038,7 +1038,13 @@ fn parse_bank_bytes(filename: &str, bytes: &[u8]) -> Result<ParsedBankFile> {
 }
 
 fn find_existing_fingerprints(db: &SeshatDb, txs: &[ParsedBankTx]) -> HashSet<String> {
-    let mut existing = HashSet::new();
+    if txs.is_empty() {
+        return HashSet::new();
+    }
+    let mut known = db
+        .list_import_mapping_keys(SOURCE_NAME)
+        .unwrap_or_default();
+
     let transfer_type_id = db.list_type_badges().ok().and_then(|types| {
         types
             .into_iter()
@@ -1056,28 +1062,16 @@ fn find_existing_fingerprints(db: &SeshatDb, txs: &[ParsedBankTx]) -> HashSet<St
             .map(|p| p.id)
     });
 
-    for tx in txs {
-        if db
-            .get_import_mapping(SOURCE_NAME, &tx.fingerprint)
-            .ok()
-            .flatten()
-            .is_some()
-        {
-            existing.insert(tx.fingerprint.clone());
-            continue;
-        }
-        if let (Some(tid), Some(pid)) = (&transfer_type_id, &import_pred_id) {
-            if db
-                .find_entity_id_by_text_fact(tid, pid, &tx.fingerprint)
-                .ok()
-                .flatten()
-                .is_some()
-            {
-                existing.insert(tx.fingerprint.clone());
-            }
+    if let (Some(tid), Some(pid)) = (&transfer_type_id, &import_pred_id) {
+        if let Ok(fact_vals) = db.list_text_fact_values_for_predicate(tid, pid) {
+            known.extend(fact_vals);
         }
     }
-    existing
+
+    txs.iter()
+        .filter(|tx| known.contains(&tx.fingerprint))
+        .map(|tx| tx.fingerprint.clone())
+        .collect()
 }
 
 pub fn preview_bank_bytes(db: &SeshatDb, filename: &str, bytes: &[u8]) -> Result<BankImportPreview> {
@@ -1506,6 +1500,15 @@ pub fn import_bank_bytes(db: &SeshatDb, input: BankImportInput) -> Result<BankIm
     let bytes = crate::util::base64_decode(&input.data_base64)
         .map_err(|e| CoreError::InvalidInput(format!("Ungültige Base64-Dateidaten: {e}")))?;
     let parsed = parse_bank_bytes(&input.filename, &bytes)?;
+
+    db.with_transaction(|db| import_bank_parsed_in_tx(db, parsed, &input))
+}
+
+fn import_bank_parsed_in_tx(
+    db: &SeshatDb,
+    parsed: ParsedBankFile,
+    input: &BankImportInput,
+) -> Result<BankImportResult> {
     let schema = ensure_bank_schema(db)?;
 
     let account_iban = input
