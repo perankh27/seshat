@@ -274,7 +274,7 @@ fn escape_vcard_value(val: &str) -> String {
 }
 
 pub fn normalize_vcard_bday(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim().trim_end_matches("&#13;").trim_end_matches("&#13").trim();
     if trimmed.is_empty() {
         return None;
     }
@@ -288,6 +288,17 @@ pub fn normalize_vcard_bday(raw: &str) -> Option<String> {
     }
     if let Ok(d) = NaiveDate::parse_from_str(date_part, "%d.%m.%Y") {
         return Some(d.format("%Y-%m-%d").to_string());
+    }
+    // vCard 4.0 / Google Contacts birthday without birth year: "--MM-DD" or "--MMDD"
+    if let Some(rest) = date_part.strip_prefix("--") {
+        let digits: String = rest.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.len() == 4 {
+            let mm: u32 = digits[0..2].parse().ok()?;
+            let dd: u32 = digits[2..4].parse().ok()?;
+            if (1..=12).contains(&mm) && (1..=31).contains(&dd) {
+                return Some(format!("--{mm:02}-{dd:02}"));
+            }
+        }
     }
     None
 }
@@ -607,11 +618,47 @@ pub fn patch_existing_vcard(raw_vcard: &str, fields: &EntityContactFields) -> St
 // ==================== CardDAV WebDAV HTTP Operations ====================
 
 fn xml_unescape(s: &str) -> String {
-    s.replace("&amp;", "&")
+    // Decode numeric XML entities (Nextcloud/SabreDAV encodes CR in vCards as `&#13;`)
+    let mut out = s
+        .replace("&#13;", "\r")
+        .replace("&#xD;", "\r")
+        .replace("&#xd;", "\r")
+        .replace("&#x0D;", "\r")
+        .replace("&#x0d;", "\r")
+        .replace("&#10;", "\n")
+        .replace("&#xA;", "\n")
+        .replace("&#xa;", "\n")
+        .replace("&#x0A;", "\n")
+        .replace("&#x0a;", "\n")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
-        .replace("&apos;", "'")
+        .replace("&apos;", "'");
+
+    // Decode any remaining numeric entities &#NNN; or &#xHHH;
+    if out.contains("&#") {
+        let num_re = Regex::new(r"&#(x[0-9a-fA-F]+|[0-9]+);").unwrap();
+        out = num_re
+            .replace_all(&out, |caps: &regex::Captures| {
+                let tok = &caps[1];
+                let code = if let Some(hex) = tok.strip_prefix('x').or_else(|| tok.strip_prefix('X')) {
+                    u32::from_str_radix(hex, 16).ok()
+                } else {
+                    tok.parse::<u32>().ok()
+                };
+                code.and_then(char::from_u32)
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| caps[0].to_string())
+            })
+            .into_owned();
+    }
+
+    // Unescape &amp; last so double-encoded entities stay accurate
+    out.replace("&amp;", "&")
+}
+
+fn strip_corrupt_cr_entity(s: &str) -> String {
+    s.replace("&#13;", "").replace("&#13", "").trim().to_string()
 }
 
 fn parse_carddav_multistatus(xml: &str) -> Vec<ParsedVcard> {
@@ -915,7 +962,7 @@ fn find_linked_entities_by_uid(db: &SeshatDb) -> HashMap<String, (String, String
     };
     for ent in ov.entities {
         if let Ok(Some((Some(uid), _))) = db.latest_fact_values(&ent.id, &uid_pred.id) {
-            let t = uid.trim().to_string();
+            let t = strip_corrupt_cr_entity(&uid);
             if !t.is_empty() {
                 map.insert(t, (ent.id, ent.title));
             }
@@ -987,6 +1034,23 @@ fn apply_contact_to_entity(
 ) -> Result<usize, String> {
     let mut updated = 0usize;
 
+    // Self-heal any previously imported facts contaminated with literal `&#13`
+    if let Ok(detail) = db.get_entity_detail(entity_id) {
+        for prop in &detail.properties {
+            if let Some(ref f) = prop.latest_fact {
+                if let Some(ref txt) = f.value_text {
+                    if txt.contains("&#13") {
+                        let cleaned = strip_corrupt_cr_entity(txt);
+                        if cleaned.is_empty() {
+                            let _ = db.retract_fact(&f.id);
+                            updated += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut set_if_changed = |pred_id: &str, current: &Option<String>, next: &Option<String>| -> Result<(), String> {
         let Some(nv) = next.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
             return Ok(());
@@ -994,7 +1058,7 @@ fn apply_contact_to_entity(
         if current
             .as_deref()
             .map(str::trim)
-            .is_some_and(|cv| cv.eq_ignore_ascii_case(nv))
+            .is_some_and(|cv| cv.eq_ignore_ascii_case(nv) && !cv.contains("&#13"))
         {
             return Ok(());
         }
@@ -1085,8 +1149,9 @@ pub async fn get_entity_status(
 
     let all_contacts = fetch_all_contacts(cfg).await?;
     if let Some(ref uid) = local_fields.carddav_uid {
-        if let Some(found) = all_contacts.iter().find(|c| c.uid == *uid) {
-            let diff = contact_differs(&local_fields, found);
+        let clean_uid = strip_corrupt_cr_entity(uid);
+        if let Some(found) = all_contacts.iter().find(|c| c.uid == clean_uid) {
+            let diff = contact_differs(&local_fields, found) || uid.contains("&#13");
             return Ok(EntityCarddavStatus {
                 configured: true,
                 addressbook: cfg.addressbook_label.clone(),
@@ -1137,10 +1202,9 @@ pub async fn sync_entity_contact(
     let target_uid = req
         .contact_uid
         .as_deref()
-        .map(str::trim)
+        .map(strip_corrupt_cr_entity)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| local_fields.carddav_uid.clone());
+        .or_else(|| local_fields.carddav_uid.as_deref().map(strip_corrupt_cr_entity).filter(|s| !s.is_empty()));
 
     let all_contacts = fetch_all_contacts(cfg).await?;
     let existing_remote = target_uid.as_deref().and_then(|u| {
@@ -1524,5 +1588,37 @@ END:VCARD\r\n";
         // Running again with identical values creates 0 new facts
         let n2 = apply_contact_to_entity(&db, &schema, &person.id, &local2, &vc).unwrap();
         assert_eq!(n2, 0);
+    }
+
+    #[test]
+    fn parses_nextcloud_sabredav_xml_with_cr_entities() {
+        let xml = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">
+  <d:response>
+    <d:href>/remote.php/dav/addressbooks/users/alice/contacts/bf643081.vcf</d:href>
+    <d:propstat>
+      <d:prop>
+        <card:address-data>BEGIN:VCARD&#13;
+VERSION:3.0&#13;
+UID:bf643081-6b3e-461d-9843-9cff71e423ae&#13;
+FN:Jane Doe&#13;
+BDAY:1975-04-12&#13;
+EMAIL;TYPE=INTERNET:jane@example.org&#13;
+ADR;TYPE=HOME:;;;;;;&#13;
+END:VCARD&#13;
+</card:address-data>
+      </d:prop>
+    </d:propstat>
+  </d:response>
+</d:multistatus>"#;
+
+        let list = parse_carddav_multistatus(xml);
+        assert_eq!(list.len(), 1);
+        let c = &list[0];
+        assert_eq!(c.uid, "bf643081-6b3e-461d-9843-9cff71e423ae");
+        assert_eq!(c.full_name, "Jane Doe");
+        assert_eq!(c.birthday.as_deref(), Some("1975-04-12"));
+        assert_eq!(c.email.as_deref(), Some("jane@example.org"));
+        assert_eq!(c.address, None);
     }
 }
