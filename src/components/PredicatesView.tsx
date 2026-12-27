@@ -80,7 +80,16 @@ export function PredicatesView({
                   <span>{p.title}</span>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "0.3rem" }}>
-                  <span className="mode-badge">{temporalModeLabel(p.temporalMode)}</span>
+                  {p.formula?.trim() ? (
+                    <span
+                      className="mode-badge mode-badge-formula"
+                      title={tx(`Dynamisch berechnet: ${p.formula}`, `Dynamically computed: ${p.formula}`)}
+                    >
+                      ƒx
+                    </span>
+                  ) : (
+                    <span className="mode-badge">{temporalModeLabel(p.temporalMode)}</span>
+                  )}
                   <button
                     type="button"
                     className="icon-btn"
@@ -103,6 +112,11 @@ export function PredicatesView({
               </div>
               <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
                 <span className="pill">.{p.slug}</span>
+                {p.formula?.trim() && (
+                  <span className="pill pill-formula" title={tx("Formel", "Formula")}>
+                    ƒx {p.formula}
+                  </span>
+                )}
                 <span className="pill">{tx("Typ", "Type")}: {p.valueType}</span>
                 {p.unit && <span className="pill">{tx("Einheit", "Unit")}: {p.unit}</span>}
                 {defTypes.map((dt) => (
@@ -177,6 +191,7 @@ export function PredicatesView({
         open={open}
         editing={editing}
         types={types}
+        allPredicates={predicates}
         onClose={() => {
           setOpen(false);
           setEditing(null);

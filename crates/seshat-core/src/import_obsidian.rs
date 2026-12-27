@@ -687,6 +687,7 @@ impl SeshatDb {
                             default_for_type_id: type_ids.first().cloned(),
                             default_for_type_ids: type_ids.first().cloned().map(|id| vec![id]),
                             target_type_id: None,
+                            formula: None,
                         })?;
                         predicates_created += 1;
                         let pair = (p.id.clone(), p.value_type);

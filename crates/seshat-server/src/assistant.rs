@@ -1824,6 +1824,7 @@ pub fn execute_db_tool(
                                 "valueType": p.value_type,
                                 "unit": p.unit,
                                 "temporalMode": p.temporal_mode,
+                                "formula": p.formula,
                             })
                         })
                         .collect();
@@ -1922,6 +1923,7 @@ pub fn execute_db_tool(
                         "valueType": p.predicate.value_type,
                         "unit": p.predicate.unit,
                         "temporalMode": p.predicate.temporal_mode,
+                        "formula": p.predicate.formula,
                         "latestNumber": p.latest_fact.as_ref().and_then(|f| f.value_number),
                         "latestText": p.latest_fact.as_ref().and_then(|f| f.value_text.as_deref()),
                         "latestBool": p.latest_fact.as_ref().and_then(|f| f.value_bool),

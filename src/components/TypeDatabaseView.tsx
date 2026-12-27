@@ -92,17 +92,18 @@ function getGroupKey(
 }
 
 function pickDefaultKanbanPredicate(preds: PredicateDef[]): string {
+  const manual = preds.filter((p) => !p.formula?.trim());
   const prioritySlugs = ["status", "kategorie", "category", "phase", "prioritaet", "priority", "zustand"];
   for (const s of prioritySlugs) {
-    const found = preds.find(
+    const found = manual.find(
       (p) => p.slug.toLowerCase() === s || p.title.toLowerCase() === s,
     );
     if (found) return found.id;
   }
-  const groupable = preds.find(
+  const groupable = manual.find(
     (p) => p.valueType === "text" || p.valueType === "boolean" || p.valueType === "entity_ref",
   );
-  return groupable?.id ?? preds[0]?.id ?? "";
+  return groupable?.id ?? manual[0]?.id ?? "";
 }
 
 export function TypeDatabasePanel({
@@ -547,7 +548,7 @@ export function TypeDatabasePanel({
               aria-label={tx("Kanban-Spalten-Eigenschaft", "Kanban group property")}
             >
               {predicates
-                .filter((p) => p.valueType !== "number")
+                .filter((p) => p.valueType !== "number" && !p.formula?.trim())
                 .map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.icon} {p.title}
@@ -912,10 +913,20 @@ export function TypeDatabasePanel({
                 </th>
                 {visiblePredicates.map((p) => (
                   <th key={p.id} scope="col" className="type-db-col-prop">
-                    <button type="button" className="type-db-sort-th" onClick={() => toggleSort(p.id)}>
+                    <button
+                      type="button"
+                      className="type-db-sort-th"
+                      onClick={() => toggleSort(p.id)}
+                      title={
+                        p.formula?.trim()
+                          ? tx(`Dynamisch berechnet: ${p.formula}`, `Dynamically computed: ${p.formula}`)
+                          : undefined
+                      }
+                    >
                       <span>
                         {p.icon} {p.title}
                       </span>
+                      {p.formula?.trim() && <span className="prop-table-formula-badge">ƒx</span>}
                       {sortCol === p.id && (sortDir === "asc" ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
                     </button>
                   </th>

@@ -81,6 +81,7 @@ export interface PredicateDef {
   defaultForTypeId: string | null;
   defaultForTypeIds: string[];
   targetTypeId: string | null;
+  formula?: string | null;
 }
 
 export interface Fact {
@@ -291,6 +292,7 @@ export interface CreatePredicateInput {
   defaultForTypeId?: string;
   defaultForTypeIds?: string[];
   targetTypeId?: string;
+  formula?: string;
 }
 
 export interface UpdatePredicateInput {
@@ -305,6 +307,7 @@ export interface UpdatePredicateInput {
   defaultForTypeId?: string;
   defaultForTypeIds?: string[];
   targetTypeId?: string;
+  formula?: string;
   archived?: boolean;
 }
 

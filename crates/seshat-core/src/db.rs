@@ -6,6 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value as JsonValue};
 use uuid::Uuid;
 
+use crate::formula::{evaluate_formula, validate_formula, FormulaContext, FormulaPropInput};
 use crate::merge::merge_tiptap_docs;
 use crate::models::{
     AddAttachmentInput, AttachmentData, AttachmentMeta, BacklinkItem, BacklinkSourceKind,
@@ -30,6 +31,10 @@ pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 /// Using a fixed UUID ensures multi-device sync never creates duplicate slug collisions.
 pub const SENSITIVE_DATA_PREDICATE_ID: &str = "00000000-0000-4000-8000-000000000053";
 pub const SENSITIVE_DATA_PREDICATE_SLUG: &str = "sensible-daten";
+
+/// Deterministic UUID for the built-in computed property "Alter" (`age(geburtsdatum)`).
+pub const AGE_PREDICATE_ID: &str = "00000000-0000-4000-8000-000000000054";
+pub const AGE_PREDICATE_SLUG: &str = "alter";
 
 pub struct SeshatDb {
     conn: Connection,
@@ -87,7 +92,8 @@ impl SeshatDb {
                 temporal_mode TEXT NOT NULL,
                 unit TEXT,
                 default_for_type_id TEXT REFERENCES entities(id) ON DELETE SET NULL,
-                target_type_id TEXT REFERENCES entities(id) ON DELETE SET NULL
+                target_type_id TEXT REFERENCES entities(id) ON DELETE SET NULL,
+                formula TEXT
             );
 
             CREATE TABLE IF NOT EXISTS predicate_default_types (
@@ -177,6 +183,12 @@ impl SeshatDb {
         if !cols.iter().any(|c| c == "target_type_id") {
             self.conn.execute(
                 "ALTER TABLE predicate_defs ADD COLUMN target_type_id TEXT REFERENCES entities(id) ON DELETE SET NULL",
+                [],
+            )?;
+        }
+        if !cols.iter().any(|c| c == "formula") {
+            self.conn.execute(
+                "ALTER TABLE predicate_defs ADD COLUMN formula TEXT",
                 [],
             )?;
         }
@@ -418,7 +430,7 @@ impl SeshatDb {
 
     pub fn list_archived_predicates(&self) -> Result<Vec<PredicateDef>> {
         let mut stmt = self.conn.prepare(
-            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id
+            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula
              FROM predicate_defs p
              JOIN entities e ON e.id = p.predicate_id
              WHERE e.archived = 1
@@ -438,6 +450,7 @@ impl SeshatDb {
                     default_for_type_id: r.get(8)?,
                     default_for_type_ids: Vec::new(),
                     target_type_id: r.get(9)?,
+                    formula: r.get(10)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -593,6 +606,76 @@ impl SeshatDb {
         drop(ot_rows);
         drop(ot_stmt);
 
+        // Evaluate any computed (formula) predicates for each row so tables can display & sort them live
+        let computed_preds: Vec<&PredicateDef> = predicates
+            .iter()
+            .filter(|p| p.formula.as_deref().map(str::trim).is_some_and(|f| !f.is_empty()))
+            .collect();
+        if !computed_preds.is_empty() {
+            let today_date = Local::now().date_naive();
+            let now_rfc3339 = Utc::now().to_rfc3339();
+            let slug_by_pred_id: HashMap<&str, &str> = all_preds
+                .iter()
+                .map(|p| (p.id.as_str(), p.slug.as_str()))
+                .collect();
+
+            for (entity_id, _, _, _, _, _) in &raw_rows {
+                let row_vals = values_by_entity.entry(entity_id.clone()).or_default();
+                let mut ctx = FormulaContext::new(today_date);
+                for (pid, tv) in row_vals.iter() {
+                    if let Some(slug) = slug_by_pred_id.get(pid.as_str()) {
+                        ctx.insert(
+                            slug,
+                            FormulaPropInput {
+                                value_number: tv.value_number,
+                                value_text: tv.value_text.clone(),
+                                value_bool: tv.value_bool,
+                            },
+                        );
+                    }
+                }
+                for _pass in 0..2 {
+                    let mut changed = false;
+                    for pred in &computed_preds {
+                        if row_vals.contains_key(&pred.id) {
+                            continue;
+                        }
+                        let Some(formula) = pred.formula.as_deref().map(str::trim).filter(|f| !f.is_empty()) else {
+                            continue;
+                        };
+                        if let Some(val) = evaluate_formula(formula, &ctx) {
+                            let (vnum, vtxt, vbool) = val.into_fact_columns(pred.value_type);
+                            ctx.insert(
+                                &pred.slug,
+                                FormulaPropInput {
+                                    value_number: vnum,
+                                    value_text: vtxt.clone(),
+                                    value_bool: vbool,
+                                },
+                            );
+                            row_vals.insert(
+                                pred.id.clone(),
+                                TypeTablePropertyValue {
+                                    predicate_id: pred.id.clone(),
+                                    value_number: vnum,
+                                    value_text: vtxt,
+                                    value_bool: vbool,
+                                    value_entity_id: None,
+                                    value_entity_title: None,
+                                    value_entity_icon: None,
+                                    observed_at: now_rfc3339.clone(),
+                                },
+                            );
+                            changed = true;
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+            }
+        }
+
         let rows = raw_rows
             .into_iter()
             .map(|(id, title, icon, updated_at, fact_count, has_conflict)| TypeDatabaseRow {
@@ -650,7 +733,7 @@ impl SeshatDb {
 
     pub fn list_predicates(&self) -> Result<Vec<PredicateDef>> {
         let mut stmt = self.conn.prepare(
-            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id
+            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula
              FROM predicate_defs p
              JOIN entities e ON e.id = p.predicate_id
              WHERE e.archived = 0
@@ -670,6 +753,7 @@ impl SeshatDb {
                     default_for_type_id: r.get(8)?,
                     default_for_type_ids: Vec::new(),
                     target_type_id: r.get(9)?,
+                    formula: r.get(10)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1307,10 +1391,22 @@ impl SeshatDb {
             let trimmed = t.trim().to_string();
             if trimmed.is_empty() { None } else { Some(trimmed) }
         });
+        let formula = match input.formula {
+            None => None,
+            Some(f) => {
+                let trimmed = f.trim().to_string();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    validate_formula(&trimmed).map_err(CoreError::InvalidInput)?;
+                    Some(trimmed)
+                }
+            }
+        };
 
         self.conn.execute(
-            "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 entity.id,
                 slug,
@@ -1318,7 +1414,8 @@ impl SeshatDb {
                 input.temporal_mode.as_str(),
                 input.unit,
                 primary_default_type_id,
-                target_type_id
+                target_type_id,
+                formula
             ],
         )?;
         self.set_default_types_for_predicate(&entity.id, &default_for_type_ids)?;
@@ -1332,6 +1429,7 @@ impl SeshatDb {
             default_for_type_id: primary_default_type_id,
             default_for_type_ids: Some(default_for_type_ids),
             target_type_id,
+            formula,
         })?;
 
         self.get_predicate(&entity.id)
@@ -1395,6 +1493,18 @@ impl SeshatDb {
                 }
             }
         };
+        let formula = match input.formula {
+            None => current_pred.formula,
+            Some(f) => {
+                let trimmed = f.trim().to_string();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    validate_formula(&trimmed).map_err(CoreError::InvalidInput)?;
+                    Some(trimmed)
+                }
+            }
+        };
 
         let now = Utc::now().to_rfc3339();
         let archived_int = if archived { 1i64 } else { 0i64 };
@@ -1404,7 +1514,7 @@ impl SeshatDb {
             params![title, icon, color, now, archived_int, input.id],
         )?;
         self.conn.execute(
-            "UPDATE predicate_defs SET slug = ?1, value_type = ?2, temporal_mode = ?3, unit = ?4, default_for_type_id = ?5, target_type_id = ?6 WHERE predicate_id = ?7",
+            "UPDATE predicate_defs SET slug = ?1, value_type = ?2, temporal_mode = ?3, unit = ?4, default_for_type_id = ?5, target_type_id = ?6, formula = ?7 WHERE predicate_id = ?8",
             params![
                 slug,
                 value_type.as_str(),
@@ -1412,6 +1522,7 @@ impl SeshatDb {
                 unit,
                 primary_default_type_id,
                 target_type_id,
+                formula,
                 input.id
             ],
         )?;
@@ -1440,6 +1551,7 @@ impl SeshatDb {
             default_for_type_id: primary_default_type_id,
             default_for_type_ids: Some(default_for_type_ids),
             target_type_id,
+            formula,
         })?;
 
         self.get_predicate(&input.id)
@@ -1457,6 +1569,17 @@ impl SeshatDb {
         // active fact on this subject+predicate so typo corrections always leave exactly one value.
         let mut supersedes_fact_id = input.supersedes_fact_id.clone();
         if let Ok(pred) = self.get_predicate(&input.predicate_id) {
+            if pred
+                .formula
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|f| !f.is_empty())
+            {
+                return Err(CoreError::InvalidInput(format!(
+                    "Die Eigenschaft „{}“ wird dynamisch per Formel berechnet und kann nicht manuell überschrieben werden.",
+                    pred.title
+                )));
+            }
             if pred.temporal_mode == TemporalMode::Fixed {
                 let mut prev_stmt = self.conn.prepare(
                     "SELECT id FROM facts
@@ -1592,7 +1715,7 @@ impl SeshatDb {
         let mut pred = self
             .conn
             .query_row(
-                "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id
+                "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula
                  FROM predicate_defs p
                  JOIN entities e ON e.id = p.predicate_id
                  WHERE p.predicate_id = ?1",
@@ -1610,6 +1733,7 @@ impl SeshatDb {
                         default_for_type_id: r.get(8)?,
                         default_for_type_ids: Vec::new(),
                         target_type_id: r.get(9)?,
+                        formula: r.get(10)?,
                     })
                 },
             )
@@ -1649,15 +1773,33 @@ impl SeshatDb {
                 .push(f.clone());
         }
 
-        let today_local = Local::now().format("%Y-%m-%d").to_string();
+        let today_date = Local::now().date_naive();
+        let today_local = today_date.format("%Y-%m-%d").to_string();
+        let now_rfc3339 = Utc::now().to_rfc3339();
         let mut properties = Vec::new();
+        let mut formula_ctx = FormulaContext::new(today_date);
+        let mut computed_candidates: Vec<(PredicateDef, bool)> = Vec::new();
 
         for pred in &all_predicates {
+            let is_computed = pred
+                .formula
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|f| !f.is_empty());
             let has_facts = facts_by_pred.contains_key(&pred.id);
             let is_default_for_type = pred
                 .default_for_type_ids
                 .iter()
                 .any(|tid| type_ids.contains(tid));
+
+            if is_computed {
+                // Include if default for one of the entity's types, or if it's the built-in Age predicate
+                // and the entity has a birthday fact (checked after ctx is populated).
+                if is_default_for_type || pred.id == AGE_PREDICATE_ID {
+                    computed_candidates.push((pred.clone(), is_default_for_type));
+                }
+                continue;
+            }
 
             if !has_facts && !is_default_for_type {
                 continue;
@@ -1667,7 +1809,102 @@ impl SeshatDb {
             if pred.temporal_mode == TemporalMode::Event && pred_facts.is_empty() {
                 continue;
             }
+            if let Some(latest) = pred_facts.first() {
+                formula_ctx.insert(
+                    &pred.slug,
+                    FormulaPropInput {
+                        value_number: latest.value_number,
+                        value_text: latest.value_text.clone(),
+                        value_bool: latest.value_bool,
+                    },
+                );
+            }
             properties.push(build_property_summary(pred.clone(), pred_facts, &today_local));
+        }
+
+        // Evaluate dynamic / computed properties (up to 2 passes so formulas can chain)
+        if !computed_candidates.is_empty() {
+            let mut computed_facts: HashMap<String, Fact> = HashMap::new();
+            for _pass in 0..2 {
+                let mut changed = false;
+                for (pred, _) in &computed_candidates {
+                    if computed_facts.contains_key(&pred.id) {
+                        continue;
+                    }
+                    let Some(formula) = pred.formula.as_deref().map(str::trim).filter(|f| !f.is_empty()) else {
+                        continue;
+                    };
+                    if let Some(val) = evaluate_formula(formula, &formula_ctx) {
+                        let (vnum, vtxt, vbool) = val.into_fact_columns(pred.value_type);
+                        formula_ctx.insert(
+                            &pred.slug,
+                            FormulaPropInput {
+                                value_number: vnum,
+                                value_text: vtxt.clone(),
+                                value_bool: vbool,
+                            },
+                        );
+                        computed_facts.insert(
+                            pred.id.clone(),
+                            Fact {
+                                id: format!("computed:{}", pred.id),
+                                subject_id: entity_id.to_string(),
+                                predicate_id: pred.id.clone(),
+                                value_number: vnum,
+                                value_text: vtxt,
+                                value_bool: vbool,
+                                value_entity_id: None,
+                                observed_at: now_rfc3339.clone(),
+                                recorded_at: now_rfc3339.clone(),
+                                note: Some(format!("ƒx {formula}")),
+                                meta_json: json!({ "computed": true, "formula": formula }),
+                                retracted_at: None,
+                                supersedes_fact_id: None,
+                            },
+                        );
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+
+            for (pred, is_default_for_type) in computed_candidates {
+                if let Some(synth) = computed_facts.remove(&pred.id) {
+                    properties.push(PropertySummary {
+                        predicate: pred,
+                        latest_fact: Some(synth),
+                        previous_fact: None,
+                        delta: None,
+                        delta_pct: None,
+                        today_sum: None,
+                        min_value: None,
+                        max_value: None,
+                        avg_value: None,
+                        total_count: 1,
+                        sparkline: Vec::new(),
+                        daily_buckets: Vec::new(),
+                        recent_facts: Vec::new(),
+                    });
+                } else if is_default_for_type {
+                    properties.push(PropertySummary {
+                        predicate: pred,
+                        latest_fact: None,
+                        previous_fact: None,
+                        delta: None,
+                        delta_pct: None,
+                        today_sum: None,
+                        min_value: None,
+                        max_value: None,
+                        avg_value: None,
+                        total_count: 0,
+                        sparkline: Vec::new(),
+                        daily_buckets: Vec::new(),
+                        recent_facts: Vec::new(),
+                    });
+                }
+            }
         }
 
         // Order: timeseries first, then cumulative, then fixed, then snapshot, then event
@@ -2693,6 +2930,7 @@ impl SeshatDb {
                 default_for_type_id: p.default_for_type_id,
                 default_for_type_ids: Some(p.default_for_type_ids),
                 target_type_id: p.target_type_id,
+                formula: p.formula,
             })?;
         }
 
@@ -2954,6 +3192,7 @@ impl SeshatDb {
                 default_for_type_id,
                 default_for_type_ids,
                 target_type_id,
+                formula,
             } => {
                 let effective_ids = normalize_id_list(
                     default_for_type_ids
@@ -2962,15 +3201,16 @@ impl SeshatDb {
                 );
                 let primary_id = effective_ids.first().cloned();
                 self.conn.execute(
-                    "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                      ON CONFLICT(predicate_id) DO UPDATE SET
                         slug = excluded.slug,
                         value_type = excluded.value_type,
                         temporal_mode = excluded.temporal_mode,
                         unit = excluded.unit,
                         default_for_type_id = excluded.default_for_type_id,
-                        target_type_id = excluded.target_type_id",
+                        target_type_id = excluded.target_type_id,
+                        formula = excluded.formula",
                     params![
                         predicate_id,
                         slug,
@@ -2978,7 +3218,8 @@ impl SeshatDb {
                         temporal_mode.as_str(),
                         unit,
                         primary_id,
-                        target_type_id
+                        target_type_id,
+                        formula
                     ],
                 )?;
                 self.set_default_types_for_predicate(predicate_id, &effective_ids)?;
@@ -3727,6 +3968,107 @@ impl SeshatDb {
             default_for_type_id: None,
             default_for_type_ids: Some(Vec::new()),
             target_type_id: None,
+            formula: None,
+        })?;
+
+        self.get_predicate(&id)
+    }
+
+    /// Ensures the built-in computed property "Alter" (`age(geburtsdatum)`, unit `Jahre`) exists
+    /// and is attached by default to existing types that have a birthday predicate (e.g. Person, Lebewesen, Hund).
+    /// Idempotent across devices via deterministic UUID `AGE_PREDICATE_ID`.
+    pub fn ensure_builtin_computed_predicates(&self) -> Result<PredicateDef> {
+        let existing_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT p.predicate_id
+                 FROM predicate_defs p
+                 JOIN entities e ON e.id = p.predicate_id
+                 WHERE p.predicate_id = ?1
+                    OR lower(p.slug) IN ('alter', 'age')
+                 LIMIT 1",
+                params![AGE_PREDICATE_ID],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        if let Some(pid) = existing_id {
+            return self.get_predicate(&pid);
+        }
+
+        // Collect all active types that currently carry a birthday predicate as a default property
+        let mut bday_type_stmt = self.conn.prepare(
+            "SELECT DISTINCT pdt.type_id
+             FROM predicate_defs p
+             JOIN entities pe ON pe.id = p.predicate_id
+             JOIN predicate_default_types pdt ON pdt.predicate_id = p.predicate_id
+             JOIN entities te ON te.id = pdt.type_id
+             WHERE pe.archived = 0 AND te.archived = 0
+               AND (
+                    lower(p.slug) IN ('geburtsdatum', 'geburtstag', 'birthday', 'birth-date', 'date-of-birth')
+                 OR lower(trim(pe.title)) IN ('geburtsdatum', 'geburtstag', 'birthday', 'birth date')
+               )
+             ORDER BY te.title ASC",
+        )?;
+        let default_type_ids: Vec<String> = bday_type_stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(bday_type_stmt);
+        let primary_type_id = default_type_ids.first().cloned();
+
+        let now = Utc::now().to_rfc3339();
+        let id = AGE_PREDICATE_ID.to_string();
+        let title = "Alter".to_string();
+        let icon = "🎂".to_string();
+        let color = Some("#8b5cf6".to_string());
+        let formula = Some("age(geburtsdatum)".to_string());
+        let unit = Some("Jahre".to_string());
+        let doc = json!({
+            "type": "doc",
+            "content": [{
+                "type": "paragraph",
+                "content": [{
+                    "type": "text",
+                    "text": "Dynamische Eigenschaft (ƒx): Berechnet automatisch das aktuelle Alter in Jahren aus dem Geburtsdatum."
+                }]
+            }]
+        });
+        let doc_str = serde_json::to_string(&doc)?;
+
+        self.conn.execute(
+            "INSERT OR IGNORE INTO entities (id, kind, title, icon, color, doc_json, created_at, updated_at, archived)
+             VALUES (?1, 'predicate', ?2, ?3, ?4, ?5, ?6, ?6, 0)",
+            params![&id, &title, &icon, &color, &doc_str, &now],
+        )?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula)
+             VALUES (?1, ?2, 'number', 'snapshot', ?3, ?4, NULL, ?5)",
+            params![&id, AGE_PREDICATE_SLUG, &unit, &primary_type_id, &formula],
+        )?;
+        self.set_default_types_for_predicate(&id, &default_type_ids)?;
+
+        self.append_local_op(SyncOpPayload::UpsertEntity {
+            id: id.clone(),
+            kind: EntityKind::Predicate,
+            title,
+            icon,
+            color,
+            doc_json: doc,
+            created_at: now.clone(),
+            updated_at: now,
+            archived: false,
+            parent_op_ids: Vec::new(),
+        })?;
+        self.append_local_op(SyncOpPayload::UpsertPredicate {
+            predicate_id: id.clone(),
+            slug: AGE_PREDICATE_SLUG.to_string(),
+            value_type: ValueType::Number,
+            temporal_mode: TemporalMode::Snapshot,
+            unit,
+            default_for_type_id: primary_type_id,
+            default_for_type_ids: Some(default_type_ids),
+            target_type_id: None,
+            formula,
         })?;
 
         self.get_predicate(&id)
@@ -3757,6 +4099,7 @@ impl SeshatDb {
             default_for_type_id: None,
             default_for_type_ids: Some(ids),
             target_type_id: None,
+            formula: None,
             archived: None,
         })?;
         Ok(())
@@ -4119,6 +4462,7 @@ mod tests {
                 default_for_type_id: None,
                 default_for_type_ids: None,
                 target_type_id: None,
+                formula: None,
             })
             .unwrap();
         assert_eq!(temp.slug, "koerpertemperatur");
@@ -4226,6 +4570,7 @@ mod tests {
                 default_for_type_id: None,
                 default_for_type_ids: None,
                 target_type_id: None,
+                formula: None,
                 archived: None,
             })
             .unwrap();
@@ -4441,6 +4786,7 @@ mod tests {
                 default_for_type_id: Some(type_article.id.clone()),
                 default_for_type_ids: None,
                 target_type_id: Some(type_seller.id.clone()),
+                formula: None,
             })
             .unwrap();
         assert_eq!(seller_pred.target_type_id.as_deref(), Some(type_seller.id.as_str()));
@@ -4487,6 +4833,7 @@ mod tests {
                 default_for_type_id: None,
                 default_for_type_ids: None,
                 target_type_id: None,
+                formula: None,
             })
             .unwrap();
 
@@ -4571,6 +4918,7 @@ mod tests {
                 default_for_type_id: None,
                 default_for_type_ids: Some(vec![t_seller.id.clone(), t_place.id.clone()]),
                 target_type_id: None,
+                formula: None,
             })
             .unwrap();
         assert_eq!(website.default_for_type_ids.len(), 2);
@@ -5011,6 +5359,7 @@ mod tests {
                 default_for_type_id: Some(t_item.id.clone()),
                 default_for_type_ids: None,
                 target_type_id: None,
+                formula: None,
             })
             .unwrap();
         let p_price = db
@@ -5025,6 +5374,7 @@ mod tests {
                 default_for_type_id: Some(t_item.id.clone()),
                 default_for_type_ids: None,
                 target_type_id: None,
+                formula: None,
             })
             .unwrap();
         let obj = db
@@ -5150,5 +5500,177 @@ mod tests {
         assert!(b_hits
             .iter()
             .any(|h| h.kind == SearchHitKind::Attachment && h.snippet.contains("Ultraschall")));
+    }
+
+    #[test]
+    fn computed_property_evaluates_in_detail_table_and_syncs_across_devices() {
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        let dev_b = SeshatDb::open_in_memory().unwrap();
+
+        let t_person = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Type,
+                title: "Person".into(),
+                icon: Some("👤".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+        let p_bday = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Geburtsdatum".into(),
+                slug: Some("geburtsdatum".into()),
+                icon: Some("🎂".into()),
+                color: None,
+                value_type: ValueType::Date,
+                temporal_mode: TemporalMode::Fixed,
+                unit: None,
+                default_for_type_id: Some(t_person.id.clone()),
+                default_for_type_ids: Some(vec![t_person.id.clone()]),
+                target_type_id: None,
+                formula: None,
+            })
+            .unwrap();
+
+        // Built-in computed predicate "Alter" automatically attaches to Person (which has geburtsdatum)
+        let p_age = dev_a.ensure_builtin_computed_predicates().unwrap();
+        assert_eq!(p_age.id, AGE_PREDICATE_ID);
+        assert_eq!(p_age.formula.as_deref(), Some("age(geburtsdatum)"));
+        assert!(p_age.default_for_type_ids.contains(&t_person.id));
+
+        // Custom computed formula: days_until_anniversary(geburtsdatum)
+        let p_countdown = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Tage bis Geburtstag".into(),
+                slug: Some("tage-bis-geburtstag".into()),
+                icon: Some("⏳".into()),
+                color: None,
+                value_type: ValueType::Number,
+                temporal_mode: TemporalMode::Snapshot,
+                unit: Some("Tage".into()),
+                default_for_type_id: Some(t_person.id.clone()),
+                default_for_type_ids: Some(vec![t_person.id.clone()]),
+                target_type_id: None,
+                formula: Some("days_until_anniversary(geburtsdatum)".into()),
+            })
+            .unwrap();
+
+        // Invalid formula must be rejected
+        assert!(dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Kaputt".into(),
+                slug: Some("kaputt".into()),
+                icon: None,
+                color: None,
+                value_type: ValueType::Number,
+                temporal_mode: TemporalMode::Snapshot,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                formula: Some("not_a_func(x)".into()),
+            })
+            .is_err());
+
+        let alice = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Alice".into(),
+                icon: Some("👤".into()),
+                color: None,
+                type_ids: Some(vec![t_person.id.clone()]),
+                doc_json: None,
+            })
+            .unwrap();
+        dev_a
+            .record_fact(RecordFactInput {
+                subject_id: alice.id.clone(),
+                predicate_id: p_bday.id.clone(),
+                value_number: None,
+                value_text: Some("2000-01-01".into()),
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: None,
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+
+        // Manual writes to computed properties must be rejected
+        assert!(dev_a
+            .record_fact(RecordFactInput {
+                subject_id: alice.id.clone(),
+                predicate_id: p_age.id.clone(),
+                value_number: Some(99.0),
+                value_text: None,
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: None,
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .is_err());
+
+        // Check EntityDetail evaluates both computed properties live
+        let detail = dev_a.get_entity_detail(&alice.id).unwrap();
+        let age_summary = detail
+            .properties
+            .iter()
+            .find(|p| p.predicate.id == p_age.id)
+            .expect("Alter property missing");
+        let age_num = age_summary
+            .latest_fact
+            .as_ref()
+            .and_then(|f| f.value_number)
+            .expect("Alter value_number missing");
+        assert!(age_num >= 24.0 && age_num <= 100.0);
+
+        let cd_summary = detail
+            .properties
+            .iter()
+            .find(|p| p.predicate.id == p_countdown.id)
+            .expect("Countdown property missing");
+        let cd_num = cd_summary
+            .latest_fact
+            .as_ref()
+            .and_then(|f| f.value_number)
+            .expect("Countdown value_number missing");
+        assert!((0.0..=366.0).contains(&cd_num));
+
+        // Check TypeDatabaseView includes computed values for table display & sorting
+        let db_view = dev_a.get_type_database_view(&t_person.id).unwrap();
+        let row = db_view
+            .rows
+            .iter()
+            .find(|r| r.entity_id == alice.id)
+            .expect("Alice row missing");
+        assert_eq!(
+            row.values.get(&p_age.id).and_then(|v| v.value_number),
+            Some(age_num)
+        );
+        assert_eq!(
+            row.values.get(&p_countdown.id).and_then(|v| v.value_number),
+            Some(cd_num)
+        );
+
+        // Sync to device B and verify formulas & computed values match identically
+        let ops = dev_a.pending_sync_ops(200).unwrap();
+        dev_b.apply_remote_ops(&ops).unwrap();
+        let synced_pred = dev_b.get_predicate(&p_countdown.id).unwrap();
+        assert_eq!(
+            synced_pred.formula.as_deref(),
+            Some("days_until_anniversary(geburtsdatum)")
+        );
+        let detail_b = dev_b.get_entity_detail(&alice.id).unwrap();
+        let age_b = detail_b
+            .properties
+            .iter()
+            .find(|p| p.predicate.id == p_age.id)
+            .and_then(|p| p.latest_fact.as_ref())
+            .and_then(|f| f.value_number);
+        assert_eq!(age_b, Some(age_num));
     }
 }

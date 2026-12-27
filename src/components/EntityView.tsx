@@ -1477,7 +1477,9 @@ export function EntityView({
             )}
           </p>
           <div className="predicate-table">
-            {(availablePredicates.length > 0 ? availablePredicates : allPredicates).map((pred) => (
+            {(availablePredicates.length > 0 ? availablePredicates : allPredicates)
+              .filter((pred) => !pred.formula?.trim())
+              .map((pred) => (
               <button
                 key={pred.id}
                 type="button"

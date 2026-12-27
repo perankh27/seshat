@@ -70,8 +70,43 @@ export function TimeSeriesDialog({
   const isNumeric = predicate.valueType === "number";
   const isEntityRef = predicate.valueType === "entity_ref";
   const isBoolean = predicate.valueType === "boolean";
+  const isComputed = Boolean(predicate.formula?.trim());
   const isFixed = predicate.temporalMode === "fixed";
   const accent = predicate.color || "var(--accent)";
+
+  if (isComputed) {
+    const computedDisplay = summary.latestFact
+      ? formatFactValue(summary.latestFact, predicate)
+      : "—";
+    return (
+      <ModalDialog
+        open={open}
+        onClose={onClose}
+        title={`${predicate.icon} ${subjectTitle} · ${predicate.title} (ƒx)`}
+      >
+        <div className="dialog-body">
+          <div className="formula-detail-card">
+            <div className="formula-detail-value">{computedDisplay}</div>
+            <div className="formula-detail-meta">
+              <span className="prop-table-formula-badge">ƒx</span>
+              <code>{predicate.formula}</code>
+            </div>
+            <p className="formula-toggle-hint" style={{ marginBlockStart: "0.5rem" }}>
+              {tx(
+                "Dieser Wert wird dynamisch aus den übrigen Eigenschaften dieses Objekts berechnet und bleibt automatisch aktuell. Um die Formel anzupassen, bearbeite die Eigenschaft unter „Eigenschaften“ oder „Typen“.",
+                "This value is dynamically computed from this object's other properties and updates automatically. To change the formula, edit the property under Properties or Types.",
+              )}
+            </p>
+          </div>
+        </div>
+        <div className="dialog-footer">
+          <button type="button" className="btn btn-primary" onClick={onClose}>
+            {tx("Schließen", "Close")}
+          </button>
+        </div>
+      </ModalDialog>
+    );
+  }
 
   const targetType = predicate.targetTypeId
     ? allTypes.find((t) => t.id === predicate.targetTypeId) ?? null

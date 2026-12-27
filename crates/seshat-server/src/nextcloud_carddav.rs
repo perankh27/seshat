@@ -796,6 +796,7 @@ fn ensure_contact_pred(
         default_for_type_id: Some(person_type_id.to_string()),
         default_for_type_ids: Some(vec![person_type_id.to_string()]),
         target_type_id: None,
+        formula: None,
     })
     .map_err(|e| e.to_string())
 }
@@ -1225,6 +1226,9 @@ pub async fn sync_entity_contact(
             let count = {
                 let view = state.view.lock().map_err(|e| format!("DB-Lock: {e}"))?;
                 let schema = ensure_contact_schema(&view)?;
+        if let Ok(age_pred) = view.ensure_builtin_computed_predicates() {
+            let _ = view.ensure_predicate_default_type(&age_pred.id, &schema.type_person_id);
+        }
                 apply_contact_to_entity(&view, &schema, entity_id, &local_fields, remote)?
             };
             updated_facts += count;
@@ -1237,6 +1241,9 @@ pub async fn sync_entity_contact(
             let fresh_local = {
                 let view = state.view.lock().map_err(|e| format!("DB-Lock: {e}"))?;
                 let schema = ensure_contact_schema(&view)?;
+        if let Ok(age_pred) = view.ensure_builtin_computed_predicates() {
+            let _ = view.ensure_predicate_default_type(&age_pred.id, &schema.type_person_id);
+        }
                 // Ensure UID is recorded locally even on push-only
                 if local_fields.carddav_uid.as_deref() != Some(remote.uid.as_str()) {
                     let _ = view.record_fact(RecordFactInput {
@@ -1286,6 +1293,9 @@ pub async fn sync_entity_contact(
         {
             let view = state.view.lock().map_err(|e| format!("DB-Lock: {e}"))?;
             let schema = ensure_contact_schema(&view)?;
+        if let Ok(age_pred) = view.ensure_builtin_computed_predicates() {
+            let _ = view.ensure_predicate_default_type(&age_pred.id, &schema.type_person_id);
+        }
             view.record_fact(RecordFactInput {
                 subject_id: entity_id.to_string(),
                 predicate_id: schema.pred_uid_id,
@@ -1378,6 +1388,9 @@ pub async fn bulk_sync_contacts(
     {
         let view = state.view.lock().map_err(|e| format!("DB-Lock: {e}"))?;
         let schema = ensure_contact_schema(&view)?;
+        if let Ok(age_pred) = view.ensure_builtin_computed_predicates() {
+            let _ = view.ensure_predicate_default_type(&age_pred.id, &schema.type_person_id);
+        }
         let sensitive_pred = if req.mark_sensitive {
             Some(view.ensure_sensitive_data_predicate().map_err(|e| e.to_string())?)
         } else {

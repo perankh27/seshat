@@ -1,5 +1,6 @@
 pub mod db;
 pub mod export;
+pub mod formula;
 pub mod import_anytype;
 pub mod import_bank;
 pub mod import_obsidian;

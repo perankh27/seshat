@@ -111,10 +111,13 @@ impl ServerState {
         if let Err(e) = state.catch_up_view_from_store() {
             tracing::error!("Failed to catch up materialized view from store: {e}");
         }
-        // Ensure built-in system property "Sensible Daten" exists
+        // Ensure built-in system properties ("Sensible Daten" & computed "Alter") exist
         if let Ok(view) = state.view.lock() {
             if let Err(e) = view.ensure_sensitive_data_predicate() {
                 tracing::warn!("Could not ensure Sensible Daten system predicate: {e}");
+            }
+            if let Err(e) = view.ensure_builtin_computed_predicates() {
+                tracing::warn!("Could not ensure built-in computed predicates: {e}");
             }
         }
         let _ = state.flush_web_ops_to_store();

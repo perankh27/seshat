@@ -64,6 +64,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_dog.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        formula: None,
     })?;
 
     let pred_food = db.create_predicate(CreatePredicateInput {
@@ -77,6 +78,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_dog.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        formula: None,
     })?;
 
     let pred_walk = db.create_predicate(CreatePredicateInput {
@@ -90,6 +92,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_dog.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        formula: None,
     })?;
 
     let pred_breed = db.create_predicate(CreatePredicateInput {
@@ -103,6 +106,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_dog.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        formula: None,
     })?;
 
     let pred_birthday = db.create_predicate(CreatePredicateInput {
@@ -116,6 +120,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_being.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        formula: None,
     })?;
 
     let pred_vet = db.create_predicate(CreatePredicateInput {
@@ -129,6 +134,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_dog.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        formula: None,
     })?;
 
     let pred_note = db.create_predicate(CreatePredicateInput {
@@ -142,6 +148,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: None,
         default_for_type_ids: None,
         target_type_id: None,
+        formula: None,
     })?;
 
     let pred_phone = db.create_predicate(CreatePredicateInput {
@@ -155,6 +162,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_place.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        formula: None,
     })?;
 
     // 3. Objects (neutral demo workspace)
@@ -419,8 +427,9 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         supersedes_fact_id: None,
     })?;
 
-    // Ensure built-in system predicates (e.g. "Sensible Daten") exist
+    // Ensure built-in system predicates (e.g. "Sensible Daten", computed "Alter") exist
     let _ = db.ensure_sensitive_data_predicate()?;
+    let _ = db.ensure_builtin_computed_predicates()?;
 
     Ok(())
 }

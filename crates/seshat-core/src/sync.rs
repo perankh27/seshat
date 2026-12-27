@@ -36,6 +36,8 @@ pub enum SyncOpPayload {
         default_for_type_ids: Option<Vec<String>>,
         #[serde(default)]
         target_type_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        formula: Option<String>,
     },
     RecordFact {
         id: String,

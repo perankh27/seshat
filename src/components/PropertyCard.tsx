@@ -42,6 +42,7 @@ export function PropertyCard({
   const isNumeric = predicate.valueType === "number";
   const isEntityRef = predicate.valueType === "entity_ref";
   const isBoolean = predicate.valueType === "boolean";
+  const isComputed = Boolean(predicate.formula?.trim());
   const isFixed = predicate.temporalMode === "fixed";
 
   const linkedEntity =
@@ -125,11 +126,13 @@ export function PropertyCard({
   };
 
   let primaryDisplay = "—";
-  let subLabel = isFixed
-    ? tx("Noch nicht gesetzt", "Not set yet")
-    : tx(`${totalCount} Einträge`, `${totalCount} entries`);
+  let subLabel = isComputed
+    ? tx(`Automatisch · ${predicate.formula}`, `Auto-computed · ${predicate.formula}`)
+    : isFixed
+      ? tx("Noch nicht gesetzt", "Not set yet")
+      : tx(`${totalCount} Einträge`, `${totalCount} entries`);
 
-  if (predicate.temporalMode === "cumulative" && todaySum !== null) {
+  if (!isComputed && predicate.temporalMode === "cumulative" && todaySum !== null) {
     primaryDisplay = predicate.unit
       ? `${formatNumber(todaySum)} ${predicate.unit}`
       : formatNumber(todaySum);
@@ -141,15 +144,17 @@ export function PropertyCard({
     primaryDisplay = linkedEntity
       ? `${linkedEntity.icon} ${linkedEntity.title}`
       : formatFactValue(latestFact, predicate);
-    subLabel = isFixed
-      ? latestFact.note || `${tx("Festgelegt", "Set")} ${formatDateTime(latestFact.observedAt)}`
-      : `${tx("Zuletzt", "Last")} ${formatDateTime(latestFact.observedAt)}`;
+    subLabel = isComputed
+      ? tx(`Automatisch berechnet · ${predicate.formula}`, `Auto-computed · ${predicate.formula}`)
+      : isFixed
+        ? latestFact.note || `${tx("Festgelegt", "Set")} ${formatDateTime(latestFact.observedAt)}`
+        : `${tx("Zuletzt", "Last")} ${formatDateTime(latestFact.observedAt)}`;
   }
 
   const deltaSign =
     delta !== null ? (delta > 0 ? "pos" : delta < 0 ? "neg" : "zero") : undefined;
 
-  const showForm = !isFixed || !latestFact || editingFixed;
+  const showForm = !isComputed && (!isFixed || !latestFact || editingFixed);
 
   return (
     <div className="prop-card-wrap">
@@ -165,11 +170,20 @@ export function PropertyCard({
             <span>{predicate.title}</span>
           </button>
           <div style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>
-            <span className="mode-badge" style={{ display: "inline-flex", alignItems: "center", gap: "0.22rem" }}>
-              {isFixed && <Lock size={10} />}
-              {temporalModeLabel(predicate.temporalMode)}
-            </span>
-            {isFixed && latestFact && !editingFixed && (
+            {isComputed ? (
+              <span
+                className="mode-badge mode-badge-formula"
+                title={tx(`Formel: ${predicate.formula}`, `Formula: ${predicate.formula}`)}
+              >
+                ƒx
+              </span>
+            ) : (
+              <span className="mode-badge" style={{ display: "inline-flex", alignItems: "center", gap: "0.22rem" }}>
+                {isFixed && <Lock size={10} />}
+                {temporalModeLabel(predicate.temporalMode)}
+              </span>
+            )}
+            {!isComputed && isFixed && latestFact && !editingFixed && (
               <button
                 type="button"
                 className="icon-btn"

@@ -901,6 +901,14 @@ export function TypesView({
                           >
                             <span>{p.icon}</span>
                             <span>{p.title}</span>
+                            {p.formula?.trim() && (
+                              <span
+                                className="prop-table-formula-badge"
+                                title={tx(`Formel: ${p.formula}`, `Formula: ${p.formula}`)}
+                              >
+                                ƒx
+                              </span>
+                            )}
                             {p.unit && <span style={{ color: "var(--text-faint)" }}>({p.unit})</span>}
                           </button>
                           <button
@@ -1030,6 +1038,7 @@ export function TypesView({
         open={predDialogOpen}
         editing={editingPred}
         types={types}
+        allPredicates={predicates}
         initialDefaultTypeId={predDefaultTypeId}
         onClose={() => {
           setPredDialogOpen(false);

@@ -88,10 +88,12 @@ function PropertyTableRow({
   const isEntityRef = predicate.valueType === "entity_ref";
   const isBoolean = predicate.valueType === "boolean";
   const isDate = predicate.valueType === "date";
+  const isComputed = Boolean(predicate.formula?.trim());
   const isFixed = predicate.temporalMode === "fixed";
   const isSnapshot = predicate.temporalMode === "snapshot";
   const isSeries =
-    predicate.temporalMode === "timeseries" || predicate.temporalMode === "cumulative";
+    !isComputed &&
+    (predicate.temporalMode === "timeseries" || predicate.temporalMode === "cumulative");
 
   useEffect(() => {
     if (editing) {
@@ -222,31 +224,48 @@ function PropertyTableRow({
     delta !== null ? (delta > 0 ? "pos" : delta < 0 ? "neg" : "zero") : undefined;
 
   const isUrlValue = Boolean(!linkedEntity && primaryDisplay && isHttpUrl(primaryDisplay));
-  const metaText = latestFact
-    ? formatDateTime(latestFact.observedAt)
-    : hasValue
-      ? tx(`${totalCount} Einträge`, `${totalCount} entries`)
-      : "—";
+  const metaText = isComputed
+    ? tx("Automatisch", "Auto")
+    : latestFact
+      ? formatDateTime(latestFact.observedAt)
+      : hasValue
+        ? tx(`${totalCount} Einträge`, `${totalCount} entries`)
+        : "—";
 
   return (
-    <tr className="prop-table-row" data-empty={!hasValue} data-editing={editing}>
+    <tr className="prop-table-row" data-empty={!hasValue} data-editing={editing} data-computed={isComputed || undefined}>
       <th scope="row" className="prop-col-name">
         <div className="prop-table-name-cell">
           <button
             type="button"
             className="prop-table-name-btn"
             onClick={() => onOpenDetail(summary)}
-            title={isFixed ? tx("Details & Verlauf öffnen", "Open details & history") : tx("Verlauf & Diagramm öffnen", "Open history & chart")}
+            title={
+              isComputed
+                ? tx(`Dynamisch berechnet: ${predicate.formula}`, `Dynamically computed: ${predicate.formula}`)
+                : isFixed
+                  ? tx("Details & Verlauf öffnen", "Open details & history")
+                  : tx("Verlauf & Diagramm öffnen", "Open history & chart")
+            }
           >
             <span className="prop-table-icon" aria-hidden="true">
               {predicate.icon}
             </span>
             <span className="prop-table-name-text">{predicate.title}</span>
           </button>
-          {!isFixed && (
-            <span className="prop-table-mode-tag">
-              {temporalModeLabel(predicate.temporalMode)}
+          {isComputed ? (
+            <span
+              className="prop-table-formula-badge"
+              title={tx(`Formel: ${predicate.formula}`, `Formula: ${predicate.formula}`)}
+            >
+              ƒx
             </span>
+          ) : (
+            !isFixed && (
+              <span className="prop-table-mode-tag">
+                {temporalModeLabel(predicate.temporalMode)}
+              </span>
+            )
           )}
         </div>
       </th>
@@ -351,7 +370,23 @@ function PropertyTableRow({
         ) : (
           <div className="prop-table-value-cell">
             <div className="prop-table-value-main">
-              {!hasValue ? (
+              {isComputed ? (
+                hasValue ? (
+                  <span
+                    className="prop-table-value-text prop-table-computed-val"
+                    title={tx(`Automatisch berechnet: ${predicate.formula}`, `Auto-computed: ${predicate.formula}`)}
+                  >
+                    {primaryDisplay}
+                  </span>
+                ) : (
+                  <span
+                    className="prop-table-meta"
+                    title={tx(`Wird aus Formel berechnet: ${predicate.formula}`, `Computed from formula: ${predicate.formula}`)}
+                  >
+                    —
+                  </span>
+                )
+              ) : !hasValue ? (
                 <button
                   type="button"
                   className="prop-table-empty-trigger"
@@ -485,19 +520,28 @@ function PropertyTableRow({
                 </span>
               )}
             </div>
-            {latestFact?.note && <div className="prop-table-note">{latestFact.note}</div>}
+            {!isComputed && latestFact?.note && <div className="prop-table-note">{latestFact.note}</div>}
           </div>
         )}
       </td>
 
       <td className="prop-col-meta">
-        <span className="prop-table-meta" title={latestFact ? `${tx("Erfasst", "Recorded")} ${formatDateTime(latestFact.observedAt)}` : undefined}>
+        <span
+          className="prop-table-meta"
+          title={
+            isComputed
+              ? tx(`Formel: ${predicate.formula}`, `Formula: ${predicate.formula}`)
+              : latestFact
+                ? `${tx("Erfasst", "Recorded")} ${formatDateTime(latestFact.observedAt)}`
+                : undefined
+          }
+        >
           {metaText}
         </span>
       </td>
 
       <td className="prop-col-actions">
-        {!editing && (
+        {!editing && !isComputed && (
           <div className="prop-table-actions">
             {isFixed ? (
               <button

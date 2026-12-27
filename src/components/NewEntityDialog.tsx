@@ -207,6 +207,7 @@ export function NewEntityDialog({
     const seen = new Set<string>();
     const out: PredicateDef[] = [];
     for (const p of predicates) {
+      if (p.formula?.trim()) continue;
       if (predTypeIds(p).some((tid) => selectedSet.has(tid))) {
         seen.add(p.id);
         out.push(p);
@@ -214,7 +215,7 @@ export function NewEntityDialog({
     }
     for (const pid of extraPredIds) {
       if (seen.has(pid)) continue;
-      const found = predicates.find((p) => p.id === pid);
+      const found = predicates.find((p) => p.id === pid && !p.formula?.trim());
       if (found) {
         seen.add(found.id);
         out.push(found);
@@ -227,7 +228,7 @@ export function NewEntityDialog({
     if (kind !== "object") return [];
     const activeIds = new Set(activePredicates.map((p) => p.id));
     return predicates
-      .filter((p) => !activeIds.has(p.id))
+      .filter((p) => !activeIds.has(p.id) && !p.formula?.trim())
       .sort((a, b) => a.title.localeCompare(b.title, "de"));
   }, [kind, predicates, activePredicates]);
 

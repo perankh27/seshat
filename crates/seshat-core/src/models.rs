@@ -189,6 +189,8 @@ pub struct PredicateDef {
     pub default_for_type_ids: Vec<String>,
     #[serde(default)]
     pub target_type_id: Option<String>,
+    #[serde(default)]
+    pub formula: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -307,6 +309,8 @@ pub struct CreatePredicateInput {
     pub default_for_type_ids: Option<Vec<String>>,
     #[serde(default)]
     pub target_type_id: Option<String>,
+    #[serde(default)]
+    pub formula: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -329,6 +333,9 @@ pub struct UpdatePredicateInput {
     /// Empty string clears target_type_id; None keeps the current value.
     #[serde(default)]
     pub target_type_id: Option<String>,
+    /// Empty string clears formula (switches back to manual property); None keeps the current value.
+    #[serde(default)]
+    pub formula: Option<String>,
     pub archived: Option<bool>,
 }
 

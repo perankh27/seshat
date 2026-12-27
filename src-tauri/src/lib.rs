@@ -54,6 +54,7 @@ pub fn run() {
             {
                 seed_demo_data(&db).expect("failed to seed demo data");
                 let _ = db.ensure_sensitive_data_predicate();
+                let _ = db.ensure_builtin_computed_predicates();
             }
 
             let db_arc = Arc::new(Mutex::new(db));

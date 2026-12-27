@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { Sparkles, Trash2 } from "lucide-react";
 import { useI18n } from "../i18n";
 import type {
   CreatePredicateInput,
@@ -16,6 +16,7 @@ interface PredicateDialogProps {
   open: boolean;
   editing: PredicateDef | null;
   types: EntityRefBadge[];
+  allPredicates?: PredicateDef[];
   initialDefaultTypeId?: string;
   onClose: () => void;
   onCreate: (input: CreatePredicateInput) => Promise<void>;
@@ -23,10 +24,44 @@ interface PredicateDialogProps {
   onDelete: (predicateId: string) => Promise<void>;
 }
 
+type FormulaPreset =
+  | "age"
+  | "age_text"
+  | "days_until_anniversary"
+  | "days_since"
+  | "days_until"
+  | "custom";
+
+const DATE_PRESETS: FormulaPreset[] = [
+  "age",
+  "age_text",
+  "days_until_anniversary",
+  "days_since",
+  "days_until",
+];
+
+function parsePresetFromFormula(formula: string): { preset: FormulaPreset; slug: string } {
+  const m = formula.trim().match(/^(age|age_text|days_until_anniversary|days_since|days_until)\(([a-zA-Z0-9_-]+)\)$/);
+  if (m) {
+    return { preset: m[1] as FormulaPreset, slug: m[2] };
+  }
+  return { preset: "custom", slug: "" };
+}
+
+function pickDefaultDateSlug(preds: PredicateDef[]): string {
+  const bday = preds.find((p) =>
+    ["geburtsdatum", "geburtstag", "birthday", "birth-date"].includes(p.slug.toLowerCase()),
+  );
+  if (bday) return bday.slug;
+  const anyDate = preds.find((p) => p.valueType === "date" && !p.formula);
+  return anyDate?.slug ?? "geburtsdatum";
+}
+
 export function PredicateDialog({
   open,
   editing,
   types,
+  allPredicates = [],
   initialDefaultTypeId = "",
   onClose,
   onCreate,
@@ -35,165 +70,349 @@ export function PredicateDialog({
 }: PredicateDialogProps) {
   const { tx } = useI18n();
   const [title, setTitle] = useState("");
-  const [slug, setSlug] = useState("");
-  const [icon, setIcon] = useState("📏");
-  const [unit, setUnit] = useState("");
+  const [icon, setIcon] = useState("⚡");
   const [valueType, setValueType] = useState<ValueType>("number");
   const [temporalMode, setTemporalMode] = useState<TemporalMode>("timeseries");
+  const [unit, setUnit] = useState("");
   const [defaultTypeIds, setDefaultTypeIds] = useState<string[]>([]);
-  const [targetTypeId, setTargetTypeId] = useState<string>("");
-  const [color, setColor] = useState("#3b82f6");
+  const [targetTypeId, setTargetTypeId] = useState("");
+  const [isComputed, setIsComputed] = useState(false);
+  const [formulaPreset, setFormulaPreset] = useState<FormulaPreset>("age");
+  const [sourceSlug, setSourceSlug] = useState("geburtsdatum");
+  const [formula, setFormula] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const toggleDefaultType = (id: string) => {
-    setDefaultTypeIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
-  };
+  const manualPredicates = useMemo(
+    () => allPredicates.filter((p) => p.id !== editing?.id && !p.formula?.trim()),
+    [allPredicates, editing],
+  );
+
+  const datePredicates = useMemo(
+    () => manualPredicates.filter((p) => p.valueType === "date"),
+    [manualPredicates],
+  );
+
+  const formulaRefPredicates = useMemo(
+    () =>
+      allPredicates.filter(
+        (p) => p.id !== editing?.id && (p.valueType === "number" || p.valueType === "date"),
+      ),
+    [allPredicates, editing],
+  );
 
   useEffect(() => {
     if (!open) return;
+    setError(null);
     if (editing) {
       setTitle(editing.title);
-      setSlug(editing.slug);
       setIcon(editing.icon);
-      setUnit(editing.unit ?? "");
       setValueType(editing.valueType);
       setTemporalMode(editing.temporalMode);
-      const initialIds =
+      setUnit(editing.unit ?? "");
+      const existingIds =
         editing.defaultForTypeIds && editing.defaultForTypeIds.length > 0
           ? editing.defaultForTypeIds
           : editing.defaultForTypeId
             ? [editing.defaultForTypeId]
             : [];
-      setDefaultTypeIds(initialIds);
+      setDefaultTypeIds(existingIds);
       setTargetTypeId(editing.targetTypeId ?? "");
-      setColor(editing.color ?? "#3b82f6");
+
+      const existingFormula = editing.formula?.trim() ?? "";
+      if (existingFormula) {
+        setIsComputed(true);
+        setFormula(existingFormula);
+        const parsed = parsePresetFromFormula(existingFormula);
+        setFormulaPreset(parsed.preset);
+        setSourceSlug(parsed.slug || pickDefaultDateSlug(allPredicates));
+      } else {
+        setIsComputed(false);
+        setFormula("");
+        setFormulaPreset("age");
+        setSourceSlug(pickDefaultDateSlug(allPredicates));
+      }
     } else {
       setTitle("");
-      setSlug("");
-      setIcon("📏");
-      setUnit("");
+      setIcon("⚡");
       setValueType("number");
       setTemporalMode("timeseries");
+      setUnit("");
       setDefaultTypeIds(initialDefaultTypeId ? [initialDefaultTypeId] : []);
       setTargetTypeId("");
-      setColor("#3b82f6");
+      setIsComputed(false);
+      setFormulaPreset("age");
+      setSourceSlug(pickDefaultDateSlug(allPredicates));
+      setFormula("");
     }
-  }, [open, editing, initialDefaultTypeId]);
+  }, [open, editing, initialDefaultTypeId, allPredicates]);
+
+  const applyPreset = (preset: FormulaPreset, slugValue: string, autoFillMeta: boolean) => {
+    setFormulaPreset(preset);
+    if (preset === "custom") {
+      return;
+    }
+    const slug = slugValue.trim() || "geburtsdatum";
+    setSourceSlug(slug);
+    setFormula(`${preset}(${slug})`);
+    setTemporalMode("snapshot");
+
+    if (preset === "age_text") {
+      setValueType("text");
+      if (autoFillMeta) setUnit("");
+    } else {
+      setValueType("number");
+      if (autoFillMeta) {
+        if (preset === "age") setUnit(tx("Jahre", "years"));
+        else setUnit(tx("Tage", "days"));
+      }
+    }
+
+    if (autoFillMeta && !editing && !title.trim()) {
+      if (preset === "age" || preset === "age_text") {
+        setTitle(tx("Alter", "Age"));
+        setIcon("🎂");
+      } else if (preset === "days_until_anniversary") {
+        setTitle(tx("Nächster Geburtstag", "Next birthday"));
+        setIcon("⏳");
+      } else if (preset === "days_since") {
+        setTitle(tx("Tage seit", "Days since"));
+        setIcon("📅");
+      } else if (preset === "days_until") {
+        setTitle(tx("Tage bis", "Days until"));
+        setIcon("⏳");
+      }
+    }
+  };
+
+  const handleToggleComputed = (checked: boolean) => {
+    setIsComputed(checked);
+    setError(null);
+    if (checked) {
+      setTemporalMode("snapshot");
+      if (!formula.trim()) {
+        const slug = pickDefaultDateSlug(allPredicates);
+        applyPreset("age", slug, !editing);
+      }
+    }
+  };
+
+  const toggleDefaultType = (typeId: string) => {
+    setDefaultTypeIds((prev) =>
+      prev.includes(typeId) ? prev.filter((id) => id !== typeId) : [...prev, typeId],
+    );
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!title.trim() || saving) return;
+    if (isComputed && !formula.trim()) {
+      setError(tx("Bitte eine Formel auswählen oder eingeben.", "Please select or enter a formula."));
+      return;
+    }
     setSaving(true);
+    setError(null);
     try {
-      const effectiveTargetType = valueType === "entity_ref" ? targetTypeId : "";
+      const effectiveMode: TemporalMode = isComputed ? "snapshot" : temporalMode;
       if (editing) {
         await onUpdate({
           id: editing.id,
           title: title.trim(),
-          slug: slug.trim() || undefined,
           icon: icon.trim() || "⚡",
-          color,
           valueType,
-          temporalMode,
+          temporalMode: effectiveMode,
           unit: unit.trim(),
           defaultForTypeIds: defaultTypeIds,
-          targetTypeId: effectiveTargetType,
+          targetTypeId: valueType === "entity_ref" && !isComputed ? targetTypeId : "",
+          formula: isComputed ? formula.trim() : "",
         });
       } else {
         await onCreate({
           title: title.trim(),
-          slug: slug.trim() || undefined,
           icon: icon.trim() || "⚡",
-          color,
           valueType,
-          temporalMode,
+          temporalMode: effectiveMode,
           unit: unit.trim() || undefined,
           defaultForTypeIds: defaultTypeIds,
-          targetTypeId: effectiveTargetType || undefined,
+          targetTypeId: valueType === "entity_ref" && !isComputed ? targetTypeId || undefined : undefined,
+          formula: isComputed ? formula.trim() : undefined,
         });
       }
       onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const preselectedType =
-    !editing && initialDefaultTypeId
-      ? types.find((t) => t.id === initialDefaultTypeId)
-      : null;
+  const isDatePreset = DATE_PRESETS.includes(formulaPreset);
 
   return (
     <ModalDialog
       open={open}
       onClose={onClose}
-      title={
-        editing
-          ? tx(`Eigenschaft „${editing.title}“ bearbeiten`, `Edit property "${editing.title}"`)
-          : preselectedType
-            ? tx(
-                `Neue Eigenschaft für ${preselectedType.icon} ${preselectedType.title}`,
-                `New property for ${preselectedType.icon} ${preselectedType.title}`,
-              )
-            : tx("Neue Eigenschaft definieren", "Define new property")
-      }
+      title={editing ? tx("Eigenschaft bearbeiten", "Edit property") : tx("Neue Eigenschaft definieren", "Define new property")}
     >
       <form onSubmit={handleSubmit}>
         <div className="dialog-body">
+          {error && (
+            <div className="sync-banner" data-kind="err" style={{ marginBlockEnd: "0.75rem" }}>
+              <span>{error}</span>
+            </div>
+          )}
+
+          {/* Dynamic / Computed Property Toggle & Builder */}
+          <div className="formula-builder-box">
+            <label className="formula-toggle-row">
+              <input
+                type="checkbox"
+                checked={isComputed}
+                onChange={(e) => handleToggleComputed(e.target.checked)}
+              />
+              <span className="formula-toggle-title">
+                <Sparkles size={14} />
+                {tx("Dynamisch berechnet (ƒx Formel)", "Dynamically computed (ƒx formula)")}
+              </span>
+            </label>
+            <p className="formula-toggle-hint">
+              {tx(
+                "Berechnet den Wert automatisch aus anderen Eigenschaften desselben Objekts (z. B. Alter aus Geburtsdatum) — immer aktuell, ohne manuelle Eingabe.",
+                "Automatically computes the value from other properties of the same object (e.g. age from birthday) — always up to date, read-only.",
+              )}
+            </p>
+
+            {isComputed && (
+              <div className="formula-builder-fields">
+                <div className="field">
+                  <label htmlFor="pred-formula-preset">{tx("Vorlage", "Preset")}</label>
+                  <select
+                    id="pred-formula-preset"
+                    className="select"
+                    value={formulaPreset}
+                    onChange={(e) => {
+                      const next = e.target.value as FormulaPreset;
+                      applyPreset(next, sourceSlug, true);
+                    }}
+                  >
+                    <option value="age">{tx("🎂 Alter in Jahren (aus Datum)", "🎂 Age in years (from date)")}</option>
+                    <option value="age_text">{tx("🎂 Alter als Text (Jahre & Monate)", "🎂 Age as text (years & months)")}</option>
+                    <option value="days_until_anniversary">{tx("⏳ Tage bis nächster Geburtstag / Jahrestag", "⏳ Days until next birthday / anniversary")}</option>
+                    <option value="days_since">{tx("📅 Tage seit Datum", "📅 Days since date")}</option>
+                    <option value="days_until">{tx("⏳ Tage bis Datum", "⏳ Days until date")}</option>
+                    <option value="custom">{tx("🧮 Eigene Rechenformel", "🧮 Custom math formula")}</option>
+                  </select>
+                </div>
+
+                {isDatePreset && (
+                  <div className="field">
+                    <label htmlFor="pred-formula-source">{tx("Quell-Eigenschaft (Datum)", "Source property (date)")}</label>
+                    {datePredicates.length > 0 ? (
+                      <select
+                        id="pred-formula-source"
+                        className="select"
+                        value={
+                          datePredicates.some((p) => p.slug === sourceSlug)
+                            ? sourceSlug
+                            : "__custom__"
+                        }
+                        onChange={(e) => {
+                          if (e.target.value === "__custom__") return;
+                          applyPreset(formulaPreset, e.target.value, false);
+                        }}
+                      >
+                        {datePredicates.map((p) => (
+                          <option key={p.id} value={p.slug}>
+                            {p.icon} {p.title} (.{p.slug})
+                          </option>
+                        ))}
+                        {!datePredicates.some((p) => p.slug === sourceSlug) && (
+                          <option value="__custom__">.{sourceSlug}</option>
+                        )}
+                      </select>
+                    ) : (
+                      <input
+                        id="pred-formula-source"
+                        className="input"
+                        value={sourceSlug}
+                        onChange={(e) => applyPreset(formulaPreset, e.target.value, false)}
+                        placeholder="geburtsdatum"
+                      />
+                    )}
+                  </div>
+                )}
+
+                <div className="field field-full">
+                  <label htmlFor="pred-formula-expr">{tx("Formel", "Formula")}</label>
+                  <input
+                    id="pred-formula-expr"
+                    className="input formula-code-input"
+                    value={formula}
+                    onChange={(e) => {
+                      setFormula(e.target.value);
+                      const parsed = parsePresetFromFormula(e.target.value);
+                      setFormulaPreset(parsed.preset);
+                      if (parsed.slug) setSourceSlug(parsed.slug);
+                    }}
+                    placeholder="age(geburtsdatum)"
+                    spellCheck={false}
+                    required={isComputed}
+                  />
+                  <span className="formula-syntax-hint">
+                    {tx(
+                      "Funktionen: age(slug), age_text(slug), days_until_anniversary(slug), days_since(slug), days_until(slug), round(x, 2), abs(x), min(a, b), max(a, b) sowie + - * /",
+                      "Functions: age(slug), age_text(slug), days_until_anniversary(slug), days_since(slug), days_until(slug), round(x, 2), abs(x), min(a, b), max(a, b) plus + - * /",
+                    )}
+                  </span>
+                </div>
+
+                {formulaPreset === "custom" && formulaRefPredicates.length > 0 && (
+                  <div className="field field-full">
+                    <label>{tx("Eigenschaften einfügen (Klick)", "Insert property slug (click)")}</label>
+                    <div className="formula-slug-chips">
+                      {formulaRefPredicates.slice(0, 16).map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          className="pill pill-toggle"
+                          title={`${p.title} (.${p.slug})`}
+                          onClick={() =>
+                            setFormula((prev) =>
+                              prev.trim() ? `${prev.trim()} ${p.slug}` : p.slug,
+                            )
+                          }
+                        >
+                          <span>{p.icon}</span>
+                          <span>{p.slug}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="form-grid">
-            <div className="field">
-              <label htmlFor="pred-title">Name</label>
+            <div className="field field-full">
+              <label htmlFor="pred-title">{tx("Name der Eigenschaft", "Property name")}</label>
               <input
                 id="pred-title"
                 className="input"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder={tx("z. B. Preis, Verkäufer, Körpertemperatur", "e.g. Price, Vendor, Temperature")}
+                placeholder={
+                  isComputed
+                    ? tx("z. B. Alter, Tage bis Geburtstag, Gesamtpreis…", "e.g. Age, Days until birthday, Total price…")
+                    : tx("z. B. Gewicht, Blutdruck, Futter, Kosten…", "e.g. Weight, Blood pressure, Food, Cost…")
+                }
                 required
                 autoFocus
               />
             </div>
-            <div className="field">
-              <label htmlFor="pred-slug">{tx("Kurzname für Quick-Capture", "Short slug for Quick Capture")}</label>
-              <input
-                id="pred-slug"
-                className="input"
-                value={slug}
-                onChange={(e) => setSlug(e.target.value)}
-                placeholder={tx("optional, z. B. preis", "optional, e.g. price")}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="pred-mode">{tx("Zeitverhalten", "Temporal mode")}</label>
-              <select
-                id="pred-mode"
-                className="select"
-                value={temporalMode}
-                onChange={(e) => setTemporalMode(e.target.value as TemporalMode)}
-              >
-                <option value="fixed">{tx("Fixwert (einmalig, z. B. Kaufpreis, Geburtsdatum)", "Fixed value (single value, e.g. price, birthday)")}</option>
-                <option value="timeseries">{tx("Zeitreihe (Verlauf + Sparkline)", "Time series (trend + sparkline)")}</option>
-                <option value="cumulative">{tx("Tagessumme (summiert pro Tag)", "Daily total (summed per day)")}</option>
-                <option value="snapshot">{tx("Zustand (änderbarer Wert + Historie)", "Status (current value + history)")}</option>
-                <option value="event">{tx("Ereignis (Timeline-Eintrag)", "Event (timeline log)")}</option>
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor="pred-vtype">{tx("Datentyp", "Value type")}</label>
-              <select
-                id="pred-vtype"
-                className="select"
-                value={valueType}
-                onChange={(e) => setValueType(e.target.value as ValueType)}
-              >
-                <option value="number">{tx("Zahl", "Number")}</option>
-                <option value="text">{tx("Text", "Text")}</option>
-                <option value="date">{tx("Datum", "Date")}</option>
-                <option value="boolean">{tx("Ja / Nein", "Yes / No")}</option>
-                <option value="entity_ref">{tx("Objekt-Verknüpfung", "Object relation")}</option>
-              </select>
+            <div className="field field-full">
+              <label>{tx("Icon", "Icon")}</label>
+              <EmojiPicker value={icon} onChange={setIcon} />
             </div>
             <div className="field">
               <label htmlFor="pred-unit">{tx("Einheit (optional)", "Unit (optional)")}</label>
@@ -202,31 +421,42 @@ export function PredicateDialog({
                 className="input"
                 value={unit}
                 onChange={(e) => setUnit(e.target.value)}
-                placeholder={tx("z. B. €, kg, g, °C, min", "e.g. $, €, kg, g, °C, min")}
+                placeholder={isComputed ? tx("Jahre, Tage, €…", "years, days, €…") : "kg, g, min, €, km…"}
               />
             </div>
             <div className="field">
-              <label htmlFor="pred-color">{tx("Chart-Farbe", "Chart color")}</label>
-              <input
-                id="pred-color"
-                type="color"
-                value={color}
-                onChange={(e) => setColor(e.target.value)}
-                style={{
-                  inlineSize: "56px",
-                  blockSize: "36px",
-                  border: "none",
-                  background: "transparent",
-                  cursor: "pointer",
-                }}
-                aria-label={tx("Chart-Farbe", "Chart color")}
-              />
+              <label htmlFor="pred-type">{tx("Wertetyp", "Value type")}</label>
+              <select
+                id="pred-type"
+                className="select"
+                value={valueType}
+                onChange={(e) => setValueType(e.target.value as ValueType)}
+              >
+                <option value="number">{tx("Zahl (z. B. 41, 11.4)", "Number (e.g. 41, 11.4)")}</option>
+                <option value="text">{tx("Text", "Text")}</option>
+                {!isComputed && <option value="date">{tx("Datum", "Date")}</option>}
+                <option value="boolean">{tx("Ja / Nein", "Yes / No")}</option>
+                {!isComputed && <option value="entity_ref">{tx("Objekt-Verweis (Relation)", "Object reference (Relation)")}</option>}
+              </select>
             </div>
-            <div className="field field-full">
-              <label htmlFor="pred-icon">Icon</label>
-              <EmojiPicker id="pred-icon" value={icon} onChange={setIcon} />
-            </div>
-            {valueType === "entity_ref" && (
+            {!isComputed && (
+              <div className="field field-full">
+                <label htmlFor="pred-mode">{tx("Zeitliches Verhalten", "Temporal behavior")}</label>
+                <select
+                  id="pred-mode"
+                  className="select"
+                  value={temporalMode}
+                  onChange={(e) => setTemporalMode(e.target.value as TemporalMode)}
+                >
+                  <option value="fixed">{tx("Fixwert (einmalig, z. B. Geburtsdatum, Kaufpreis, Seriennummer)", "Fixed value (single, e.g. birthday, price, serial)")}</option>
+                  <option value="timeseries">{tx("Zeitreihe (Messwerte mit Trend-Diagramm, z. B. Gewicht)", "Time series (measurements with chart, e.g. weight)")}</option>
+                  <option value="cumulative">{tx("Tagessumme (addiert sich pro Tag, z. B. Futter, Wasser, Gassi)", "Daily total (sums per day, e.g. food, water, walk)")}</option>
+                  <option value="snapshot">{tx("Zustand (veränderlicher Status mit Historie, z. B. Adresse, Beruf)", "Status (changeable value with history, e.g. address, job)")}</option>
+                  <option value="event">{tx("Ereignis (einzelne Vorfälle in der Timeline)", "Event (discrete occurrences in the timeline)")}</option>
+                </select>
+              </div>
+            )}
+            {!isComputed && valueType === "entity_ref" && (
               <div className="field field-full">
                 <label htmlFor="pred-target-type">{tx("Ziel-Typ für Verknüpfung (optional)", "Target type for relation (optional)")}</label>
                 <select

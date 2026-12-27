@@ -1218,6 +1218,7 @@ fn find_or_create_pred(
         default_for_type_id: Some(artikel_type_id.to_string()),
         default_for_type_ids: Some(vec![artikel_type_id.to_string()]),
         target_type_id: None,
+        formula: None,
     })
     .map_err(|e| e.to_string())
 }
