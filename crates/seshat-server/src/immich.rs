@@ -272,7 +272,7 @@ struct ImmichRawAsset {
     #[serde(default)]
     local_date_time: Option<String>,
     #[serde(default)]
-    duration: Option<String>,
+    duration: Option<serde_json::Value>,
     #[serde(default)]
     is_trashed: bool,
     #[serde(default)]
@@ -306,18 +306,43 @@ fn extract_hhmm(iso: &str) -> Option<String> {
     }
 }
 
-fn clean_duration(raw: Option<String>) -> Option<String> {
-    let d = raw?.trim().to_string();
-    if d.is_empty() || d == "0:00:00.00000" || d == "0:00:00.000000" || d == "00:00:00" {
-        return None;
-    }
-    let no_frac = d.split('.').next().unwrap_or(&d);
-    if let Some(rest) = no_frac.strip_prefix("0:") {
-        Some(rest.to_string())
-    } else if let Some(rest) = no_frac.strip_prefix("00:") {
-        Some(rest.to_string())
-    } else {
-        Some(no_frac.to_string())
+fn clean_duration(raw: Option<serde_json::Value>) -> Option<String> {
+    match raw? {
+        serde_json::Value::Null => None,
+        serde_json::Value::Number(num) => {
+            // Immich v4+ returns video duration as integer milliseconds (e.g. 7662 -> "00:08")
+            let ms = num.as_f64()?;
+            if !ms.is_finite() || ms <= 0.0 {
+                return None;
+            }
+            let total_secs = (ms / 1000.0).round() as u64;
+            if total_secs == 0 {
+                return Some("00:01".to_string());
+            }
+            let hours = total_secs / 3600;
+            let mins = (total_secs % 3600) / 60;
+            let secs = total_secs % 60;
+            if hours > 0 {
+                Some(format!("{hours}:{mins:02}:{secs:02}"))
+            } else {
+                Some(format!("{mins:02}:{secs:02}"))
+            }
+        }
+        serde_json::Value::String(s) => {
+            let d = s.trim().to_string();
+            if d.is_empty() || d == "0:00:00.00000" || d == "0:00:00.000000" || d == "00:00:00" {
+                return None;
+            }
+            let no_frac = d.split('.').next().unwrap_or(&d);
+            if let Some(rest) = no_frac.strip_prefix("0:") {
+                Some(rest.to_string())
+            } else if let Some(rest) = no_frac.strip_prefix("00:") {
+                Some(rest.to_string())
+            } else {
+                Some(no_frac.to_string())
+            }
+        }
+        _ => None,
     }
 }
 
@@ -566,5 +591,38 @@ mod tests {
         assert_eq!(items[1].media_type, "VIDEO");
         assert_eq!(items[1].duration.as_deref(), Some("00:18"));
         assert_eq!(items[1].city.as_deref(), Some("München"));
+    }
+
+    #[test]
+    fn parses_immich_v4_integer_millisecond_duration() {
+        let raw = r#"{
+          "assets": {
+            "items": [
+              {
+                "id": "v4-vid",
+                "type": "VIDEO",
+                "originalFileName": "clip.mp4",
+                "fileCreatedAt": "2026-12-26T12:00:00.000Z",
+                "localDateTime": "2026-12-26T12:00:00.000Z",
+                "duration": 10633,
+                "isTrashed": false
+              },
+              {
+                "id": "v4-img",
+                "type": "IMAGE",
+                "originalFileName": "photo.jpg",
+                "fileCreatedAt": "2026-12-26T12:05:00.000Z",
+                "localDateTime": "2026-12-26T12:05:00.000Z",
+                "duration": null,
+                "isTrashed": false
+              }
+            ]
+          }
+        }"#;
+
+        let items = parse_search_items(raw, "https://photos.example.com").unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].duration.as_deref(), Some("00:11"));
+        assert_eq!(items[1].duration, None);
     }
 }
