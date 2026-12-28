@@ -650,6 +650,7 @@ export interface EntityContactFields {
   email: string | null;
   address: string | null;
   organization: string | null;
+  isCompany?: boolean;
 }
 
 export interface EntityCarddavStatus {

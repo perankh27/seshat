@@ -331,8 +331,10 @@ export function EntityView({
   );
   const birthdayDate = birthdaySummary?.latestFact?.valueText?.trim() ?? null;
 
-  const isPersonLike = useMemo(() => {
-    const hasPersonType = types.some((t) => {
+  const isContactLike = useMemo(() => {
+    const contactIdSet = new Set(workspaceModel.contactTypeIds);
+    const hasContactType = types.some((t) => {
+      if (contactIdSet.has(t.id)) return true;
       const n = t.title.trim().toLowerCase();
       return (
         n === "person" ||
@@ -340,7 +342,18 @@ export function EntityView({
         n === "kontakt" ||
         n === "kontakte" ||
         n === "kontakt / ort" ||
-        n === "mensch"
+        n === "mensch" ||
+        n === "firma" ||
+        n === "firmen" ||
+        n === "unternehmen" ||
+        n === "company" ||
+        n === "organisation" ||
+        n === "organization" ||
+        n === "verein" ||
+        n === "behörde" ||
+        n === "praxis" ||
+        n === "versicherung" ||
+        n === "bank"
       );
     });
     const hasCarddavUid = properties.some(
@@ -348,11 +361,11 @@ export function EntityView({
         (p.predicate.slug === "carddav-uid" || p.predicate.slug === "kontakt-uid") &&
         Boolean(p.latestFact?.valueText?.trim()),
     );
-    return hasPersonType || hasCarddavUid;
-  }, [types, properties]);
+    return hasContactType || hasCarddavUid;
+  }, [types, properties, workspaceModel.contactTypeIds]);
 
   useEffect(() => {
-    if (!isPersonLike) {
+    if (!isContactLike) {
       setCarddavStatus(null);
       return;
     }
@@ -368,7 +381,7 @@ export function EntityView({
     return () => {
       cancelled = true;
     };
-  }, [entity.id, isPersonLike]);
+  }, [entity.id, isContactLike]);
 
   useEffect(() => {
     if (!birthdayDate) {
@@ -792,7 +805,7 @@ export function EntityView({
             <span>{tx("Typ ändern", "Edit types")}</span>
           </button>
 
-          {isPersonLike && carddavStatus?.configured && (
+          {isContactLike && carddavStatus?.configured && (
             <button
               type="button"
               className="bday-cal-btn"

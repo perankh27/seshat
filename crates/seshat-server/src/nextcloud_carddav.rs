@@ -55,6 +55,8 @@ pub struct EntityContactFields {
     pub email: Option<String>,
     pub address: Option<String>,
     pub organization: Option<String>,
+    #[serde(default)]
+    pub is_company: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -228,6 +230,7 @@ pub struct ParsedVcard {
     pub organization: Option<String>,
     pub categories: Vec<String>,
     pub note: Option<String>,
+    pub is_company: bool,
     pub raw_vcard: String,
 }
 
@@ -353,6 +356,7 @@ pub fn parse_vcard(raw: &str, href: &str) -> Option<ParsedVcard> {
     let mut organization: Option<String> = None;
     let mut categories: Vec<String> = Vec::new();
     let mut note: Option<String> = None;
+    let mut explicit_company = false;
 
     for line in &lines {
         let Some((lhs, rhs)) = line.split_once(':') else {
@@ -435,9 +439,21 @@ pub fn parse_vcard(raw: &str, href: &str) -> Option<ParsedVcard> {
                     note = Some(n);
                 }
             }
+            "X-ABSHOWAS" => {
+                if value.eq_ignore_ascii_case("company") {
+                    explicit_company = true;
+                }
+            }
+            "KIND" => {
+                if value.eq_ignore_ascii_case("org") || value.eq_ignore_ascii_case("organization") {
+                    explicit_company = true;
+                }
+            }
             _ => {}
         }
     }
+
+    let is_company = explicit_company || (organization.is_some() && n_fallback.is_empty());
 
     let full_name = if !fn_name.is_empty() {
         fn_name
@@ -481,18 +497,15 @@ pub fn parse_vcard(raw: &str, href: &str) -> Option<ParsedVcard> {
         organization,
         categories,
         note,
+        is_company,
         raw_vcard: raw.to_string(),
     })
 }
 
-/// Builds a fresh vCard 3.0 string from Seshat Person fields.
+/// Builds a fresh vCard 3.0 string from Seshat Person or Company fields.
 pub fn build_new_vcard(uid: &str, fields: &EntityContactFields, sync_group: Option<&str>) -> String {
     let now = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let full_name = fields.title.trim();
-    let (first, last) = match full_name.rsplit_once(' ') {
-        Some((f, l)) => (f.trim(), l.trim()),
-        None => (full_name, ""),
-    };
 
     let mut lines = vec![
         "BEGIN:VCARD".to_string(),
@@ -500,22 +513,48 @@ pub fn build_new_vcard(uid: &str, fields: &EntityContactFields, sync_group: Opti
         "PRODID:-//Seshat//CardDAV Sync//DE".to_string(),
         format!("UID:{uid}"),
         format!("FN:{}", escape_vcard_value(full_name)),
-        format!("N:{};{};;;", escape_vcard_value(last), escape_vcard_value(first)),
     ];
+
+    if fields.is_company {
+        let org_name = fields
+            .organization
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(full_name);
+        lines.push("N:;;;;".to_string());
+        lines.push(format!("ORG:{}", escape_vcard_value(org_name)));
+        lines.push("X-ABShowAs:COMPANY".to_string());
+    } else {
+        let (first, last) = match full_name.rsplit_once(' ') {
+            Some((f, l)) => (f.trim(), l.trim()),
+            None => (full_name, ""),
+        };
+        lines.push(format!(
+            "N:{};{};;;",
+            escape_vcard_value(last),
+            escape_vcard_value(first)
+        ));
+    }
+
     if let Some(ref bday) = fields.birthday.as_deref().and_then(normalize_vcard_bday) {
         lines.push(format!("BDAY:{bday}"));
     }
     if let Some(ref tel) = fields.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        lines.push(format!("TEL;TYPE=CELL,VOICE:{tel}"));
+        let tel_type = if fields.is_company { "WORK,VOICE" } else { "CELL,VOICE" };
+        lines.push(format!("TEL;TYPE={tel_type}:{tel}"));
     }
     if let Some(ref mail) = fields.email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         lines.push(format!("EMAIL;TYPE=INTERNET,PREF:{mail}"));
     }
     if let Some(ref addr) = fields.address.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        lines.push(format!("ADR;TYPE=HOME:;;{};;;;", escape_vcard_value(addr)));
+        let adr_type = if fields.is_company { "WORK" } else { "HOME" };
+        lines.push(format!("ADR;TYPE={adr_type}:;;{};;;;", escape_vcard_value(addr)));
     }
-    if let Some(ref org) = fields.organization.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        lines.push(format!("ORG:{}", escape_vcard_value(org)));
+    if !fields.is_company {
+        if let Some(ref org) = fields.organization.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            lines.push(format!("ORG:{}", escape_vcard_value(org)));
+        }
     }
     if let Some(grp) = sync_group.map(str::trim).filter(|s| !s.is_empty()) {
         lines.push(format!("CATEGORIES:{}", escape_vcard_value(grp)));
@@ -748,12 +787,39 @@ fn resolve_contact_url(cfg: &CarddavConfig, href: &str) -> String {
 
 struct ContactSchema {
     type_person_id: String,
+    type_company_id: Option<String>,
     pred_uid_id: String,
     pred_birthday_id: String,
     pred_phone_id: String,
     pred_email_id: String,
     pred_address_id: String,
     pred_org_id: String,
+}
+
+fn is_company_type_title(title: &str) -> bool {
+    matches!(
+        title.trim().to_lowercase().as_str(),
+        "firma"
+            | "firmen"
+            | "unternehmen"
+            | "company"
+            | "organisation"
+            | "organization"
+            | "verein"
+            | "behörde"
+            | "behoerde"
+            | "praxis"
+            | "lieferant"
+            | "versicherung"
+            | "bank"
+    )
+}
+
+fn is_person_type_title(title: &str) -> bool {
+    matches!(
+        title.trim().to_lowercase().as_str(),
+        "person" | "personen" | "mensch"
+    )
 }
 
 fn find_pred_by_aliases(preds: &[PredicateDef], aliases: &[&str]) -> Option<PredicateDef> {
@@ -823,6 +889,11 @@ fn ensure_contact_schema(db: &SeshatDb) -> Result<ContactSchema, String> {
             .map_err(|e| e.to_string())?;
         created.id
     };
+
+    let type_company_id = types
+        .iter()
+        .find(|t| is_company_type_title(&t.title))
+        .map(|t| t.id.clone());
 
     let preds = db.list_predicates().map_err(|e| e.to_string())?;
     let pred_uid = ensure_contact_pred(
@@ -898,8 +969,16 @@ fn ensure_contact_schema(db: &SeshatDb) -> Result<ContactSchema, String> {
         &type_person_id,
     )?;
 
+    if let Some(ref company_tid) = type_company_id {
+        let _ = db.ensure_predicate_default_type(&pred_uid.id, company_tid);
+        let _ = db.ensure_predicate_default_type(&pred_phone.id, company_tid);
+        let _ = db.ensure_predicate_default_type(&pred_email.id, company_tid);
+        let _ = db.ensure_predicate_default_type(&pred_address.id, company_tid);
+    }
+
     Ok(ContactSchema {
         type_person_id,
+        type_company_id,
         pred_uid_id: pred_uid.id,
         pred_birthday_id: pred_birthday.id,
         pred_phone_id: pred_phone.id,
@@ -911,8 +990,11 @@ fn ensure_contact_schema(db: &SeshatDb) -> Result<ContactSchema, String> {
 
 pub fn read_entity_contact_fields(db: &SeshatDb, entity_id: &str) -> Result<EntityContactFields, String> {
     let detail = db.get_entity_detail(entity_id).map_err(|e| e.to_string())?;
+    let has_company_type = detail.types.iter().any(|t| is_company_type_title(&t.title));
+    let has_person_type = detail.types.iter().any(|t| is_person_type_title(&t.title));
     let mut fields = EntityContactFields {
         title: detail.entity.title.clone(),
+        is_company: has_company_type && !has_person_type,
         ..Default::default()
     };
     for prop in &detail.properties {
@@ -1020,11 +1102,29 @@ fn contact_differs(local: &EntityContactFields, remote: &ParsedVcard) -> bool {
             (None, None) => false,
         }
     };
+    let org_differs = if local.is_company
+        && local
+            .organization
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+        && remote
+            .organization
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|ro| ro.eq_ignore_ascii_case(local.title.trim()))
+    {
+        false
+    } else {
+        cmp(&local.organization, &remote.organization)
+    };
+
     cmp(&local.birthday, &remote.birthday)
         || cmp(&local.phone, &remote.phone)
         || cmp(&local.email, &remote.email)
         || cmp(&local.address, &remote.address)
-        || cmp(&local.organization, &remote.organization)
+        || org_differs
 }
 
 fn apply_contact_to_entity(
@@ -1081,6 +1181,17 @@ fn apply_contact_to_entity(
         Ok(())
     };
 
+    // Attach core contact properties (UID, Phone, Email, Address) to this entity's own type(s)
+    // so non-Person contact types (e.g. Firma, Verein, Praxis) immediately display them.
+    if let Ok(detail) = db.get_entity_detail(entity_id) {
+        for et in detail.types {
+            let _ = db.ensure_predicate_default_type(&schema.pred_uid_id, &et.id);
+            let _ = db.ensure_predicate_default_type(&schema.pred_phone_id, &et.id);
+            let _ = db.ensure_predicate_default_type(&schema.pred_email_id, &et.id);
+            let _ = db.ensure_predicate_default_type(&schema.pred_address_id, &et.id);
+        }
+    }
+
     // Always link UID first
     let uid_opt = Some(remote.uid.clone());
     set_if_changed(&schema.pred_uid_id, &local.carddav_uid, &uid_opt)?;
@@ -1088,7 +1199,15 @@ fn apply_contact_to_entity(
     set_if_changed(&schema.pred_phone_id, &local.phone, &remote.phone)?;
     set_if_changed(&schema.pred_email_id, &local.email, &remote.email)?;
     set_if_changed(&schema.pred_address_id, &local.address, &remote.address)?;
-    set_if_changed(&schema.pred_org_id, &local.organization, &remote.organization)?;
+    let skip_redundant_org = local.is_company
+        && remote
+            .organization
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|ro| ro.eq_ignore_ascii_case(local.title.trim()));
+    if !skip_redundant_org {
+        set_if_changed(&schema.pred_org_id, &local.organization, &remote.organization)?;
+    }
 
     Ok(updated)
 }
@@ -1166,10 +1285,16 @@ pub async fn get_entity_status(
         }
     }
 
-    // Suggest top matching contacts by name
+    // Suggest top matching contacts by name (and organization for companies)
     let mut scored: Vec<(i32, &ParsedVcard)> = all_contacts
         .iter()
-        .map(|c| (name_match_score(&local_fields.title, &c.full_name), c))
+        .map(|c| {
+            let mut score = name_match_score(&local_fields.title, &c.full_name);
+            if let Some(ref org) = c.organization {
+                score = score.max(name_match_score(&local_fields.title, org));
+            }
+            (score, c)
+        })
         .filter(|(s, _)| *s > 0)
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0));
@@ -1386,6 +1511,12 @@ pub async fn bulk_sync_contacts(
     let mut unchanged = 0usize;
     let mut matched_contacts = 0usize;
 
+    let configured_contact_type_ids: HashSet<String> = state
+        .settings
+        .lock()
+        .map(|s| s.workspace_model.contact_type_ids.iter().cloned().collect())
+        .unwrap_or_default();
+
     {
         let view = state.view.lock().map_err(|e| format!("DB-Lock: {e}"))?;
         let schema = ensure_contact_schema(&view)?;
@@ -1399,12 +1530,19 @@ pub async fn bulk_sync_contacts(
         };
         let linked = find_linked_entities_by_uid(&view);
 
-        // Also build exact-title lookup for unlinked existing Person objects
+        // Build exact-title lookup across all contact-like objects (Person, Firma & configured contact types)
         let overview = view.workspace_overview().map_err(|e| e.to_string())?;
-        let mut person_by_title: HashMap<String, String> = HashMap::new();
+        let mut contact_by_title: HashMap<String, String> = HashMap::new();
         for ent in &overview.entities {
-            if ent.types.iter().any(|t| t.id == schema.type_person_id) {
-                person_by_title.insert(ent.title.trim().to_lowercase(), ent.id.clone());
+            let is_contact_ent = ent.types.iter().any(|t| {
+                t.id == schema.type_person_id
+                    || schema.type_company_id.as_deref() == Some(t.id.as_str())
+                    || configured_contact_type_ids.contains(&t.id)
+                    || is_company_type_title(&t.title)
+                    || is_person_type_title(&t.title)
+            });
+            if is_contact_ent {
+                contact_by_title.insert(ent.title.trim().to_lowercase(), ent.id.clone());
             }
         }
 
@@ -1433,18 +1571,29 @@ pub async fn bulk_sync_contacts(
             }
             matched_contacts += 1;
 
+            let title_key = contact.full_name.trim().to_lowercase();
             let entity_id = if let Some((eid, _)) = linked.get(&contact.uid) {
                 eid.clone()
-            } else if let Some(eid) = person_by_title.get(&contact.full_name.trim().to_lowercase()) {
+            } else if let Some(eid) = contact_by_title.get(&title_key) {
                 eid.clone()
             } else {
+                let (target_type_id, target_icon, target_color) =
+                    if contact.is_company {
+                        if let Some(ref cid) = schema.type_company_id {
+                            (cid.clone(), "🏢".to_string(), "#0ea5e9".to_string())
+                        } else {
+                            (schema.type_person_id.clone(), "🏢".to_string(), "#6366f1".to_string())
+                        }
+                    } else {
+                        (schema.type_person_id.clone(), "👤".to_string(), "#6366f1".to_string())
+                    };
                 let created = view
                     .create_entity(CreateEntityInput {
                         kind: EntityKind::Object,
                         title: contact.full_name.clone(),
-                        icon: Some("👤".to_string()),
-                        color: Some("#6366f1".to_string()),
-                        type_ids: Some(vec![schema.type_person_id.clone()]),
+                        icon: Some(target_icon),
+                        color: Some(target_color),
+                        type_ids: Some(vec![target_type_id]),
                         doc_json: None,
                     })
                     .map_err(|e| e.to_string())?;
@@ -1470,7 +1619,7 @@ pub async fn bulk_sync_contacts(
             let delta = apply_contact_to_entity(&view, &schema, &entity_id, &local, contact)?;
             if delta > 0 {
                 updated_facts += delta;
-                if linked.contains_key(&contact.uid) || person_by_title.contains_key(&contact.full_name.trim().to_lowercase()) {
+                if linked.contains_key(&contact.uid) || contact_by_title.contains_key(&title_key) {
                     updated_persons += 1;
                 }
             } else {
@@ -1550,6 +1699,7 @@ END:VCARD\r\n";
                 email: Some("erika@example.org".into()),
                 address: None,
                 organization: Some("ACME".into()),
+                is_company: false,
             },
         );
 
@@ -1588,6 +1738,7 @@ END:VCARD\r\n";
             organization: None,
             categories: vec!["Seshat".into()],
             note: None,
+            is_company: false,
             raw_vcard: String::new(),
         };
 
@@ -1634,5 +1785,65 @@ END:VCARD&#13;
         assert_eq!(c.birthday.as_deref(), Some("1975-04-12"));
         assert_eq!(c.email.as_deref(), Some("jane@example.org"));
         assert_eq!(c.address, None);
+        assert!(!c.is_company);
+    }
+
+    #[test]
+    fn company_vcard_build_parse_and_sync_without_false_diff() {
+        let db = SeshatDb::open_in_memory().unwrap();
+        let firma_type = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Type,
+                title: "Firma".into(),
+                icon: Some("🏢".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+        let schema = ensure_contact_schema(&db).unwrap();
+        assert_eq!(schema.type_company_id.as_deref(), Some(firma_type.id.as_str()));
+
+        let company = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "DHL".into(),
+                icon: Some("🏢".into()),
+                color: None,
+                type_ids: Some(vec![firma_type.id.clone()]),
+                doc_json: None,
+            })
+            .unwrap();
+
+        let fields = read_entity_contact_fields(&db, &company.id).unwrap();
+        assert!(fields.is_company);
+
+        let vcard = build_new_vcard(
+            "seshat-dhl",
+            &EntityContactFields {
+                title: "DHL".into(),
+                phone: Some("+49 228 4333112".into()),
+                email: Some("service@dhl.de".into()),
+                address: Some("Charles-de-Gaulle-Str. 20, 53113 Bonn".into()),
+                is_company: true,
+                ..Default::default()
+            },
+            Some("Seshat"),
+        );
+        assert!(vcard.contains("N:;;;;"));
+        assert!(vcard.contains("ORG:DHL"));
+        assert!(vcard.contains("X-ABShowAs:COMPANY"));
+        assert!(vcard.contains("TEL;TYPE=WORK,VOICE:+49 228 4333112"));
+
+        let parsed = parse_vcard(&vcard, "/dhl.vcf").unwrap();
+        assert!(parsed.is_company);
+        assert_eq!(parsed.full_name, "DHL");
+
+        let count = apply_contact_to_entity(&db, &schema, &company.id, &fields, &parsed).unwrap();
+        // uid + phone + email + address (skips redundant ORG == title)
+        assert_eq!(count, 4);
+
+        let after = read_entity_contact_fields(&db, &company.id).unwrap();
+        assert!(!contact_differs(&after, &parsed));
     }
 }
