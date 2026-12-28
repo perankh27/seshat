@@ -3804,6 +3804,85 @@ dialog::backdrop {
   accent-color: var(--danger);
 }
 
+.type-edit-dialog {
+  max-inline-size: min(640px, calc(100vw - 2rem));
+}
+
+.type-role-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.type-role-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 550;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  white-space: nowrap;
+}
+
+.type-role-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.type-role-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  cursor: pointer;
+  transition: border-color 110ms ease, background 110ms ease;
+}
+
+.type-role-check:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.type-role-check:has(input:checked) {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-subtle));
+}
+
+.type-role-check input[type="checkbox"] {
+  margin-block-start: 0.18rem;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.type-role-check > span {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  font-size: 0.82rem;
+}
+
+.type-role-check small {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.type-edit-props-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-block-end: 0.35rem;
+}
+
 .type-delete-preview {
   margin: 0;
   padding-inline-start: 1.2rem;

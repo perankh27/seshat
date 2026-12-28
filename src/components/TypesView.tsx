@@ -21,6 +21,11 @@ import type {
   PredicateDef,
   UpdatePredicateInput,
 } from "../types";
+import {
+  resolveWorkspaceModel,
+  saveCachedWorkspaceModel,
+  WORKSPACE_MODEL_CHANGED_EVENT,
+} from "../utils/workspaceModel";
 import { EmojiPicker } from "./EmojiPicker";
 import { ModalDialog } from "./ModalDialog";
 import { PredicateDialog } from "./PredicateDialog";
@@ -64,6 +69,11 @@ interface TypesViewProps {
 
 const CARD_PREVIEW_LIMIT = 8;
 
+function getPredTypeIds(p: PredicateDef): string[] {
+  if (p.defaultForTypeIds && p.defaultForTypeIds.length > 0) return p.defaultForTypeIds;
+  return p.defaultForTypeId ? [p.defaultForTypeId] : [];
+}
+
 export function TypesView({
   types,
   archivedTypes,
@@ -89,6 +99,11 @@ export function TypesView({
   const [titleDraft, setTitleDraft] = useState("");
   const [iconDraft, setIconDraft] = useState("🏷️");
   const [colorDraft, setColorDraft] = useState("#2563eb");
+  const [isContactRoleDraft, setIsContactRoleDraft] = useState(false);
+  const [isJournalTabRoleDraft, setIsJournalTabRoleDraft] = useState(false);
+  const [isJournalRoleDraft, setIsJournalRoleDraft] = useState(false);
+  const [isCommRoleDraft, setIsCommRoleDraft] = useState(false);
+  const [modelTick, setModelTick] = useState(0);
   const [saving, setSaving] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [typeFilterQuery, setTypeFilterQuery] = useState("");
@@ -224,11 +239,26 @@ export function TypesView({
     });
   }, [listAllEntities, selectedIds.size]);
 
+  const workspaceModel = useMemo(
+    () => resolveWorkspaceModel(types),
+    [types, modelTick],
+  );
+
+  useEffect(() => {
+    const onModelChanged = () => setModelTick((v) => v + 1);
+    window.addEventListener(WORKSPACE_MODEL_CHANGED_EVENT, onModelChanged);
+    return () => window.removeEventListener(WORKSPACE_MODEL_CHANGED_EVENT, onModelChanged);
+  }, []);
+
   const openEditType = (t: EntityRefBadge) => {
     setEditingType(t);
     setTitleDraft(t.title);
     setIconDraft(t.icon);
     setColorDraft(t.color ?? "#2563eb");
+    setIsContactRoleDraft(workspaceModel.contactTypeIds.includes(t.id));
+    setIsJournalTabRoleDraft(workspaceModel.journalTabTypeIds.includes(t.id));
+    setIsJournalRoleDraft(workspaceModel.journalTypeId === t.id);
+    setIsCommRoleDraft(workspaceModel.communicationTypeId === t.id);
   };
 
   const handleSaveEdit = async (e: FormEvent) => {
@@ -241,10 +271,357 @@ export function TypesView({
         icon: iconDraft.trim() || "🏷️",
         color: colorDraft,
       });
+
+      const tid = editingType.id;
+      const prevContact = workspaceModel.contactTypeIds.includes(tid);
+      const prevJournalTab = workspaceModel.journalTabTypeIds.includes(tid);
+      const prevJournal = workspaceModel.journalTypeId === tid;
+      const prevComm = workspaceModel.communicationTypeId === tid;
+
+      if (
+        prevContact !== isContactRoleDraft ||
+        prevJournalTab !== isJournalTabRoleDraft ||
+        prevJournal !== isJournalRoleDraft ||
+        prevComm !== isCommRoleDraft
+      ) {
+        const nextContactIds = isContactRoleDraft
+          ? Array.from(new Set([...workspaceModel.contactTypeIds, tid]))
+          : workspaceModel.contactTypeIds.filter((id) => id !== tid);
+        const nextJournalTabIds = isJournalTabRoleDraft
+          ? Array.from(new Set([...workspaceModel.journalTabTypeIds, tid]))
+          : workspaceModel.journalTabTypeIds.filter((id) => id !== tid);
+        const nextJournalId = isJournalRoleDraft
+          ? tid
+          : prevJournal
+            ? ""
+            : workspaceModel.journalTypeId;
+        const nextCommId = isCommRoleDraft
+          ? tid
+          : prevComm
+            ? ""
+            : workspaceModel.communicationTypeId;
+
+        const nextModel = {
+          journalTypeId: nextJournalId,
+          communicationTypeId: nextCommId,
+          contactTypeIds: nextContactIds,
+          journalTabTypeIds: nextJournalTabIds,
+        };
+        saveCachedWorkspaceModel(nextModel, true);
+        await api.updateServerSettings({ workspaceModel: nextModel }).catch(() => {});
+      }
+
       setEditingType(null);
     } finally {
       setSaving(false);
     }
+  };
+
+  const renderTypeRoleBadges = (typeId: string) => {
+    const badges: { key: string; label: string; title: string }[] = [];
+    if (workspaceModel.contactTypeIds.includes(typeId)) {
+      badges.push({
+        key: "contact",
+        label: tx("📇 Kontakt", "📇 Contact"),
+        title: tx(
+          "Kontakt-Typ (CardDAV-Sync, Live-Embeds & Kontakt-Relationen)",
+          "Contact type (CardDAV sync, live embeds & contact relations)",
+        ),
+      });
+    }
+    if (workspaceModel.journalTabTypeIds.includes(typeId)) {
+      badges.push({
+        key: "jtab",
+        label: tx("📅 Journal-Tab", "📅 Journal tab"),
+        title: tx(
+          "Erscheint automatisch als eigener Tab im Tagesjournal",
+          "Automatically appears as a dedicated tab in the daily journal",
+        ),
+      });
+    }
+    if (workspaceModel.journalTypeId === typeId) {
+      badges.push({
+        key: "journal",
+        label: tx("📓 Journal-Typ", "📓 Journal type"),
+        title: tx("System-Rolle: Tagesjournal", "System role: Daily journal"),
+      });
+    }
+    if (workspaceModel.communicationTypeId === typeId) {
+      badges.push({
+        key: "comm",
+        label: tx("💬 Kommunikation", "💬 Communication"),
+        title: tx(
+          "System-Rolle: Kommunikation (WhatsApp-Import & Kommunikations-Embeds)",
+          "System role: Communication (WhatsApp import & communication embeds)",
+        ),
+      });
+    }
+    if (badges.length === 0) return null;
+    return (
+      <div className="type-role-badges">
+        {badges.map((b) => (
+          <span key={b.key} className="type-role-badge" title={b.title}>
+            {b.label}
+          </span>
+        ))}
+      </div>
+    );
+  };
+
+  const renderEditTypeModal = () => {
+    const editTypePreds = editingType
+      ? predicates.filter((p) => getPredTypeIds(p).includes(editingType.id))
+      : [];
+    const editAssignablePreds = editingType
+      ? predicates
+          .filter((p) => !getPredTypeIds(p).includes(editingType.id))
+          .sort((a, b) => a.title.localeCompare(b.title, "de"))
+      : [];
+
+    return (
+      <ModalDialog
+        open={Boolean(editingType)}
+        onClose={() => setEditingType(null)}
+        title={
+          editingType
+            ? tx(`Typ „${editingType.title}“ bearbeiten`, `Edit type "${editingType.title}"`)
+            : ""
+        }
+        className="type-edit-dialog"
+      >
+        {editingType && (
+          <form onSubmit={handleSaveEdit}>
+            <div className="dialog-body">
+              <div className="form-grid">
+                <div className="field field-full">
+                  <label htmlFor="edit-type-title">{tx("Name", "Name")}</label>
+                  <input
+                    id="edit-type-title"
+                    className="input"
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    required
+                    autoFocus
+                  />
+                </div>
+                <div className="field field-full">
+                  <label htmlFor="edit-type-icon">{tx("Icon", "Icon")}</label>
+                  <EmojiPicker id="edit-type-icon" value={iconDraft} onChange={setIconDraft} />
+                </div>
+                <div className="field">
+                  <label htmlFor="edit-type-color">{tx("Akzentfarbe", "Accent color")}</label>
+                  <input
+                    id="edit-type-color"
+                    type="color"
+                    value={colorDraft}
+                    onChange={(e) => setColorDraft(e.target.value)}
+                    style={{
+                      inlineSize: "48px",
+                      blockSize: "36px",
+                      border: "none",
+                      background: "transparent",
+                      cursor: "pointer",
+                    }}
+                  />
+                </div>
+
+                {/* System-Rollen & Journal-Verhalten */}
+                <div className="field field-full">
+                  <label>{tx("Rollen & Verhalten", "Roles & behavior")}</label>
+                  <div className="type-role-checks">
+                    <label className="type-role-check">
+                      <input
+                        type="checkbox"
+                        checked={isContactRoleDraft}
+                        onChange={(e) => setIsContactRoleDraft(e.target.checked)}
+                      />
+                      <span>
+                        <strong>{tx("📇 Als Kontakt-Typ verwenden", "📇 Use as Contact type")}</strong>
+                        <small>
+                          {tx(
+                            "Aktiviert Nextcloud-/Pixel-CardDAV-Sync, Kontakt-Matching bei Live-Embeds & WhatsApp sowie „Alle Kontakt-Typen“ in Relationen.",
+                            "Enables Nextcloud/phone CardDAV sync, contact matching in live embeds & WhatsApp, and 'All contact types' in relations.",
+                          )}
+                        </small>
+                      </span>
+                    </label>
+
+                    <label className="type-role-check">
+                      <input
+                        type="checkbox"
+                        checked={isJournalTabRoleDraft}
+                        onChange={(e) => setIsJournalTabRoleDraft(e.target.checked)}
+                      />
+                      <span>
+                        <strong>
+                          {tx(
+                            "📅 Als eigenen Tab im Tagesjournal einblenden",
+                            "📅 Show as dedicated tab in daily journal",
+                          )}
+                        </strong>
+                        <small>
+                          {tx(
+                            "Objekte dieses Typs mit passendem Datum erscheinen automatisch als Tab im jeweiligen Tagesjournal.",
+                            "Objects of this type with a matching date automatically appear as a tab in that day's journal.",
+                          )}
+                        </small>
+                      </span>
+                    </label>
+
+                    <label className="type-role-check">
+                      <input
+                        type="checkbox"
+                        checked={isJournalRoleDraft}
+                        onChange={(e) => setIsJournalRoleDraft(e.target.checked)}
+                      />
+                      <span>
+                        <strong>{tx("📓 Ist der Tagesjournal-Typ", "📓 Is the Daily Journal type")}</strong>
+                        <small>
+                          {tx(
+                            "Markiert diesen Typ als Haupt-Journal-Typ (Tagesansicht, Immich-Fotoleiste & dynamische Tages-Tabs).",
+                            "Marks this type as the primary Journal type (day view, Immich photo strip & dynamic day tabs).",
+                          )}
+                        </small>
+                      </span>
+                    </label>
+
+                    <label className="type-role-check">
+                      <input
+                        type="checkbox"
+                        checked={isCommRoleDraft}
+                        onChange={(e) => setIsCommRoleDraft(e.target.checked)}
+                      />
+                      <span>
+                        <strong>
+                          {tx("💬 Ist der Kommunikations-Typ", "💬 Is the Communication type")}
+                        </strong>
+                        <small>
+                          {tx(
+                            "Zieltyp für WhatsApp-Chat-Importe und schnelle Kommunikations-Einträge.",
+                            "Target type for WhatsApp chat imports and quick communication entries.",
+                          )}
+                        </small>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Standard-Eigenschaften dieses Typs */}
+                <div className="field field-full">
+                  <div className="type-edit-props-head">
+                    <label style={{ margin: 0 }}>
+                      {tx("Standard-Eigenschaften", "Default properties")} ({editTypePreds.length})
+                    </label>
+                    <button
+                      type="button"
+                      className="link-inline-btn"
+                      onClick={() => {
+                        setEditingPred(null);
+                        setPredDefaultTypeId(editingType.id);
+                        setPredDialogOpen(true);
+                      }}
+                    >
+                      <Plus size={12} /> {tx("Neue Eigenschaft", "New property")}
+                    </button>
+                  </div>
+
+                  {editTypePreds.length === 0 ? (
+                    <span style={{ fontSize: "0.78rem", color: "var(--text-faint)" }}>
+                      {tx(
+                        "Diesem Typ sind noch keine Standard-Eigenschaften zugeordnet.",
+                        "No default properties assigned to this type yet.",
+                      )}
+                    </span>
+                  ) : (
+                    <div className="type-pills">
+                      {editTypePreds.map((p) => (
+                        <span key={p.id} className="pill-editable">
+                          <button
+                            type="button"
+                            className="pill-editable-main"
+                            onClick={() => {
+                              setEditingPred(p);
+                              setPredDefaultTypeId(editingType.id);
+                              setPredDialogOpen(true);
+                            }}
+                            title={tx(`Eigenschaft „${p.title}“ bearbeiten`, `Edit property "${p.title}"`)}
+                          >
+                            <span>{p.icon}</span>
+                            <span>{p.title}</span>
+                            {p.formula?.trim() && (
+                              <span
+                                className="prop-table-formula-badge"
+                                title={tx(`Formel: ${p.formula}`, `Formula: ${p.formula}`)}
+                              >
+                                ƒx
+                              </span>
+                            )}
+                            {p.unit && <span style={{ color: "var(--text-faint)" }}>({p.unit})</span>}
+                          </button>
+                          <button
+                            type="button"
+                            className="pill-editable-remove"
+                            onClick={() => {
+                              const nextIds = getPredTypeIds(p).filter(
+                                (id) => id !== editingType.id,
+                              );
+                              onUpdatePredicate({ id: p.id, defaultForTypeIds: nextIds });
+                            }}
+                            title={tx(
+                              `„${p.title}“ von ${editingType.title} lösen`,
+                              `Unlink "${p.title}" from ${editingType.title}`,
+                            )}
+                            aria-label={tx(`${p.title} entfernen`, `Remove ${p.title}`)}
+                          >
+                            <X size={11} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {editAssignablePreds.length > 0 && (
+                    <select
+                      className="select"
+                      value=""
+                      style={{ marginBlockStart: "0.35rem" }}
+                      aria-label={tx("Bestehende Eigenschaft zuweisen", "Assign existing property")}
+                      onChange={async (e) => {
+                        const predId = e.target.value;
+                        if (!predId) return;
+                        const pred = predicates.find((p) => p.id === predId);
+                        if (!pred) return;
+                        const nextIds = Array.from(
+                          new Set([...getPredTypeIds(pred), editingType.id]),
+                        );
+                        await onUpdatePredicate({ id: predId, defaultForTypeIds: nextIds });
+                      }}
+                    >
+                      <option value="">
+                        {tx("+ Bestehende Eigenschaft zuweisen…", "+ Assign existing property…")}
+                      </option>
+                      {editAssignablePreds.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.icon} {p.title}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="dialog-footer">
+              <button type="button" className="btn" onClick={() => setEditingType(null)}>
+                {tx("Abbrechen", "Cancel")}
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={saving || !titleDraft.trim()}>
+                {tx("Speichern", "Save")}
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalDialog>
+    );
   };
 
   const requestBulkDelete = (ids: string[]) => {
@@ -340,6 +717,7 @@ export function TypesView({
               <span>{activeListType.title}</span>
               <span className="type-list-count">({listAllEntities.length})</span>
             </h1>
+            {renderTypeRoleBadges(activeListType.id)}
           </div>
 
           <div className="type-list-header-actions">
@@ -459,58 +837,24 @@ export function TypesView({
           )}
         </ModalDialog>
 
+        {/* Create / Edit Predicate directly from Type Edit Modal */}
+        <PredicateDialog
+          open={predDialogOpen}
+          editing={editingPred}
+          types={types}
+          allPredicates={predicates}
+          initialDefaultTypeId={predDefaultTypeId}
+          onClose={() => {
+            setPredDialogOpen(false);
+            setEditingPred(null);
+          }}
+          onCreate={onCreatePredicate}
+          onUpdate={onUpdatePredicate}
+          onDelete={onDeletePredicate}
+        />
+
         {/* Edit Type Modal */}
-        <ModalDialog
-          open={Boolean(editingType)}
-          onClose={() => setEditingType(null)}
-          title={editingType ? tx(`Typ „${editingType.title}“ bearbeiten`, `Edit type "${editingType.title}"`) : ""}
-        >
-          <form onSubmit={handleSaveEdit}>
-            <div className="dialog-body">
-              <div className="form-grid">
-                <div className="field field-full">
-                  <label htmlFor="edit-type-title">{tx("Name", "Name")}</label>
-                  <input
-                    id="edit-type-title"
-                    className="input"
-                    value={titleDraft}
-                    onChange={(e) => setTitleDraft(e.target.value)}
-                    required
-                    autoFocus
-                  />
-                </div>
-                <div className="field field-full">
-                  <label htmlFor="edit-type-icon">{tx("Icon", "Icon")}</label>
-                  <EmojiPicker id="edit-type-icon" value={iconDraft} onChange={setIconDraft} />
-                </div>
-                <div className="field">
-                  <label htmlFor="edit-type-color">{tx("Akzentfarbe", "Accent color")}</label>
-                  <input
-                    id="edit-type-color"
-                    type="color"
-                    value={colorDraft}
-                    onChange={(e) => setColorDraft(e.target.value)}
-                    style={{
-                      inlineSize: "48px",
-                      blockSize: "36px",
-                      border: "none",
-                      background: "transparent",
-                      cursor: "pointer",
-                    }}
-                  />
-                </div>
-              </div>
-            </div>
-            <div className="dialog-footer">
-              <button type="button" className="btn" onClick={() => setEditingType(null)}>
-                {tx("Abbrechen", "Cancel")}
-              </button>
-              <button type="submit" className="btn btn-primary" disabled={saving || !titleDraft.trim()}>
-                {tx("Speichern", "Save")}
-              </button>
-            </div>
-          </form>
-        </ModalDialog>
+        {renderEditTypeModal()}
 
         {/* Delete Type Confirmation */}
         <ModalDialog
@@ -814,6 +1158,8 @@ export function TypesView({
                   </div>
                 </div>
 
+                {renderTypeRoleBadges(t.id)}
+
                 {/* Standard-Eigenschaften direkt hier verwalten */}
                 <div className="type-card-section">
                   <div className="type-card-label">
@@ -1061,57 +1407,7 @@ export function TypesView({
       />
 
       {/* Edit Type Modal */}
-      <ModalDialog
-        open={Boolean(editingType)}
-        onClose={() => setEditingType(null)}
-        title={editingType ? tx(`Typ „${editingType.title}“ bearbeiten`, `Edit type "${editingType.title}"`) : ""}
-      >
-        <form onSubmit={handleSaveEdit}>
-          <div className="dialog-body">
-            <div className="form-grid">
-              <div className="field field-full">
-                <label htmlFor="edit-type-title">{tx("Name", "Name")}</label>
-                <input
-                  id="edit-type-title"
-                  className="input"
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                  required
-                  autoFocus
-                />
-              </div>
-              <div className="field field-full">
-                <label htmlFor="edit-type-icon">{tx("Icon", "Icon")}</label>
-                <EmojiPicker id="edit-type-icon" value={iconDraft} onChange={setIconDraft} />
-              </div>
-              <div className="field">
-                <label htmlFor="edit-type-color">{tx("Akzentfarbe", "Accent color")}</label>
-                <input
-                  id="edit-type-color"
-                  type="color"
-                  value={colorDraft}
-                  onChange={(e) => setColorDraft(e.target.value)}
-                  style={{
-                    inlineSize: "48px",
-                    blockSize: "36px",
-                    border: "none",
-                    background: "transparent",
-                    cursor: "pointer",
-                  }}
-                />
-              </div>
-            </div>
-          </div>
-          <div className="dialog-footer">
-            <button type="button" className="btn" onClick={() => setEditingType(null)}>
-              {tx("Abbrechen", "Cancel")}
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={saving || !titleDraft.trim()}>
-              {tx("Speichern", "Save")}
-            </button>
-          </div>
-        </form>
-      </ModalDialog>
+      {renderEditTypeModal()}
 
       {/* Delete Type Confirmation */}
       <ModalDialog
