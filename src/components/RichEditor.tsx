@@ -145,6 +145,10 @@ import {
   NoteSearchExtension,
   updateNoteSearch,
 } from "./editorSearch";
+import {
+  selectCurrentTableCell,
+  TableSmartSelectExtension,
+} from "./editorTableSelect";
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const AUTO_JUMP_END_KEY = "seshat_editor_auto_jump_end";
@@ -598,6 +602,7 @@ export function RichEditor({
         TableRow,
         TableHeader,
         TableCell,
+        TableSmartSelectExtension,
         SeshatToggleNode,
         SeshatCalloutNode,
         Placeholder.configure({
@@ -2760,6 +2765,19 @@ export function RichEditor({
           </div>
           <span className="toolbar-sep" />
           <div className="editor-table-bar-group">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => selectCurrentTableCell(editor)}
+              title={tx(
+                "Gesamten Inhalt der aktuellen Zelle markieren (Strg+A oder Alt+Klick)",
+                "Select entire content of the current cell (Ctrl+A or Alt+Click)",
+              )}
+            >
+              <TextSelect size={13} />
+              {tx("Zelle markieren", "Select cell")}
+            </button>
             <button
               type="button"
               className="btn btn-sm"
