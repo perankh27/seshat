@@ -10,7 +10,12 @@ import type {
   PredicateDef,
 } from "../types";
 import { parseLocalizedNumber } from "../utils/format";
-import { getMonthOptions, getSmartPickerKind, getYearOptions } from "../utils/predicatePickers";
+import {
+  getMonthOptions,
+  getSmartPickerKind,
+  getYearOptions,
+  isBirthdayPredicate,
+} from "../utils/predicatePickers";
 import { EmojiPicker } from "./EmojiPicker";
 import { EntityPicker } from "./EntityPicker";
 import { ModalDialog } from "./ModalDialog";
@@ -82,6 +87,8 @@ export function NewEntityDialog({
   const [applyTypeTemplate, setApplyTypeTemplate] = useState(true);
 
   const typeSearchRef = useRef<HTMLInputElement>(null);
+  const autoPrefilledPredIdsRef = useRef<Set<string>>(new Set());
+  const manualEditedPredIdsRef = useRef<Set<string>>(new Set());
 
   const now = useMemo(() => new Date(), [open]);
   const currentYear = now.getFullYear();
@@ -90,6 +97,8 @@ export function NewEntityDialog({
 
   useEffect(() => {
     if (!open) return;
+    autoPrefilledPredIdsRef.current.clear();
+    manualEditedPredIdsRef.current.clear();
     setTitle(initialTitle);
     setSelectedTypes(initialTypeIds);
     setTypeQuery("");
@@ -232,11 +241,51 @@ export function NewEntityDialog({
       .sort((a, b) => a.title.localeCompare(b.title, "de"));
   }, [kind, predicates, activePredicates]);
 
+  // Auto-prefill Datum (non-birthday), Jahr and Monat with today's date/year/month
+  // whenever they appear for the selected type(s) or are added manually.
+  // Respects manual edits/clears via autoPrefilledPredIdsRef so cleared values stay cleared.
+  useEffect(() => {
+    if (!open || kind !== "object" || activePredicates.length === 0) return;
+    const todayIso = toLocalIsoDate(now);
+    const additions: Record<string, string> = {};
+    for (const p of activePredicates) {
+      if (autoPrefilledPredIdsRef.current.has(p.id)) continue;
+      const picker = getSmartPickerKind(p);
+      if (picker === "year") {
+        additions[p.id] = String(currentYear);
+        autoPrefilledPredIdsRef.current.add(p.id);
+      } else if (picker === "month") {
+        additions[p.id] =
+          p.valueType === "number" ? String(currentMonthIdx + 1) : monthNames[currentMonthIdx];
+        autoPrefilledPredIdsRef.current.add(p.id);
+      } else if (p.valueType === "date" && !isBirthdayPredicate(p)) {
+        additions[p.id] = todayIso;
+        autoPrefilledPredIdsRef.current.add(p.id);
+      }
+    }
+    if (Object.keys(additions).length === 0) return;
+    setPropDrafts((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [pid, val] of Object.entries(additions)) {
+        if ((next[pid] ?? "").trim() === "") {
+          next[pid] = val;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [open, kind, activePredicates, currentYear, currentMonthIdx, monthNames, now]);
+
   const hasFillableDatePredicates = useMemo(() => {
     return activePredicates.some((p) => {
       if ((propDrafts[p.id] ?? "").trim() !== "") return false;
       const picker = getSmartPickerKind(p);
-      return picker === "year" || picker === "month" || p.valueType === "date";
+      return (
+        picker === "year" ||
+        picker === "month" ||
+        (p.valueType === "date" && !isBirthdayPredicate(p))
+      );
     });
   }, [activePredicates, propDrafts]);
 
@@ -252,7 +301,7 @@ export function NewEntityDialog({
         } else if (picker === "month") {
           next[p.id] =
             p.valueType === "number" ? String(currentMonthIdx + 1) : monthNames[currentMonthIdx];
-        } else if (p.valueType === "date") {
+        } else if (p.valueType === "date" && !isBirthdayPredicate(p)) {
           next[p.id] = todayIso;
         }
       }
@@ -293,7 +342,33 @@ export function NewEntityDialog({
   };
 
   const setDraftValue = (predId: string, val: string) => {
-    setPropDrafts((prev) => ({ ...prev, [predId]: val }));
+    manualEditedPredIdsRef.current.add(predId);
+    const editedPred = activePredicates.find((p) => p.id === predId);
+    const isoMatch =
+      editedPred && editedPred.valueType === "date" && !isBirthdayPredicate(editedPred)
+        ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(val.trim())
+        : null;
+
+    setPropDrafts((prev) => {
+      const next: Record<string, string> = { ...prev, [predId]: val };
+      if (isoMatch) {
+        const y = Number(isoMatch[1]);
+        const mIdx = Number(isoMatch[2]) - 1;
+        if (Number.isFinite(y) && mIdx >= 0 && mIdx <= 11) {
+          for (const other of activePredicates) {
+            if (other.id === predId || manualEditedPredIdsRef.current.has(other.id)) continue;
+            const otherPicker = getSmartPickerKind(other);
+            if (otherPicker === "year") {
+              next[other.id] = String(y);
+            } else if (otherPicker === "month") {
+              next[other.id] =
+                other.valueType === "number" ? String(mIdx + 1) : monthNames[mIdx];
+            }
+          }
+        }
+      }
+      return next;
+    });
   };
 
   const handlePanelEscape = (closePanel: () => void) => (e: KeyboardEvent) => {
