@@ -4,6 +4,21 @@ Alle wesentlichen Änderungen an **Seshat** werden in dieser Datei dokumentiert.
 
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) und [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-28
+
+### Hinzugefügt
+- **Dynamische Eigenschaften (`ƒx`-Formeln) & eingebautes `🎂 Alter`:** Sichere, deterministische Formel-Engine in `seshat-core` für Datums- & Jubiläumsfunktionen (`age`, `age_text`, `days_until_anniversary`, `days_since`, `days_until`, `months_since`) sowie Rechenausdrücke (`+`, `-`, `*`, `/`, `round`, `abs`, `floor`, `ceil`, `min`, `max`). Live-Auswertung in der Objekt-Ansicht, in Typ-Datenbank-Tabellen (inkl. Sortieren & Filtern) und im KI-Assistenten; 1-Klick-Vorlagen im Eigenschaften-Dialog und automatisches `🎂 Alter` (`age(geburtsdatum)`) für Typen mit Geburtstagsfeld.
+- **Offline-Bild-OCR (Tesseract) & Inline-Bild-OCR-Menü:** Lokale, kostenlose Offline-Texterkennung per `tesseract-ocr` (`deu+eng`, direkt im `seshat-server`-Container sowie lokal auf dem Desktop — auch für Objekte mit „Sensible Daten“). Jedes Bild im Editor bietet jetzt ein Rechtsklick-Kontextmenü, einen Touch-fähigen `ScanText`-Button im Bild-Overlay, Lightbox-OCR, ein aufklappbares Text-Panel mit *Kopieren* & *Unter Bild einfügen*, 1-Klick *Mit KI-OCR verfeinern* sowie optionales stilles Auto-OCR für neu eingefügte Fotos & Screenshots.
+- **Automatische Tagesjournal-Tabs (Relationen nach Datum):** Im Tagesjournal lassen sich per ⚙-Button (oder unter *Einstellungen → Struktur & Journal*) beliebige datumsbezogene Typen (z. B. `💬 Kommunikation`, `💶 Überweisung`, `📦 Paket`) als eigene Tabs mit Live-Zähler und aufklappbaren Live-Embed-Karten einblenden — ganz ohne manuelle Embeds im Notiztext.
+- **Workspace-Metamodell („Struktur & Journal“):** Zentrale, schlanke Rollen-Konfiguration für Journal-Typ, Kommunikations-Typ und kontaktfähige Typen (Mehrfachauswahl, z. B. `Person`, `Firma`, `Arzt`). Live-Embed-Erkennung (`an/von …` / `@…`) und Importer matchen Kontakte jetzt strikt gegen die gewählten Kontakt-Typen.
+- **Mehrere Ziel-Typen pro Relation & gruppierte Rück-Relationen:** Eigenschaften vom Typ `Objekt-Verweis (Relation)` unterstützen jetzt beliebig viele Ziel-Typen (`targetTypeIds`, inkl. 1-Klick *Alle Kontakt-Typen*), und der Tab **Verknüpfungen** gruppiert eingehende strukturierte Relationen übersichtlich nach Eigenschaft (getrennt von Text-Erwähnungen).
+- **Offizieller WhatsApp-Chat-Importer (`.zip` / `.txt`):** Neuer Import-Dialog (**Datei → Importieren (WhatsApp-Chat .zip / .txt)…**) für offizielle Android- & iOS-WhatsApp-Exporte inkl. mehrzeiliger Nachrichten, Medien aus der `.zip`, Kontakt-Zuordnung, Zeitraum-Filter, `🔒 Sensible Daten`-Standardmarkierung und 100 % idempotenter, inkrementeller Deduplizierung (1 `💬 Kommunikation`-Objekt pro aktivem Chat-Tag).
+
+### Verbessert & Behoben
+- **Zuverlässiger Hintergrund-Sync nach Standby/Ruhezustand:** 30-Sekunden-WebSocket-Keepalive (`Ping`/`Pong`) auf Client & Server, automatische Erkennung toter Sockets und Systemzeit-Sprünge (Suspend/Wakeup), 60-Sekunden-Sicherheitsnetz-Sync, sofortiger Catch-up-Sync bei Fenster-Fokus / Netzwerk-Reconnect sowie flackerfreies UI-Update (nur bei tatsächlich gezogenen Änderungen).
+- **Immich v4 Kompatibilität:** Unterstützt sowohl Ganzzahl-Millisekunden als auch Zeitstrings für Videodauern (`duration`) in Immich v4+.
+- **Web-Clipper gehärtet:** Behebt einen O(N²)-Hänger bei der URL-Auflösung und begrenzt tief verschachtelte HTML-Bäume sauber beim Clipping.
+
 ## [0.3.0] - 2026-12-27
 
 ### Hinzugefügt
