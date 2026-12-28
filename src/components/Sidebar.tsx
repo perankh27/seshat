@@ -695,7 +695,7 @@ export function Sidebar({
               type="button"
               className="icon-btn"
               onClick={onOpenSettings}
-              title={tx("Einstellungen & Integrationen (KI / CalDAV)", "Settings & Integrations (AI / CalDAV)")}
+              title={tx("Einstellungen & Integrationen (KI, CalDAV, Immich, Struktur)", "Settings & Integrations (AI, CalDAV, Immich, Structure)")}
               aria-label={tx("Einstellungen", "Settings")}
             >
               <Settings size={14} />
@@ -732,7 +732,7 @@ export function Sidebar({
               type="button"
               className="icon-btn"
               onClick={onOpenSettings}
-              title={tx("Einstellungen & Integrationen (KI / CalDAV)", "Settings & Integrations (AI / CalDAV)")}
+              title={tx("Einstellungen & Integrationen (KI, CalDAV, Immich, Struktur)", "Settings & Integrations (AI, CalDAV, Immich, Structure)")}
               aria-label={tx("Einstellungen", "Settings")}
             >
               <Settings size={14} />

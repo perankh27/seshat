@@ -625,10 +625,11 @@ export function SettingsDialog({
       open={open}
       onClose={onClose}
       title={tx("Einstellungen & Integrationen", "Settings & Integrations")}
+      className="settings-modal-dialog"
     >
       <form onSubmit={handleSave}>
         <div className="dialog-sticky-top">
-          <div className="entity-tabs" role="tablist">
+          <div className="entity-tabs settings-tabs" role="tablist">
             <button
               type="button"
               role="tab"

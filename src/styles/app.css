@@ -1121,6 +1121,22 @@ textarea {
   display: none;
 }
 
+.settings-modal-dialog {
+  max-inline-size: min(780px, calc(100vw - 2rem));
+}
+
+.settings-tabs {
+  flex-wrap: wrap;
+  overflow-x: visible;
+  row-gap: 0.1rem;
+  column-gap: 0.15rem;
+}
+
+.settings-tabs .entity-tab {
+  padding: 0.48rem 0.65rem;
+  font-size: 0.82rem;
+}
+
 .entity-tab {
   position: relative;
   display: inline-flex;

@@ -221,7 +221,7 @@ export function MenuBar({
     {
       type: "item",
       id: "file-settings",
-      label: tx("Einstellungen & Integrationen (KI / CalDAV)…", "Settings & Integrations (AI / CalDAV)…"),
+      label: tx("Einstellungen & Integrationen…", "Settings & Integrations…"),
       onSelect: onOpenSettings,
     },
     {
