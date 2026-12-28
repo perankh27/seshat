@@ -21,6 +21,7 @@ import type {
   CreateEntityInput,
   CreatePredicateInput,
   BatchToggleNextcloudTasksResult,
+  DayRelatedEntity,
   Entity,
   EntityCarddavStatus,
   EntityDetail,
@@ -30,6 +31,7 @@ import type {
   HealthResponse,
   ImmichAssetDataResponse,
   ImmichDayPhotosResponse,
+  ImportWhatsappRequest,
   IntegrationTestResult,
   JournalNoteEntry,
   JournalTaskSyncResult,
@@ -58,6 +60,8 @@ import type {
   UpdateEntityInput,
   UpdatePredicateInput,
   UpdateServerSettingsInput,
+  WhatsappImportPreview,
+  WhatsappImportResult,
   WorkspaceOverview,
   ZipExportResult,
 } from "./types";
@@ -643,6 +647,45 @@ export const api = {
       });
     }
     return invoke<BankImportResult>("import_bank_file", { input });
+  },
+
+  previewWhatsappImport(
+    filename: string,
+    dataBase64: string,
+    contactTypeIds: string[] = [],
+  ): Promise<WhatsappImportPreview> {
+    if (!isTauriRuntime()) {
+      return webFetch<WhatsappImportPreview>("/api/v1/web/import/whatsapp/preview", {
+        method: "POST",
+        body: JSON.stringify({ filename, dataBase64, contactTypeIds }),
+      });
+    }
+    return invoke<WhatsappImportPreview>("preview_whatsapp_import", {
+      filename,
+      dataBase64,
+      contactTypeIds,
+    });
+  },
+
+  importWhatsappFile(input: ImportWhatsappRequest): Promise<WhatsappImportResult> {
+    if (!isTauriRuntime()) {
+      return webFetch<WhatsappImportResult>("/api/v1/web/import/whatsapp", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    }
+    return invoke<WhatsappImportResult>("import_whatsapp_file", { input });
+  },
+
+  listDayRelatedEntities(dayKey: string, typeIds: string[]): Promise<DayRelatedEntity[]> {
+    if (typeIds.length === 0) return Promise.resolve([]);
+    if (!isTauriRuntime()) {
+      const qs = new URLSearchParams({ typeIds: typeIds.join(",") });
+      return webFetch<DayRelatedEntity[]>(
+        `/api/v1/web/day/${encodeURIComponent(dayKey)}/entities?${qs.toString()}`,
+      );
+    }
+    return invoke<DayRelatedEntity[]>("list_day_related_entities", { dayKey, typeIds });
   },
 
   async openExternalUrl(url: string): Promise<void> {

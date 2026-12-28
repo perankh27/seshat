@@ -534,11 +534,26 @@ export interface PublicImmichSettings {
   source: string;
 }
 
+export interface WorkspaceModelSettings {
+  journalTypeId: string;
+  communicationTypeId: string;
+  contactTypeIds: string[];
+  journalTabTypeIds: string[];
+}
+
+export interface UpdateWorkspaceModelSettingsInput {
+  journalTypeId?: string;
+  communicationTypeId?: string;
+  contactTypeIds?: string[];
+  journalTabTypeIds?: string[];
+}
+
 export interface PublicServerSettings {
   ai: PublicAiSettings;
   sensitiveAi: PublicAiSettings;
   caldav: PublicCaldavSettings;
   immich?: PublicImmichSettings;
+  workspaceModel?: WorkspaceModelSettings;
 }
 
 export interface UpdateAiSettingsPayload {
@@ -578,6 +593,7 @@ export interface UpdateServerSettingsInput {
     apiKey?: string;
     clearApiKey?: boolean;
   };
+  workspaceModel?: UpdateWorkspaceModelSettingsInput;
 }
 
 export interface ImmichPhotoItem {
@@ -864,4 +880,75 @@ export interface JournalNoteEntry {
   docJson: Record<string, unknown>;
   attachmentCount: number;
   updatedAt: string;
+}
+
+export interface DayEntityPropChip {
+  predicateId: string;
+  title: string;
+  icon: string;
+  displayValue: string;
+  entityRefId: string | null;
+}
+
+export interface DayRelatedEntity {
+  entityId: string;
+  title: string;
+  icon: string;
+  color: string | null;
+  typeIds: string[];
+  matchedDate: string;
+  matchedPredicateTitle: string | null;
+  snippet: string;
+  updatedAt: string;
+  properties: DayEntityPropChip[];
+}
+
+export interface WhatsappDayPreview {
+  date: string;
+  messageCount: number;
+  mediaCount: number;
+  alreadyImported: boolean;
+  sample: string;
+}
+
+export interface WhatsappMatchedContact {
+  id: string;
+  title: string;
+  icon: string;
+}
+
+export interface WhatsappImportPreview {
+  filename: string;
+  chatName: string;
+  senders: string[];
+  totalMessages: number;
+  totalDays: number;
+  mediaFilesInArchive: number;
+  firstDate: string | null;
+  lastDate: string | null;
+  matchedContact: WhatsappMatchedContact | null;
+  days: WhatsappDayPreview[];
+}
+
+export interface ImportWhatsappRequest {
+  filename: string;
+  dataBase64: string;
+  chatNameOverride?: string | null;
+  contactEntityId?: string | null;
+  communicationTypeId?: string | null;
+  fromDate?: string | null;
+  toDate?: string | null;
+  includeMedia: boolean;
+  markSensitive: boolean;
+}
+
+export interface WhatsappImportResult {
+  chatName: string;
+  communicationTypeId: string;
+  daysCreated: number;
+  daysUpdated: number;
+  messagesImported: number;
+  messagesSkipped: number;
+  attachmentsImported: number;
+  createdEntityIds: string[];
 }

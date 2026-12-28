@@ -4,6 +4,7 @@ import {
   Calendar,
   Camera,
   Check,
+  Layers,
   Loader2,
   Lock,
   PlugZap,
@@ -15,19 +16,23 @@ import { api } from "../api";
 import { useI18n } from "../i18n";
 import type {
   AiModelOption,
+  EntityRefBadge,
   IntegrationTestResult,
   PublicServerSettings,
   UpdateServerSettingsInput,
 } from "../types";
+import { resolveWorkspaceModel, saveCachedWorkspaceModel } from "../utils/workspaceModel";
 import { ModalDialog } from "./ModalDialog";
+
+export type SettingsTab = "ai" | "sensitive_ai" | "caldav" | "immich" | "model";
 
 interface SettingsDialogProps {
   open: boolean;
+  types?: EntityRefBadge[];
+  initialTab?: SettingsTab;
   onClose: () => void;
   onSaved?: () => void;
 }
-
-type SettingsTab = "ai" | "sensitive_ai" | "caldav" | "immich";
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
 
@@ -130,9 +135,15 @@ const AI_PROVIDER_PRESETS: Record<
   },
 };
 
-export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) {
+export function SettingsDialog({
+  open,
+  types = [],
+  initialTab,
+  onClose,
+  onSaved,
+}: SettingsDialogProps) {
   const { tx } = useI18n();
-  const [tab, setTab] = useState<SettingsTab>("ai");
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? "ai");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState<"ai" | "sensitive_ai" | "caldav" | "immich" | null>(null);
@@ -189,6 +200,12 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
   const [immichPublicUrl, setImmichPublicUrl] = useState("");
   const [immichApiKey, setImmichApiKey] = useState("");
   const [clearImmichKey, setClearImmichKey] = useState(false);
+
+  // Workspace Metamodel / Journal-Tabs fields
+  const [wmJournalTypeId, setWmJournalTypeId] = useState("");
+  const [wmCommTypeId, setWmCommTypeId] = useState("");
+  const [wmContactTypeIds, setWmContactTypeIds] = useState<string[]>([]);
+  const [wmJournalTabTypeIds, setWmJournalTabTypeIds] = useState<string[]>([]);
 
   const hydrateFromServer = (data: PublicServerSettings) => {
     setLoaded(data);
@@ -256,6 +273,18 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     setImmichApiKey("");
     setClearImmichKey(false);
 
+    const resolvedModel = resolveWorkspaceModel(types, data.workspaceModel ?? null);
+    setWmJournalTypeId(resolvedModel.journalTypeId);
+    setWmCommTypeId(resolvedModel.communicationTypeId);
+    setWmContactTypeIds(resolvedModel.contactTypeIds);
+    setWmJournalTabTypeIds(resolvedModel.journalTabTypeIds);
+    if (data.workspaceModel) {
+      saveCachedWorkspaceModel(
+        data.workspaceModel,
+        (data.workspaceModel.journalTabTypeIds?.length ?? 0) > 0,
+      );
+    }
+
     setInitialSnapshot(
       JSON.stringify({
         aiProvider: nextAiProvider,
@@ -291,12 +320,17 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
         immichPublicUrl: nextImmichPublicUrl.trim(),
         immichApiKey: "",
         clearImmichKey: false,
+        wmJournalTypeId: resolvedModel.journalTypeId,
+        wmCommTypeId: resolvedModel.communicationTypeId,
+        wmContactTypeIds: [...resolvedModel.contactTypeIds].sort(),
+        wmJournalTabTypeIds: [...resolvedModel.journalTabTypeIds].sort(),
       }),
     );
   };
 
   useEffect(() => {
     if (!open) return;
+    if (initialTab) setTab(initialTab);
     setError(null);
     setSaveNotice(null);
     setTestResult(null);
@@ -306,10 +340,16 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
       .getServerSettings()
       .then(hydrateFromServer)
       .catch((err) => {
+        // Even if server is offline, allow editing local workspace model tab gracefully
+        const resolved = resolveWorkspaceModel(types);
+        setWmJournalTypeId(resolved.journalTypeId);
+        setWmCommTypeId(resolved.communicationTypeId);
+        setWmContactTypeIds(resolved.contactTypeIds);
+        setWmJournalTabTypeIds(resolved.journalTabTypeIds);
         setError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => setLoading(false));
-  }, [open]);
+  }, [open, initialTab]);
 
   const currentSnapshot = JSON.stringify({
     aiProvider,
@@ -345,6 +385,10 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     immichPublicUrl: immichPublicUrl.trim(),
     immichApiKey: immichApiKey.trim(),
     clearImmichKey,
+    wmJournalTypeId,
+    wmCommTypeId,
+    wmContactTypeIds: [...wmContactTypeIds].sort(),
+    wmJournalTabTypeIds: [...wmJournalTabTypeIds].sort(),
   });
   const isDirty = Boolean(initialSnapshot) && currentSnapshot !== initialSnapshot;
 
@@ -422,6 +466,12 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
         apiKey: immichApiKey.trim() || undefined,
         clearApiKey: clearImmichKey,
       },
+      workspaceModel: {
+        journalTypeId: wmJournalTypeId,
+        communicationTypeId: wmCommTypeId,
+        contactTypeIds: wmContactTypeIds,
+        journalTabTypeIds: wmJournalTabTypeIds,
+      },
     };
   };
 
@@ -433,6 +483,15 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
     setSaveNotice(null);
     setTestResult(null);
     try {
+      saveCachedWorkspaceModel(
+        {
+          journalTypeId: wmJournalTypeId,
+          communicationTypeId: wmCommTypeId,
+          contactTypeIds: wmContactTypeIds,
+          journalTabTypeIds: wmJournalTabTypeIds,
+        },
+        true,
+      );
       const updated = await api.updateServerSettings(buildDraftPayload());
       hydrateFromServer(updated);
       window.dispatchEvent(new CustomEvent("seshat:immich-settings-changed"));
@@ -629,6 +688,20 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
               <Camera size={15} />
               <span>{tx("Fotos (Immich)", "Photos (Immich)")}</span>
               {loaded?.immich?.configured && <span className="entity-tab-count">✓</span>}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "model"}
+              className="entity-tab"
+              data-active={tab === "model"}
+              onClick={() => {
+                setTab("model");
+                setTestResult(null);
+              }}
+            >
+              <Layers size={15} />
+              <span>{tx("Struktur & Journal", "Structure & Journal")}</span>
             </button>
           </div>
 
@@ -1231,7 +1304,7 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
                 </>
               )}
             </div>
-          ) : (
+          ) : tab === "immich" ? (
             <div className="form-grid">
               <div className="field field-full">
                 <label htmlFor="set-immich-base-url">
@@ -1317,20 +1390,143 @@ export function SettingsDialog({ open, onClose, onSaved }: SettingsDialogProps) 
                 )}
               </div>
             </div>
+          ) : (
+            <div className="form-grid">
+              <div className="field field-full" style={{ fontSize: "0.82rem", color: "var(--text-muted)", lineHeight: 1.45 }}>
+                {tx(
+                  "Hier legst du schlank fest, welche deiner Typen besondere Rollen in Seshat übernehmen (z. B. welche Typen als Kontakte gelten und welche automatisch nach Datum als Tab im Tagesjournal erscheinen) — ganz ohne komplizierte Typ-Vererbung.",
+                  "Configure which of your types play special roles in Seshat (e.g. which types count as contacts and which appear automatically by date as tabs in your daily journal) — without complex type inheritance.",
+                )}
+              </div>
+
+              <div className="field">
+                <label htmlFor="wm-journal-type">{tx("Journal-Typ", "Journal type")}</label>
+                <select
+                  id="wm-journal-type"
+                  className="select"
+                  value={wmJournalTypeId}
+                  onChange={(e) => setWmJournalTypeId(e.target.value)}
+                >
+                  <option value="">{tx("Automatisch (Name „Journal“)", 'Automatic (named "Journal")')}</option>
+                  {types.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.icon} {t.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="wm-comm-type">{tx("Kommunikations-Typ", "Communication type")}</label>
+                <select
+                  id="wm-comm-type"
+                  className="select"
+                  value={wmCommTypeId}
+                  onChange={(e) => setWmCommTypeId(e.target.value)}
+                >
+                  <option value="">{tx("Automatisch (Name „Kommunikation“)", 'Automatic (named "Communication")')}</option>
+                  {types.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.icon} {t.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field field-full">
+                <label>
+                  {tx(
+                    "Kontakt-fähige Typen (für Live-Embeds „an/von …“ & WhatsApp-Import)",
+                    'Contact-capable types (for "to/from …" live embeds & WhatsApp import)',
+                  )}
+                </label>
+                <small style={{ color: "var(--text-muted)", marginBlockEnd: "0.35rem" }}>
+                  {tx(
+                    "Nur Objekte mit mindestens einem dieser Typen (z. B. Person, Firma, Arzt) werden automatisch als Kontakt zugeordnet — keine falschen Treffer mehr auf beliebige Notizen.",
+                    "Only objects carrying at least one of these types (e.g. Person, Company, Doctor) are matched as contacts — preventing false matches on unrelated notes.",
+                  )}
+                </small>
+                <div className="type-pills">
+                  {types.map((t) => {
+                    const active = wmContactTypeIds.includes(t.id);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className={active ? "pill pill-active" : "pill pill-toggle"}
+                        onClick={() =>
+                          setWmContactTypeIds((prev) =>
+                            prev.includes(t.id)
+                              ? prev.filter((id) => id !== t.id)
+                              : [...prev, t.id],
+                          )
+                        }
+                      >
+                        <span>{t.icon}</span>
+                        <span>{t.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="field field-full">
+                <label>
+                  {tx(
+                    "Automatische Tagesjournal-Tabs (Objekte nach Datum einblenden)",
+                    "Automatic daily journal tabs (show objects by date)",
+                  )}
+                </label>
+                <small style={{ color: "var(--text-muted)", marginBlockEnd: "0.35rem" }}>
+                  {tx(
+                    "Für jeden ausgewählten Typ erscheint im Tagesjournal ein eigener Tab mit allen Objekten, deren Datums-Eigenschaft auf diesen Tag fällt (z. B. Kommunikation, Überweisungen, Pakete).",
+                    "Each selected type appears as its own tab in the daily journal listing all objects whose date property matches that day (e.g. Communication, Transfers, Parcels).",
+                  )}
+                </small>
+                <div className="type-pills">
+                  {types
+                    .filter((t) => t.id !== wmJournalTypeId)
+                    .map((t) => {
+                      const active = wmJournalTabTypeIds.includes(t.id);
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className={active ? "pill pill-active" : "pill pill-toggle"}
+                          onClick={() =>
+                            setWmJournalTabTypeIds((prev) =>
+                              prev.includes(t.id)
+                                ? prev.filter((id) => id !== t.id)
+                                : [...prev, t.id],
+                            )
+                          }
+                        >
+                          <span>{t.icon}</span>
+                          <span>{t.title}</span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            </div>
           )}
         </div>
 
         <div className="dialog-footer">
-          <button
-            type="button"
-            className="btn"
-            disabled={loading || saving || testing !== null}
-            onClick={() => handleTest(tab).catch(() => {})}
-            style={{ marginInlineEnd: "auto" }}
-          >
-            {testing === tab ? <Loader2 size={14} className="spin" /> : <PlugZap size={14} />}
-            <span>{tx("Verbindung testen", "Test connection")}</span>
-          </button>
+          {tab !== "model" ? (
+            <button
+              type="button"
+              className="btn"
+              disabled={loading || saving || testing !== null}
+              onClick={() => handleTest(tab).catch(() => {})}
+              style={{ marginInlineEnd: "auto" }}
+            >
+              {testing === tab ? <Loader2 size={14} className="spin" /> : <PlugZap size={14} />}
+              <span>{tx("Verbindung testen", "Test connection")}</span>
+            </button>
+          ) : (
+            <div style={{ marginInlineEnd: "auto" }} />
+          )}
 
           <button type="button" className="btn" onClick={onClose} disabled={saving}>
             {isDirty ? tx("Abbrechen", "Cancel") : tx("Schließen", "Close")}

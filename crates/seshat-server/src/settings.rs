@@ -67,6 +67,19 @@ pub struct StoredImmichSettings {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StoredWorkspaceModelSettings {
+    #[serde(default)]
+    pub journal_type_id: String,
+    #[serde(default)]
+    pub communication_type_id: String,
+    #[serde(default)]
+    pub contact_type_ids: Vec<String>,
+    #[serde(default)]
+    pub journal_tab_type_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StoredServerSettings {
     #[serde(default)]
     pub ai: StoredAiSettings,
@@ -76,6 +89,8 @@ pub struct StoredServerSettings {
     pub caldav: StoredCaldavSettings,
     #[serde(default)]
     pub immich: StoredImmichSettings,
+    #[serde(default)]
+    pub workspace_model: StoredWorkspaceModelSettings,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -125,11 +140,21 @@ pub struct UpdateImmichSettingsInput {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateWorkspaceModelSettingsInput {
+    pub journal_type_id: Option<String>,
+    pub communication_type_id: Option<String>,
+    pub contact_type_ids: Option<Vec<String>>,
+    pub journal_tab_type_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateServerSettingsInput {
     pub ai: Option<UpdateAiSettingsInput>,
     pub sensitive_ai: Option<UpdateAiSettingsInput>,
     pub caldav: Option<UpdateCaldavSettingsInput>,
     pub immich: Option<UpdateImmichSettingsInput>,
+    pub workspace_model: Option<UpdateWorkspaceModelSettingsInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,6 +212,8 @@ pub struct PublicServerSettings {
     pub sensitive_ai: PublicAiSettings,
     pub caldav: PublicCaldavSettings,
     pub immich: PublicImmichSettings,
+    #[serde(default)]
+    pub workspace_model: StoredWorkspaceModelSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -333,6 +360,29 @@ pub fn apply_update(current: &mut StoredServerSettings, input: UpdateServerSetti
             if !trimmed.is_empty() {
                 current.immich.api_key = trimmed.to_string();
             }
+        }
+    }
+
+    if let Some(wm) = input.workspace_model {
+        if let Some(id) = wm.journal_type_id {
+            current.workspace_model.journal_type_id = id.trim().to_string();
+        }
+        if let Some(id) = wm.communication_type_id {
+            current.workspace_model.communication_type_id = id.trim().to_string();
+        }
+        if let Some(ids) = wm.contact_type_ids {
+            current.workspace_model.contact_type_ids = ids
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+        if let Some(ids) = wm.journal_tab_type_ids {
+            current.workspace_model.journal_tab_type_ids = ids
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
         }
     }
 }

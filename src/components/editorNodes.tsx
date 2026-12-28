@@ -824,6 +824,8 @@ export interface SeshatEmbedOptions {
   onSelectEntity?: (entityId: string) => void;
   getEntities?: () => EntityListItem[];
   onMutated?: () => void;
+  onFlushHostSave?: () => Promise<void>;
+  onRelocated?: (newDayKey: string) => void;
 }
 
 // One-shot autofocus registry so newly created inline embeds immediately focus their message editor
@@ -861,6 +863,8 @@ function EmbedNodeView({ node, updateAttributes, deleteNode, extension }: NodeVi
         onDeleteEmbed={() => deleteNode()}
         onSelectEntity={(id) => opts.onSelectEntity?.(id)}
         onMutated={() => opts.onMutated?.()}
+        onFlushHostSave={() => opts.onFlushHostSave?.() ?? Promise.resolve()}
+        onRelocated={(dayKey) => opts.onRelocated?.(dayKey)}
       />
     </NodeViewWrapper>
   );
@@ -878,6 +882,8 @@ export const SeshatEmbedNode = Node.create<SeshatEmbedOptions>({
       onSelectEntity: undefined,
       getEntities: undefined,
       onMutated: undefined,
+      onFlushHostSave: undefined,
+      onRelocated: undefined,
     };
   },
 

@@ -10,9 +10,11 @@ import {
   CalendarDays,
   CalendarPlus,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
+  ExternalLink,
   FileText,
   Image as ImageIcon,
   LayoutGrid,
@@ -20,6 +22,7 @@ import {
   List,
   Plus,
   RefreshCw,
+  Settings,
   SlidersHorizontal,
   Star,
   Tags,
@@ -33,6 +36,7 @@ import { getIntlLocale, useI18n, type Locale } from "../i18n";
 import type {
   AddAttachmentInput,
   AttachmentMeta,
+  DayRelatedEntity,
   Entity,
   EntityCarddavStatus,
   EntityDetail,
@@ -46,7 +50,13 @@ import type {
 } from "../types";
 import { downloadTextFile, formatDateTime, formatFactValue, toLocalDayKey } from "../utils/format";
 import { isBirthdayPredicate } from "../utils/predicatePickers";
+import {
+  resolveWorkspaceModel,
+  saveCachedWorkspaceModel,
+  WORKSPACE_MODEL_CHANGED_EVENT,
+} from "../utils/workspaceModel";
 import { AttachmentsSection } from "./AttachmentsSection";
+import { EmbedObjectCard } from "./EmbedObjectCard";
 import { ModalDialog } from "./ModalDialog";
 import { PropertyCard } from "./PropertyCard";
 import { PropertyTable, type BirthdayCalendarControl } from "./PropertyTable";
@@ -87,6 +97,7 @@ interface EntityViewProps {
   onOpenQuickCaptureForEntity: (prefill: string, onCommitted?: (text: string) => void) => void;
   onSelectEntity: (entityId: string) => void;
   onWorkspaceMutated?: () => void;
+  onEmbeddedObjectRelocated?: (newDayKey: string) => void;
 }
 
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -153,12 +164,13 @@ export function EntityView({
   onOpenQuickCaptureForEntity,
   onSelectEntity,
   onWorkspaceMutated,
+  onEmbeddedObjectRelocated,
 }: EntityViewProps) {
   const { locale, tx } = useI18n();
   const { entity, types, properties, recentEvents, backlinks, outgoingLinks, attachments, conflict } = detail;
   const [titleDraft, setTitleDraft] = useState(entity.title);
   const [iconDraft, setIconDraft] = useState(entity.icon);
-  const [activeTab, setActiveTab] = useState<"notes" | "media" | "properties" | "links" | "daylog">("notes");
+  const [activeTab, setActiveTab] = useState<string>("notes");
   const [activePredId, setActivePredId] = useState<string | null>(null);
   const [propViewMode, setPropViewMode] = useState<"table" | "cards">(loadPropViewMode);
   const [hideEmptyProps, setHideEmptyProps] = useState(false);
@@ -169,6 +181,10 @@ export function EntityView({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [dayFacts, setDayFacts] = useState<TimelineEntry[]>([]);
+  const [dayRelated, setDayRelated] = useState<DayRelatedEntity[]>([]);
+  const [expandedDayEntityIds, setExpandedDayEntityIds] = useState<Record<string, boolean>>({});
+  const [dayTabConfigOpen, setDayTabConfigOpen] = useState(false);
+  const [modelTick, setModelTick] = useState(0);
   const [bdayStatus, setBdayStatus] = useState<NextcloudBirthdayStatus | null>(null);
   const [bdayBusy, setBdayBusy] = useState(false);
   const [bdayError, setBdayError] = useState<string | null>(null);
@@ -184,18 +200,38 @@ export function EntityView({
   const insertFactRef = useRef<((text: string) => void) | null>(null);
   const insertImageRef = useRef<((meta: AttachmentMeta, caption?: string) => void) | null>(null);
   const flushSaveRef = useRef<(() => Promise<void>) | null>(null);
-  const tabRefs = useRef<
-    Record<"notes" | "media" | "properties" | "links" | "daylog", HTMLButtonElement | null>
-  >({
-    notes: null,
-    media: null,
-    properties: null,
-    links: null,
-    daylog: null,
-  });
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    const onModelChanged = () => setModelTick((v) => v + 1);
+    window.addEventListener(WORKSPACE_MODEL_CHANGED_EVENT, onModelChanged);
+    return () => window.removeEventListener(WORKSPACE_MODEL_CHANGED_EVENT, onModelChanged);
+  }, []);
+
+  const workspaceModel = useMemo(
+    () => resolveWorkspaceModel(allTypes),
+    [allTypes, modelTick],
+  );
+
+  const journalTabTypes = useMemo(
+    () =>
+      workspaceModel.journalTabTypeIds
+        .map((id) => allTypes.find((t) => t.id === id))
+        .filter((t): t is EntityRefBadge => Boolean(t)),
+    [workspaceModel.journalTabTypeIds, allTypes],
+  );
+
+  const journalTabTypeIdsKey = useMemo(
+    () => journalTabTypes.map((t) => t.id).join(","),
+    [journalTabTypes],
+  );
 
   const journalDayKey = ISO_DAY_RE.test(entity.title.trim()) ? entity.title.trim() : null;
-  const isJournalEntity = types.some((t) => t.title.trim().toLowerCase() === "journal");
+  const isJournalEntity = types.some(
+    (t) =>
+      (workspaceModel.journalTypeId && t.id === workspaceModel.journalTypeId) ||
+      t.title.trim().toLowerCase() === "journal",
+  );
   const todayKey = toLocalDayKey(new Date());
   const tomorrowKey = shiftIsoDay(todayKey, 1);
 
@@ -363,12 +399,19 @@ export function EntityView({
 
   const totalLinksCount = outgoingLinks.length + backlinks.length;
 
-  const tabOrder: Array<"notes" | "media" | "properties" | "links" | "daylog"> = journalDayKey
-    ? ["notes", "media", "properties", "links", "daylog"]
+  const tabOrder: string[] = journalDayKey
+    ? [
+        "notes",
+        ...journalTabTypes.map((t) => `daytype:${t.id}`),
+        "media",
+        "properties",
+        "links",
+        "daylog",
+      ]
     : ["notes", "media", "properties", "links"];
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const curIdx = tabOrder.indexOf(activeTab);
-    let nextTab: "notes" | "media" | "properties" | "links" | "daylog" | null = null;
+    const curIdx = Math.max(0, tabOrder.indexOf(activeTab));
+    let nextTab: string | null = null;
     if (e.key === "ArrowRight") nextTab = tabOrder[(curIdx + 1) % tabOrder.length];
     else if (e.key === "ArrowLeft")
       nextTab = tabOrder[(curIdx - 1 + tabOrder.length) % tabOrder.length];
@@ -385,6 +428,8 @@ export function EntityView({
     setHistoryOpen(false);
     setConflictOpen(false);
     setDocOverride(null);
+    setExpandedDayEntityIds({});
+    setDayTabConfigOpen(false);
   }, [entity.id]);
 
   useEffect(() => {
@@ -420,6 +465,46 @@ export function EntityView({
       cancelled = true;
     };
   }, [journalDayKey, dailyRefreshTick]);
+
+  // Load date-matched related objects for configured Journal day tabs (e.g. Kommunikation, Überweisungen)
+  useEffect(() => {
+    if (!journalDayKey || !journalTabTypeIdsKey) {
+      setDayRelated([]);
+      return;
+    }
+    const ids = journalTabTypeIdsKey.split(",").filter(Boolean);
+    let cancelled = false;
+    api
+      .listDayRelatedEntities(journalDayKey, ids)
+      .then((items) => {
+        if (!cancelled) setDayRelated(items);
+      })
+      .catch(() => {
+        if (!cancelled) setDayRelated([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [journalDayKey, journalTabTypeIdsKey, dailyRefreshTick]);
+
+  const toggleJournalTabType = (typeId: string) => {
+    const nextIds = workspaceModel.journalTabTypeIds.includes(typeId)
+      ? workspaceModel.journalTabTypeIds.filter((id) => id !== typeId)
+      : [...workspaceModel.journalTabTypeIds, typeId];
+    const nextModel = {
+      journalTypeId: workspaceModel.journalTypeId,
+      communicationTypeId: workspaceModel.communicationTypeId,
+      contactTypeIds: workspaceModel.contactTypeIds,
+      journalTabTypeIds: nextIds,
+    };
+    saveCachedWorkspaceModel(nextModel, true);
+    api.updateServerSettings({ workspaceModel: nextModel }).catch(() => {
+      // Cached locally even if offline
+    });
+    if (activeTab === `daytype:${typeId}` && !nextIds.includes(typeId)) {
+      setActiveTab("notes");
+    }
+  };
 
   const activeSummary: PropertySummary | null = activePredId
     ? properties.find((p) => p.predicate.id === activePredId) ??
@@ -869,6 +954,31 @@ export function EntityView({
           <FileText size={15} />
           <span>{tx("Notizen", "Notes")}</span>
         </button>
+        {journalDayKey &&
+          journalTabTypes.map((jt) => {
+            const tabKey = `daytype:${jt.id}`;
+            const count = dayRelated.filter((item) => item.typeIds.includes(jt.id)).length;
+            return (
+              <button
+                key={jt.id}
+                ref={(el) => {
+                  tabRefs.current[tabKey] = el;
+                }}
+                type="button"
+                role="tab"
+                id={`entity-tab-${tabKey}`}
+                aria-selected={activeTab === tabKey}
+                tabIndex={activeTab === tabKey ? 0 : -1}
+                className="entity-tab"
+                data-active={activeTab === tabKey}
+                onClick={() => setActiveTab(tabKey)}
+              >
+                <span>{jt.icon}</span>
+                <span>{jt.title}</span>
+                <span className="entity-tab-count">{count}</span>
+              </button>
+            );
+          })}
         <button
           ref={(el) => {
             tabRefs.current.media = el;
@@ -939,7 +1049,192 @@ export function EntityView({
             <span className="entity-tab-count">{dayFacts.length}</span>
           </button>
         )}
+        {journalDayKey && (
+          <div className="journal-day-tab-config-wrap">
+            <button
+              type="button"
+              className="icon-btn"
+              title={tx("Tagesjournal-Tabs konfigurieren (Relationen nach Datum)", "Configure daily journal tabs (relations by date)")}
+              aria-label={tx("Tagesjournal-Tabs konfigurieren", "Configure daily journal tabs")}
+              onClick={() => setDayTabConfigOpen((v) => !v)}
+            >
+              <Settings size={14} />
+            </button>
+            {dayTabConfigOpen && (
+              <div className="journal-day-tab-popover" role="dialog" aria-label={tx("Tages-Tabs wählen", "Choose day tabs")}>
+                <div className="journal-day-tab-popover-head">
+                  <strong>{tx("Tagesjournal-Tabs (nach Datum)", "Daily journal tabs (by date)")}</strong>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => setDayTabConfigOpen(false)}
+                    aria-label={tx("Schließen", "Close")}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+                <p className="journal-day-tab-popover-hint">
+                  {tx(
+                    "Objekte der ausgewählten Typen mit passendem Datum erscheinen automatisch als eigener Tab.",
+                    "Objects of selected types matching this date appear automatically as their own tab.",
+                  )}
+                </p>
+                <div className="journal-day-tab-popover-list">
+                  {allTypes
+                    .filter((t) => t.id !== workspaceModel.journalTypeId)
+                    .map((t) => {
+                      const active = workspaceModel.journalTabTypeIds.includes(t.id);
+                      return (
+                        <label key={t.id} className="type-db-col-check">
+                          <input
+                            type="checkbox"
+                            checked={active}
+                            onChange={() => toggleJournalTabType(t.id)}
+                          />
+                          <span>
+                            {t.icon} {t.title}
+                          </span>
+                        </label>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Dynamic Journal Day-Relation Type Tabs (e.g. Kommunikation, Überweisungen) */}
+      {journalDayKey &&
+        journalTabTypes.map((jt) => {
+          const tabKey = `daytype:${jt.id}`;
+          const items = dayRelated.filter((item) => item.typeIds.includes(jt.id));
+          return (
+            <div
+              key={jt.id}
+              id={`entity-panel-${tabKey}`}
+              role="tabpanel"
+              aria-labelledby={`entity-tab-${tabKey}`}
+              className="entity-tab-panel"
+              hidden={activeTab !== tabKey}
+            >
+              <section aria-label={`${jt.title} (${journalDayKey})`}>
+                <div className="section-bar">
+                  <h2 className="section-title">
+                    {jt.icon} {jt.title} · {formatIsoDayLong(journalDayKey, locale)} ({items.length})
+                  </h2>
+                </div>
+                {items.length === 0 ? (
+                  <div className="empty-state">
+                    {tx(
+                      `Keine Objekte vom Typ „${jt.title}“ mit Datum ${journalDayKey} vorhanden.`,
+                      `No "${jt.title}" objects matching date ${journalDayKey} yet.`,
+                    )}
+                  </div>
+                ) : (
+                  <div className="day-rel-list">
+                    {items.map((item) => {
+                      const expanded = Boolean(expandedDayEntityIds[item.entityId]);
+                      return (
+                        <article key={item.entityId} className="day-rel-card">
+                          <div className="day-rel-card-head">
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={() =>
+                                setExpandedDayEntityIds((prev) => ({
+                                  ...prev,
+                                  [item.entityId]: !prev[item.entityId],
+                                }))
+                              }
+                              title={expanded ? tx("Einklappen", "Collapse") : tx("Live-Inhalt aufklappen", "Expand live content")}
+                              aria-label={expanded ? tx("Einklappen", "Collapse") : tx("Aufklappen", "Expand")}
+                            >
+                              {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                            </button>
+                            <button
+                              type="button"
+                              className="day-rel-title-btn"
+                              onClick={() => onSelectEntity(item.entityId)}
+                            >
+                              <span>{item.icon}</span>
+                              <span>{item.title}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={() => onSelectEntity(item.entityId)}
+                              title={tx("Objekt öffnen", "Open object")}
+                              aria-label={tx("Objekt öffnen", "Open object")}
+                            >
+                              <ExternalLink size={13} />
+                            </button>
+                          </div>
+
+                          {item.properties.length > 0 && (
+                            <div className="day-rel-chips">
+                              {item.properties.map((chip) =>
+                                chip.entityRefId ? (
+                                  <button
+                                    key={chip.predicateId}
+                                    type="button"
+                                    className="pill pill-toggle"
+                                    title={`${chip.title}: ${chip.displayValue}`}
+                                    onClick={() => onSelectEntity(chip.entityRefId!)}
+                                  >
+                                    <span>{chip.icon}</span>
+                                    <span>{chip.displayValue}</span>
+                                  </button>
+                                ) : (
+                                  <span
+                                    key={chip.predicateId}
+                                    className="pill"
+                                    title={`${chip.title}: ${chip.displayValue}`}
+                                  >
+                                    <span>{chip.icon}</span>
+                                    <span>{chip.displayValue}</span>
+                                  </span>
+                                ),
+                              )}
+                            </div>
+                          )}
+
+                          {expanded ? (
+                            <div className="day-rel-live-embed">
+                              <EmbedObjectCard
+                                entityId={item.entityId}
+                                fallbackTitle={item.title}
+                                fallbackIcon={item.icon}
+                                collapsed={false}
+                                allEntities={allEntities}
+                                onToggleCollapsed={() =>
+                                  setExpandedDayEntityIds((prev) => ({
+                                    ...prev,
+                                    [item.entityId]: false,
+                                  }))
+                                }
+                                onDeleteEmbed={() =>
+                                  setExpandedDayEntityIds((prev) => ({
+                                    ...prev,
+                                    [item.entityId]: false,
+                                  }))
+                                }
+                                onSelectEntity={onSelectEntity}
+                                onMutated={onWorkspaceMutated}
+                              />
+                            </div>
+                          ) : (
+                            item.snippet && <p className="day-rel-snippet">{item.snippet}</p>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          );
+        })}
 
       {/* Tab 1: Notizen */}
       <div
@@ -1026,6 +1321,7 @@ export function EntityView({
             onSaveDoc={(docJson) => onUpdateEntity({ docJson })}
             onSelectEntity={onSelectEntity}
             onEmbeddedObjectMutated={onWorkspaceMutated}
+            onEmbeddedObjectRelocated={onEmbeddedObjectRelocated}
             onAttachmentOcrUpdated={onWorkspaceMutated}
             onQuickCreateEntity={onQuickCreateEntity}
             onUploadInlineImage={(file, dataBase64) =>

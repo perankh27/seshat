@@ -51,6 +51,7 @@ interface MenuBarProps {
   onOpenImport?: () => void;
   onOpenImportObsidian?: () => void;
   onOpenImportBank?: () => void;
+  onOpenImportWhatsapp?: () => void;
   onOpenCarddavSync?: () => void;
   onSyncJournalNextcloud?: () => void;
   onTriggerSync?: () => void;
@@ -88,6 +89,7 @@ export function MenuBar({
   onOpenImport,
   onOpenImportObsidian,
   onOpenImportBank,
+  onOpenImportWhatsapp,
   onOpenCarddavSync,
   onSyncJournalNextcloud,
   onTriggerSync,
@@ -193,6 +195,13 @@ export function MenuBar({
       label: tx("Importieren (Bankdaten CSV / CAMT)…", "Import (Bank CSV / CAMT)…"),
       disabled: !onOpenImportBank,
       onSelect: () => onOpenImportBank?.(),
+    },
+    {
+      type: "item",
+      id: "import-whatsapp",
+      label: tx("Importieren (WhatsApp-Chat .zip / .txt)…", "Import (WhatsApp Chat .zip / .txt)…"),
+      disabled: !onOpenImportWhatsapp,
+      onSelect: () => onOpenImportWhatsapp?.(),
     },
     {
       type: "item",

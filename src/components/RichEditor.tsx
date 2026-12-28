@@ -180,6 +180,7 @@ interface RichEditorProps {
   onSaveDoc: (docJson: Record<string, unknown>) => Promise<void>;
   onSelectEntity?: (entityId: string) => void;
   onEmbeddedObjectMutated?: () => void;
+  onEmbeddedObjectRelocated?: (newDayKey: string) => void;
   onAttachmentOcrUpdated?: () => void | Promise<void>;
   onUploadInlineImage?: (file: File, dataBase64: string) => Promise<AttachmentMeta>;
   onQuickCreateEntity?: (
@@ -249,6 +250,7 @@ export function RichEditor({
   onSaveDoc,
   onSelectEntity,
   onEmbeddedObjectMutated,
+  onEmbeddedObjectRelocated,
   onAttachmentOcrUpdated,
   onUploadInlineImage,
   onQuickCreateEntity,
@@ -333,6 +335,7 @@ export function RichEditor({
 
   const cardRef = useRef<HTMLDivElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const editorEndRef = useRef<HTMLDivElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const findOpenRef = useRef(findOpen);
@@ -392,6 +395,29 @@ export function RichEditor({
   contextDayKeyRef.current = contextDayKey;
   const onEmbeddedMutatedRef = useRef(onEmbeddedObjectMutated);
   onEmbeddedMutatedRef.current = onEmbeddedObjectMutated;
+  const onEmbeddedRelocatedRef = useRef(onEmbeddedObjectRelocated);
+  onEmbeddedRelocatedRef.current = onEmbeddedObjectRelocated;
+  const flushPendingSaveNowRef = useRef<() => Promise<void>>(async () => {});
+  flushPendingSaveNowRef.current = async () => {
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const pending = dirtyDocRef.current;
+    if (!pending) return;
+    dirtyDocRef.current = null;
+    savingLocalRef.current = true;
+    setSaveState("saving");
+    try {
+      await onSaveRef.current(pending);
+      setSaveState("saved");
+    } catch {
+      dirtyDocRef.current = pending;
+      setSaveState("dirty");
+    } finally {
+      savingLocalRef.current = false;
+    }
+  };
   const onUploadImageRef = useRef(onUploadInlineImage);
   onUploadImageRef.current = onUploadInlineImage;
   const onOpenFactRef = useRef(onOpenInlineFact);
@@ -562,6 +588,11 @@ export function RichEditor({
           onSelectEntity: (id) => onSelectRef.current?.(id),
           getEntities: () => entitiesRef.current,
           onMutated: () => onEmbeddedMutatedRef.current?.(),
+          onFlushHostSave: () => flushPendingSaveNowRef.current(),
+          onRelocated: (dayKey) => {
+            onEmbeddedRelocatedRef.current?.(dayKey);
+            triggerCopyFeedback(tx(`📅 Verschoben nach ${dayKey}`, `📅 Moved to ${dayKey}`));
+          },
         }),
         SeshatImageNode.configure({
           onPreviewImage: (info) => {
@@ -1313,9 +1344,10 @@ export function RichEditor({
     if (!extractCandidate) return null;
     return parseInlineObjectSpec(extractCandidate.h3Text, extractCandidate.typeBadge, {
       allEntities,
+      allTypes,
       dayKey: contextDayKey,
     });
-  }, [extractCandidate, allEntities, contextDayKey]);
+  }, [extractCandidate, allEntities, allTypes, contextDayKey]);
 
   const handleSubmitQuickEmbed = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2097,12 +2129,18 @@ export function RichEditor({
     cmd.run(editor);
   };
 
+  useEffect(() => {
+    if (!trigger) return;
+    const selected = popoverRef.current?.querySelector<HTMLElement>('[data-selected="true"]');
+    selected?.scrollIntoView({ block: "nearest" });
+  }, [trigger, selectedIdx]);
+
   const insertMention = (
     target: { id: string; title: string; icon: string },
     explicitRange?: { from: number; to: number },
   ) => {
     const ed = editorRef.current ?? editor;
-    if (!ed) return;
+    if (!ed || ed.isDestroyed) return;
     const range = explicitRange ?? (trigger ? { from: trigger.from, to: trigger.to } : null);
     const chain = ed.chain().focus();
     if (range) {
@@ -3501,6 +3539,7 @@ export function RichEditor({
       {/* Anytype-Style Floating Slash / @-Mention Popover */}
       {trigger && (
         <div
+          ref={popoverRef}
           className="editor-popover"
           role="listbox"
           aria-label={
@@ -3534,6 +3573,8 @@ export function RichEditor({
                   onMouseEnter={() => setSelectedIdx(idx)}
                   onMouseDown={(e) => {
                     e.preventDefault();
+                  }}
+                  onClick={() => {
                     executeSlash(cmd);
                   }}
                 >
@@ -3556,6 +3597,8 @@ export function RichEditor({
                   onMouseEnter={() => setSelectedIdx(idx)}
                   onMouseDown={(e) => {
                     e.preventDefault();
+                  }}
+                  onClick={() => {
                     insertMention(ent);
                   }}
                 >
@@ -3576,6 +3619,8 @@ export function RichEditor({
                   onMouseEnter={() => setSelectedIdx(filteredMentions.length)}
                   onMouseDown={(e) => {
                     e.preventDefault();
+                  }}
+                  onClick={() => {
                     handleQuickCreateAndMention();
                   }}
                 >

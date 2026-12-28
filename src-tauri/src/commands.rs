@@ -4,10 +4,13 @@ use seshat_core::db::SeshatDb;
 use seshat_core::import_anytype::{AnytypeImportInput, AnytypeImportResult, AnytypePreview};
 use seshat_core::import_bank::{BankImportInput, BankImportPreview, BankImportResult};
 use seshat_core::import_obsidian::{ObsidianImportInput, ObsidianImportResult, ObsidianPreview};
+use seshat_core::import_whatsapp::{
+    ImportWhatsappRequest, WhatsappImportPreview, WhatsappImportResult,
+};
 use seshat_core::models::{
     AddAttachmentInput, AttachmentData, AttachmentMeta, CreateEntityInput, CreatePredicateInput,
-    Entity, EntityDetail, EntityRefBadge, EntityRevision, Fact, JournalNoteEntry, PredicateDef,
-    QuickCapturePreview, RecordFactInput, SearchHit, TimelineEntry, TimelineFilter,
+    DayRelatedEntity, Entity, EntityDetail, EntityRefBadge, EntityRevision, Fact, JournalNoteEntry,
+    PredicateDef, QuickCapturePreview, RecordFactInput, SearchHit, TimelineEntry, TimelineFilter,
     TypeDatabaseView, UpdateEntityInput, UpdatePredicateInput, WorkspaceOverview, ZipExportResult,
 };
 use seshat_core::sync::{HealthResponse, SyncConfig, SyncRunResult, SyncStatus};
@@ -613,6 +616,52 @@ pub async fn import_bank_file(
     })
     .await
     .map_err(|e| format!("Worker error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn preview_whatsapp_import(
+    state: State<'_, AppState>,
+    filename: String,
+    data_base64: String,
+    contact_type_ids: Option<Vec<String>>,
+) -> Result<WhatsappImportPreview, String> {
+    let db = state.db.clone();
+    let ct_ids = contact_type_ids.unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        guard
+            .preview_whatsapp_export(&filename, &data_base64, &ct_ids)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn import_whatsapp_file(
+    state: State<'_, AppState>,
+    input: ImportWhatsappRequest,
+) -> Result<WhatsappImportResult, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        guard
+            .import_whatsapp_export(input)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker error: {e}"))?
+}
+
+#[tauri::command]
+pub fn list_day_related_entities(
+    state: State<'_, AppState>,
+    day_key: String,
+    type_ids: Vec<String>,
+) -> Result<Vec<DayRelatedEntity>, String> {
+    lock_db(&state)?
+        .list_day_related_entities(&day_key, &type_ids)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

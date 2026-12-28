@@ -403,6 +403,18 @@ pub fn build_router(state: ServerState) -> Router {
         .route(
             "/api/v1/web/import/bank",
             post(web_import_bank_handler),
+        )
+        .route(
+            "/api/v1/web/import/whatsapp/preview",
+            post(web_preview_whatsapp_import_handler),
+        )
+        .route(
+            "/api/v1/web/import/whatsapp",
+            post(web_import_whatsapp_handler),
+        )
+        .route(
+            "/api/v1/web/day/{day_key}/entities",
+            get(web_day_related_entities_handler),
         );
 
     if let Some(web_dir) = state.web_dir.clone() {
@@ -1990,6 +2002,7 @@ async fn web_get_settings_handler(
         sensitive_ai: assistant::public_sensitive_ai_settings(&stored),
         caldav: nextcloud_caldav::public_caldav_settings(&stored),
         immich: immich::public_immich_settings(&stored),
+        workspace_model: stored.workspace_model.clone(),
     };
     (StatusCode::OK, Json(pub_settings)).into_response()
 }
@@ -2020,6 +2033,7 @@ async fn web_update_settings_handler(
         sensitive_ai: assistant::public_sensitive_ai_settings(&updated),
         caldav: nextcloud_caldav::public_caldav_settings(&updated),
         immich: immich::public_immich_settings(&updated),
+        workspace_model: updated.workspace_model.clone(),
     };
     (StatusCode::OK, Json(pub_settings)).into_response()
 }
@@ -2328,6 +2342,91 @@ async fn web_import_bank_handler(
             (StatusCode::OK, Json(import_res)).into_response()
         }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WhatsappPreviewPayload {
+    filename: String,
+    data_base64: String,
+    #[serde(default)]
+    contact_type_ids: Vec<String>,
+}
+
+async fn web_preview_whatsapp_import_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(payload): Json<WhatsappPreviewPayload>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.preview_whatsapp_export(&payload.filename, &payload.data_base64, &payload.contact_type_ids) {
+        Ok(pv) => (StatusCode::OK, Json(pv)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_import_whatsapp_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<seshat_core::import_whatsapp::ImportWhatsappRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let res = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.import_whatsapp_export(input)
+    };
+    match res {
+        Ok(import_res) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            (StatusCode::OK, Json(import_res)).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DayRelatedQuery {
+    #[serde(default)]
+    type_ids: String,
+}
+
+async fn web_day_related_entities_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(day_key): Path<String>,
+    Query(q): Query<DayRelatedQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let ids: Vec<String> = q
+        .type_ids
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.list_day_related_entities(&day_key, &ids) {
+        Ok(items) => (StatusCode::OK, Json(items)).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 

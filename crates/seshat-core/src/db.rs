@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDate, Utc, Weekday};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value as JsonValue};
 use uuid::Uuid;
@@ -10,7 +10,8 @@ use crate::formula::{evaluate_formula, validate_formula, FormulaContext, Formula
 use crate::merge::merge_tiptap_docs;
 use crate::models::{
     AddAttachmentInput, AttachmentData, AttachmentMeta, BacklinkItem, BacklinkSourceKind,
-    CreateEntityInput, CreatePredicateInput, DailyBucket, Entity, EntityConflict,
+    CreateEntityInput, CreatePredicateInput, DailyBucket, DayEntityPropChip, DayRelatedEntity,
+    Entity, EntityConflict,
     EntityConflictBranch, EntityDetail, EntityKind, EntityListItem, EntityRefBadge,
     EntityRevision, Fact, PredicateDef, PropertySummary, QuickCapturePreview, RecordFactInput,
     SearchHit, SearchHitKind, SeriesPoint, TemporalMode, TimelineEntry, TimelineFilter,
@@ -695,6 +696,213 @@ impl SeshatDb {
             predicates,
             rows,
         })
+    }
+
+    /// Returns all active objects belonging to any type in `type_ids` that relate to `day_key` (`YYYY-MM-DD`)
+    /// via either a date-typed property (or date-like text property) matching that day or a title containing
+    /// that date (`YYYY-MM-DD` / `DD.MM.YYYY`). Used for automatic Journal day-relation tabs.
+    pub fn list_day_related_entities(
+        &self,
+        day_key: &str,
+        type_ids: &[String],
+    ) -> Result<Vec<DayRelatedEntity>> {
+        let trimmed_day = day_key.trim();
+        if trimmed_day.len() != 10 || type_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Ok(target_date) = chrono::NaiveDate::parse_from_str(trimmed_day, "%Y-%m-%d") else {
+            return Ok(Vec::new());
+        };
+        let german_date = target_date.format("%d.%m.%Y").to_string();
+
+        let type_set: HashSet<&str> = type_ids
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if type_set.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Load candidate entities having at least one of the requested types
+        let placeholders = (1..=type_set.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let type_vec: Vec<String> = type_set.iter().map(|s| s.to_string()).collect();
+
+        let ent_sql = format!(
+            "SELECT DISTINCT e.id, e.title, e.icon, e.color, e.doc_json, e.updated_at
+             FROM entities e
+             JOIN entity_types et ON et.entity_id = e.id
+             WHERE e.kind = 'object' AND e.archived = 0
+               AND et.type_id IN ({placeholders})
+             ORDER BY e.updated_at DESC"
+        );
+        let mut ent_stmt = self.conn.prepare(&ent_sql)?;
+        let candidates: Vec<(String, String, String, Option<String>, String, String)> = ent_stmt
+            .query_map(rusqlite::params_from_iter(type_vec.iter()), |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(ent_stmt);
+
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let all_preds = self.list_predicates()?;
+        let pred_by_id: HashMap<&str, &PredicateDef> = all_preds
+            .iter()
+            .map(|p| (p.id.as_str(), p))
+            .collect();
+
+        let mut results: Vec<DayRelatedEntity> = Vec::new();
+
+        for (eid, title, icon, color, doc_str, updated_at) in candidates {
+            // Skip daily journal entities themselves
+            if title.trim() == trimmed_day {
+                continue;
+            }
+
+            let active_facts = self.list_active_facts_for_subject(&eid)?;
+            // Deduplicate to latest active fact per predicate
+            let mut latest_by_pred: Vec<Fact> = Vec::new();
+            let mut seen_preds: HashSet<String> = HashSet::new();
+            for f in active_facts {
+                if seen_preds.insert(f.predicate_id.clone()) {
+                    latest_by_pred.push(f);
+                }
+            }
+
+            let mut matched_pred_title: Option<String> = None;
+            let mut matched = false;
+
+            for f in &latest_by_pred {
+                let Some(pred) = pred_by_id.get(f.predicate_id.as_str()) else {
+                    continue;
+                };
+                let is_date_pred = pred.value_type == ValueType::Date
+                    || pred.slug.to_lowercase().contains("datum")
+                    || pred.slug.to_lowercase().contains("date");
+                if !is_date_pred {
+                    continue;
+                }
+                if let Some(ref txt) = f.value_text {
+                    let t = txt.trim();
+                    if t.starts_with(trimmed_day) || t.starts_with(&german_date) {
+                        matched = true;
+                        matched_pred_title = Some(pred.title.clone());
+                        break;
+                    }
+                }
+            }
+
+            if !matched && (title.contains(trimmed_day) || title.contains(&german_date)) {
+                matched = true;
+            }
+
+            if !matched {
+                continue;
+            }
+
+            let ent_types: Vec<String> = self
+                .get_types_for_entity(&eid)?
+                .into_iter()
+                .map(|t| t.id)
+                .collect();
+
+            // Build up to 5 compact property chips (preferring entity_ref / non-date / non-sensitive props)
+            let mut chips: Vec<DayEntityPropChip> = Vec::new();
+            for f in &latest_by_pred {
+                let Some(pred) = pred_by_id.get(f.predicate_id.as_str()) else {
+                    continue;
+                };
+                if pred.id == SENSITIVE_DATA_PREDICATE_ID {
+                    continue;
+                }
+                if pred.value_type == ValueType::Date {
+                    continue;
+                }
+                let (display_value, entity_ref_id) = if let Some(ref ref_id) = f.value_entity_id {
+                    if let Ok(target) = self.get_entity(ref_id) {
+                        (format!("{} {}", target.icon, target.title), Some(target.id))
+                    } else {
+                        continue;
+                    }
+                } else if let Some(n) = f.value_number {
+                    let num_str = if (n - n.round()).abs() < 1e-9 {
+                        format!("{}", n.round() as i64)
+                    } else {
+                        format!("{n:.2}")
+                    };
+                    let val = match pred.unit.as_deref().filter(|u| !u.is_empty()) {
+                        Some(u) => format!("{num_str} {u}"),
+                        None => num_str,
+                    };
+                    (val, None)
+                } else if let Some(b) = f.value_bool {
+                    (if b { "Ja".into() } else { "Nein".into() }, None)
+                } else if let Some(ref txt) = f.value_text {
+                    let t = txt.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    let short: String = t.chars().take(48).collect();
+                    (short, None)
+                } else {
+                    continue;
+                };
+
+                chips.push(DayEntityPropChip {
+                    predicate_id: pred.id.clone(),
+                    title: pred.title.clone(),
+                    icon: pred.icon.clone(),
+                    display_value,
+                    entity_ref_id,
+                });
+                if chips.len() >= 5 {
+                    break;
+                }
+            }
+
+            let doc_json: JsonValue = serde_json::from_str(&doc_str).unwrap_or_else(|_| json!({}));
+            let raw_text = extract_doc_text(&doc_json);
+            let snippet = if raw_text.chars().count() > 220 {
+                let end = raw_text
+                    .char_indices()
+                    .nth(220)
+                    .map(|(i, _)| i)
+                    .unwrap_or(raw_text.len());
+                format!("{}…", raw_text[..end].trim())
+            } else {
+                raw_text.trim().to_string()
+            };
+
+            results.push(DayRelatedEntity {
+                entity_id: eid,
+                title,
+                icon,
+                color,
+                type_ids: ent_types,
+                matched_date: trimmed_day.to_string(),
+                matched_predicate_title: matched_pred_title,
+                snippet,
+                updated_at,
+                properties: chips,
+            });
+        }
+
+        // Sort deterministically by title ascending (times like "09:15" or "WhatsApp: ..." read cleanly)
+        results.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        Ok(results)
     }
 
     pub fn list_type_badges(&self) -> Result<Vec<EntityRefBadge>> {
@@ -1639,6 +1847,13 @@ impl SeshatDb {
         })?;
 
         self.touch_entity(&input.subject_id)?;
+        if let Some(ref val_text) = fact.value_text {
+            let _ = self.relocate_embedded_object_on_date_change(
+                &input.subject_id,
+                &input.predicate_id,
+                val_text,
+            );
+        }
         Ok(fact)
     }
 
@@ -4270,6 +4485,663 @@ impl SeshatDb {
         });
         Ok(out)
     }
+
+    /// If an object that is currently embedded via `seshatEmbed` inside one or more daily journals
+    /// (`YYYY-MM-DD`) gets its primary `Datum`/`Date` property updated to another valid day,
+    /// automatically move the embed node from the old daily journal(s) to the target daily journal
+    /// (creating the target day if needed) and keep leading date prefix + Jahr/Monat in sync.
+    fn relocate_embedded_object_on_date_change(
+        &self,
+        subject_id: &str,
+        predicate_id: &str,
+        raw_value: &str,
+    ) -> Result<()> {
+        let pred = self.get_predicate(predicate_id)?;
+        if !is_primary_date_predicate(&pred) {
+            return Ok(());
+        }
+        let Some(new_date) = parse_iso_day_value(raw_value) else {
+            return Ok(());
+        };
+        let new_day_key = new_date.format("%Y-%m-%d").to_string();
+
+        let subject = self.get_entity(subject_id)?;
+        if subject.kind != EntityKind::Object || subject.archived {
+            return Ok(());
+        }
+        // Daily journals themselves have a Datum property and must not relocate.
+        if matches!(
+            parse_journal_title_span(&subject.title),
+            Some(("daily", _, _))
+        ) {
+            return Ok(());
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, doc_json
+             FROM entities
+             WHERE kind = 'object'
+               AND archived = 0
+               AND id != ?1
+               AND length(trim(title)) = 10
+               AND substr(trim(title), 5, 1) = '-'
+               AND substr(trim(title), 8, 1) = '-'
+               AND instr(doc_json, '\"seshatEmbed\"') > 0
+               AND instr(doc_json, ?1) > 0",
+        )?;
+        let candidates = stmt
+            .query_map(params![subject_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut sources: Vec<(String, String, JsonValue)> = Vec::new();
+        for (journal_id, title, doc_str) in candidates {
+            let Some(("daily", day_key, _)) = parse_journal_title_span(&title) else {
+                continue;
+            };
+            if day_key == new_day_key {
+                continue;
+            }
+            let Ok(doc_json) = serde_json::from_str::<JsonValue>(&doc_str) else {
+                continue;
+            };
+            if doc_contains_embed(&doc_json, subject_id) {
+                sources.push((journal_id, day_key, doc_json));
+            }
+        }
+
+        if sources.is_empty() {
+            return Ok(());
+        }
+
+        // 1. Update leading YYYY-MM-DD prefix in the object's title if it matched an old day
+        let mut effective_title = subject.title.clone();
+        let mut matched_old_date: Option<NaiveDate> = None;
+        for (_, old_day_key, _) in &sources {
+            if matched_old_date.is_none() {
+                matched_old_date = parse_iso_day_value(old_day_key);
+            }
+            if let Some(updated_title) =
+                replace_leading_day_prefix(&effective_title, old_day_key, &new_day_key)
+            {
+                effective_title = updated_title;
+                matched_old_date = parse_iso_day_value(old_day_key);
+                break;
+            }
+        }
+        if effective_title != subject.title {
+            self.update_entity(UpdateEntityInput {
+                id: subject.id.clone(),
+                title: Some(effective_title.clone()),
+                icon: None,
+                color: None,
+                doc_json: None,
+                archived: None,
+            })?;
+        }
+
+        // 2. Keep existing Jahr / Monat facts on the object consistent when crossing month/year
+        if let Some(old_date) = matched_old_date {
+            if old_date.year() != new_date.year() || old_date.month() != new_date.month() {
+                self.sync_object_year_month_facts(&subject.id, old_date, new_date)?;
+            }
+        }
+
+        // 3. Remove the embed from all old daily journals
+        let mut preserved_collapsed = false;
+        for (source_id, _, mut source_doc) in sources {
+            let (removed, first_collapsed) = remove_embed_from_doc(&mut source_doc, subject_id);
+            if removed > 0 {
+                if let Some(c) = first_collapsed {
+                    preserved_collapsed = c;
+                }
+                self.update_entity(UpdateEntityInput {
+                    id: source_id,
+                    title: None,
+                    icon: None,
+                    color: None,
+                    doc_json: Some(source_doc),
+                    archived: None,
+                })?;
+            }
+        }
+
+        // 4. Ensure target daily journal exists and insert (or refresh) the embed there
+        let target_journal = self.ensure_daily_journal_entity(&new_day_key, new_date)?;
+        let mut target_doc = target_journal.doc_json.clone();
+        if doc_contains_embed(&target_doc, subject_id) {
+            if update_embed_attrs_in_doc(&mut target_doc, subject_id, &effective_title, &subject.icon)
+            {
+                self.update_entity(UpdateEntityInput {
+                    id: target_journal.id,
+                    title: None,
+                    icon: None,
+                    color: None,
+                    doc_json: Some(target_doc),
+                    archived: None,
+                })?;
+            }
+        } else {
+            let embed_node = json!({
+                "type": "seshatEmbed",
+                "attrs": {
+                    "entityId": subject.id,
+                    "title": effective_title,
+                    "icon": subject.icon,
+                    "collapsed": preserved_collapsed,
+                }
+            });
+            insert_embed_into_doc(&mut target_doc, embed_node);
+            self.update_entity(UpdateEntityInput {
+                id: target_journal.id,
+                title: None,
+                icon: None,
+                color: None,
+                doc_json: Some(target_doc),
+                archived: None,
+            })?;
+        }
+
+        Ok(())
+    }
+
+    fn sync_object_year_month_facts(
+        &self,
+        subject_id: &str,
+        old_date: NaiveDate,
+        new_date: NaiveDate,
+    ) -> Result<()> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT f.predicate_id
+             FROM facts f
+             WHERE f.subject_id = ?1 AND f.retracted_at IS NULL",
+        )?;
+        let active_pred_ids: Vec<String> = stmt
+            .query_map(params![subject_id], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let observed_at = new_date
+            .and_hms_opt(12, 0, 0)
+            .map(|dt| dt.and_utc().to_rfc3339());
+
+        for pid in active_pred_ids {
+            let Ok(pred) = self.get_predicate(&pid) else {
+                continue;
+            };
+            if pred
+                .formula
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|f| !f.is_empty())
+            {
+                continue;
+            }
+            let title_key = pred.title.trim().to_lowercase();
+            let slug_key = pred.slug.trim().to_lowercase();
+
+            if old_date.year() != new_date.year()
+                && (matches!(title_key.as_str(), "jahr" | "year")
+                    || matches!(slug_key.as_str(), "jahr" | "year"))
+            {
+                match pred.value_type {
+                    ValueType::Number => {
+                        let _ = self.record_fact(RecordFactInput {
+                            subject_id: subject_id.to_string(),
+                            predicate_id: pred.id.clone(),
+                            value_number: Some(new_date.year() as f64),
+                            value_text: None,
+                            value_bool: None,
+                            value_entity_id: None,
+                            observed_at: observed_at.clone(),
+                            note: None,
+                            meta_json: None,
+                            supersedes_fact_id: None,
+                        });
+                    }
+                    ValueType::Text => {
+                        let _ = self.record_fact(RecordFactInput {
+                            subject_id: subject_id.to_string(),
+                            predicate_id: pred.id.clone(),
+                            value_number: None,
+                            value_text: Some(new_date.year().to_string()),
+                            value_bool: None,
+                            value_entity_id: None,
+                            observed_at: observed_at.clone(),
+                            note: None,
+                            meta_json: None,
+                            supersedes_fact_id: None,
+                        });
+                    }
+                    _ => {}
+                }
+            } else if old_date.month() != new_date.month()
+                && (matches!(title_key.as_str(), "monat" | "month")
+                    || matches!(slug_key.as_str(), "monat" | "month"))
+            {
+                match pred.value_type {
+                    ValueType::Number => {
+                        let _ = self.record_fact(RecordFactInput {
+                            subject_id: subject_id.to_string(),
+                            predicate_id: pred.id.clone(),
+                            value_number: Some(new_date.month() as f64),
+                            value_text: None,
+                            value_bool: None,
+                            value_entity_id: None,
+                            observed_at: observed_at.clone(),
+                            note: None,
+                            meta_json: None,
+                            supersedes_fact_id: None,
+                        });
+                    }
+                    ValueType::Text => {
+                        let _ = self.record_fact(RecordFactInput {
+                            subject_id: subject_id.to_string(),
+                            predicate_id: pred.id.clone(),
+                            value_number: None,
+                            value_text: Some(german_month_name(new_date.month()).to_string()),
+                            value_bool: None,
+                            value_entity_id: None,
+                            observed_at: observed_at.clone(),
+                            note: None,
+                            meta_json: None,
+                            supersedes_fact_id: None,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_daily_journal_entity(&self, day_key: &str, date: NaiveDate) -> Result<Entity> {
+        let existing_id: Option<(String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT id, archived FROM entities
+                 WHERE kind = 'object' AND trim(title) = ?1
+                 ORDER BY archived ASC, updated_at DESC
+                 LIMIT 1",
+                params![day_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+
+        if let Some((id, archived)) = existing_id {
+            if archived != 0 {
+                return self.set_entity_archived(&id, false);
+            }
+            return self.get_entity(&id);
+        }
+
+        let journal_type_id: String = match self
+            .conn
+            .query_row(
+                "SELECT id FROM entities
+                 WHERE kind = 'type' AND archived = 0
+                   AND lower(trim(title)) IN ('journal', 'tagebuch', 'daily journal')
+                 ORDER BY created_at ASC
+                 LIMIT 1",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            Some(id) => id,
+            None => {
+                let created_type = self.create_entity(CreateEntityInput {
+                    kind: EntityKind::Type,
+                    title: "Journal".to_string(),
+                    icon: Some("📅".to_string()),
+                    color: Some("#2563eb".to_string()),
+                    type_ids: None,
+                    doc_json: None,
+                })?;
+                created_type.id
+            }
+        };
+
+        let created = self.create_entity(CreateEntityInput {
+            kind: EntityKind::Object,
+            title: day_key.to_string(),
+            icon: Some("📅".to_string()),
+            color: None,
+            type_ids: Some(vec![journal_type_id.clone()]),
+            doc_json: Some(json!({
+                "type": "doc",
+                "content": [{ "type": "paragraph" }]
+            })),
+        })?;
+
+        // Auto-fill standard Journal properties (matching frontend autoFillJournalProperties)
+        let predicates = self.list_predicates()?;
+        let observed_at = date
+            .and_hms_opt(12, 0, 0)
+            .map(|dt| dt.and_utc().to_rfc3339());
+        let year = date.year();
+        let month = date.month();
+        let iso_week = date.iso_week().week();
+        let month_name = german_month_name(month);
+        let weekday_name = german_weekday_name(date.weekday());
+
+        for pred in predicates {
+            if pred
+                .formula
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|f| !f.is_empty())
+            {
+                continue;
+            }
+            let is_journal_default = pred
+                .default_for_type_ids
+                .iter()
+                .any(|tid| tid == &journal_type_id)
+                || pred.default_for_type_id.as_deref() == Some(journal_type_id.as_str());
+            let title_key = pred.title.trim().to_lowercase();
+            let slug_key = pred.slug.trim().to_lowercase();
+
+            let mut value_number: Option<f64> = None;
+            let mut value_text: Option<String> = None;
+
+            if matches!(title_key.as_str(), "jahr" | "year")
+                || matches!(slug_key.as_str(), "jahr" | "year")
+            {
+                match pred.value_type {
+                    ValueType::Number => value_number = Some(year as f64),
+                    ValueType::Text => value_text = Some(year.to_string()),
+                    ValueType::Date => value_text = Some(format!("{year:04}-01-01")),
+                    _ => {}
+                }
+            } else if is_journal_default
+                && (matches!(title_key.as_str(), "monat" | "month")
+                    || matches!(slug_key.as_str(), "monat" | "month"))
+            {
+                match pred.value_type {
+                    ValueType::Number => value_number = Some(month as f64),
+                    ValueType::Text => value_text = Some(month_name.to_string()),
+                    _ => {}
+                }
+            } else if is_journal_default
+                && (matches!(title_key.as_str(), "datum" | "date")
+                    || matches!(slug_key.as_str(), "datum" | "date"))
+            {
+                if matches!(pred.value_type, ValueType::Date | ValueType::Text) {
+                    value_text = Some(day_key.to_string());
+                }
+            } else if is_journal_default
+                && (matches!(title_key.as_str(), "wochentag" | "weekday")
+                    || matches!(slug_key.as_str(), "wochentag" | "weekday"))
+            {
+                if pred.value_type == ValueType::Text {
+                    value_text = Some(weekday_name.to_string());
+                }
+            } else if is_journal_default
+                && (matches!(title_key.as_str(), "kalenderwoche" | "kw")
+                    || matches!(slug_key.as_str(), "kalenderwoche" | "kw"))
+            {
+                match pred.value_type {
+                    ValueType::Number => value_number = Some(iso_week as f64),
+                    ValueType::Text => value_text = Some(format!("KW {iso_week}")),
+                    _ => {}
+                }
+            }
+
+            if value_number.is_some() || value_text.is_some() {
+                let _ = self.record_fact(RecordFactInput {
+                    subject_id: created.id.clone(),
+                    predicate_id: pred.id,
+                    value_number,
+                    value_text,
+                    value_bool: None,
+                    value_entity_id: None,
+                    observed_at: observed_at.clone(),
+                    note: None,
+                    meta_json: None,
+                    supersedes_fact_id: None,
+                });
+            }
+        }
+
+        self.get_entity(&created.id)
+    }
+}
+
+fn is_primary_date_predicate(pred: &PredicateDef) -> bool {
+    let t = pred.title.trim().to_lowercase();
+    let s = pred.slug.trim().to_lowercase();
+    matches!(t.as_str(), "datum" | "date") || matches!(s.as_str(), "datum" | "date")
+}
+
+fn parse_iso_day_value(raw: &str) -> Option<NaiveDate> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 10 {
+        return None;
+    }
+    if trimmed.len() > 10 {
+        let sep = trimmed.as_bytes()[10];
+        if sep != b'T' && sep != b' ' {
+            return None;
+        }
+    }
+    NaiveDate::parse_from_str(&trimmed[..10], "%Y-%m-%d").ok()
+}
+
+fn replace_leading_day_prefix(title: &str, old_day: &str, new_day: &str) -> Option<String> {
+    let trimmed = title.trim();
+    let rest = trimmed.strip_prefix(old_day)?;
+    if rest.is_empty()
+        || rest.starts_with(|c: char| {
+            c.is_whitespace() || matches!(c, '·' | '-' | '/' | ':' | ',')
+        })
+    {
+        Some(format!("{new_day}{rest}"))
+    } else {
+        None
+    }
+}
+
+fn german_month_name(month: u32) -> &'static str {
+    match month {
+        1 => "Januar",
+        2 => "Februar",
+        3 => "März",
+        4 => "April",
+        5 => "Mai",
+        6 => "Juni",
+        7 => "Juli",
+        8 => "August",
+        9 => "September",
+        10 => "Oktober",
+        11 => "November",
+        12 => "Dezember",
+        _ => "",
+    }
+}
+
+fn german_weekday_name(wd: Weekday) -> &'static str {
+    match wd {
+        Weekday::Mon => "Montag",
+        Weekday::Tue => "Dienstag",
+        Weekday::Wed => "Mittwoch",
+        Weekday::Thu => "Donnerstag",
+        Weekday::Fri => "Freitag",
+        Weekday::Sat => "Samstag",
+        Weekday::Sun => "Sonntag",
+    }
+}
+
+fn doc_contains_embed(node: &JsonValue, entity_id: &str) -> bool {
+    let Some(obj) = node.as_object() else {
+        return false;
+    };
+    if obj.get("type").and_then(|v| v.as_str()) == Some("seshatEmbed")
+        && obj
+            .get("attrs")
+            .and_then(|a| a.get("entityId"))
+            .and_then(|v| v.as_str())
+            == Some(entity_id)
+    {
+        return true;
+    }
+    if let Some(children) = obj.get("content").and_then(|v| v.as_array()) {
+        return children.iter().any(|c| doc_contains_embed(c, entity_id));
+    }
+    false
+}
+
+fn remove_embed_from_doc(node: &mut JsonValue, entity_id: &str) -> (usize, Option<bool>) {
+    let Some(obj) = node.as_object_mut() else {
+        return (0, None);
+    };
+    let node_type = obj
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let Some(children) = obj.get_mut("content").and_then(|v| v.as_array_mut()) else {
+        return (0, None);
+    };
+
+    let mut removed = 0usize;
+    let mut first_collapsed: Option<bool> = None;
+    let mut kept = Vec::with_capacity(children.len());
+
+    for mut child in children.drain(..) {
+        let is_match = child.get("type").and_then(|v| v.as_str()) == Some("seshatEmbed")
+            && child
+                .get("attrs")
+                .and_then(|a| a.get("entityId"))
+                .and_then(|v| v.as_str())
+                == Some(entity_id);
+        if is_match {
+            if first_collapsed.is_none() {
+                first_collapsed = Some(
+                    child
+                        .get("attrs")
+                        .and_then(|a| a.get("collapsed"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                );
+            }
+            removed += 1;
+        } else {
+            let (sub_removed, sub_collapsed) = remove_embed_from_doc(&mut child, entity_id);
+            removed += sub_removed;
+            if first_collapsed.is_none() {
+                first_collapsed = sub_collapsed;
+            }
+            kept.push(child);
+        }
+    }
+
+    if kept.is_empty()
+        && matches!(
+            node_type.as_str(),
+            "doc"
+                | "blockquote"
+                | "seshatToggle"
+                | "seshatCallout"
+                | "listItem"
+                | "taskItem"
+                | "tableCell"
+                | "tableHeader"
+        )
+    {
+        kept.push(json!({ "type": "paragraph" }));
+    }
+
+    *children = kept;
+    (removed, first_collapsed)
+}
+
+fn update_embed_attrs_in_doc(
+    node: &mut JsonValue,
+    entity_id: &str,
+    title: &str,
+    icon: &str,
+) -> bool {
+    let Some(obj) = node.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    if obj.get("type").and_then(|v| v.as_str()) == Some("seshatEmbed") {
+        if let Some(attrs) = obj.get_mut("attrs").and_then(|a| a.as_object_mut()) {
+            if attrs.get("entityId").and_then(|v| v.as_str()) == Some(entity_id) {
+                if attrs.get("title").and_then(|v| v.as_str()) != Some(title) {
+                    attrs.insert("title".to_string(), json!(title));
+                    changed = true;
+                }
+                if attrs.get("icon").and_then(|v| v.as_str()) != Some(icon) {
+                    attrs.insert("icon".to_string(), json!(icon));
+                    changed = true;
+                }
+            }
+        }
+    }
+    if let Some(children) = obj.get_mut("content").and_then(|v| v.as_array_mut()) {
+        for child in children {
+            if update_embed_attrs_in_doc(child, entity_id, title, icon) {
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn is_empty_paragraph(node: &JsonValue) -> bool {
+    let Some(obj) = node.as_object() else {
+        return false;
+    };
+    if obj.get("type").and_then(|v| v.as_str()) != Some("paragraph") {
+        return false;
+    }
+    match obj.get("content") {
+        None => true,
+        Some(JsonValue::Array(arr)) => arr.iter().all(|c| {
+            c.get("type").and_then(|v| v.as_str()) == Some("text")
+                && c.get("text")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(true)
+        }),
+        _ => false,
+    }
+}
+
+fn insert_embed_into_doc(doc: &mut JsonValue, embed_node: JsonValue) {
+    if !doc.is_object() {
+        *doc = json!({ "type": "doc", "content": [] });
+    }
+    let obj = doc.as_object_mut().expect("doc is object");
+    obj.entry("type".to_string())
+        .or_insert_with(|| json!("doc"));
+    let content = obj
+        .entry("content".to_string())
+        .or_insert_with(|| json!([]));
+    if !content.is_array() {
+        *content = json!([]);
+    }
+    let arr = content.as_array_mut().expect("content is array");
+
+    if arr.iter().all(is_empty_paragraph) {
+        arr.clear();
+        arr.push(embed_node);
+        arr.push(json!({ "type": "paragraph" }));
+    } else if arr.last().is_some_and(is_empty_paragraph) {
+        let insert_idx = arr.len() - 1;
+        arr.insert(insert_idx, embed_node);
+    } else {
+        arr.push(embed_node);
+        arr.push(json!({ "type": "paragraph" }));
+    }
 }
 
 fn parse_journal_title_span(title: &str) -> Option<(&'static str, String, String)> {
@@ -5672,5 +6544,310 @@ mod tests {
             .and_then(|p| p.latest_fact.as_ref())
             .and_then(|f| f.value_number);
         assert_eq!(age_b, Some(age_num));
+    }
+
+    #[test]
+    fn embedded_object_relocates_between_daily_journals_on_date_change() {
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        let dev_b = SeshatDb::open_in_memory().unwrap();
+
+        let t_journal = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Type,
+                title: "Journal".into(),
+                icon: Some("📅".into()),
+                color: Some("#2563eb".into()),
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+        let t_comm = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Type,
+                title: "Kommunikation".into(),
+                icon: Some("💬".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+
+        let p_datum = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Datum".into(),
+                slug: Some("datum".into()),
+                icon: Some("📅".into()),
+                color: None,
+                value_type: ValueType::Date,
+                temporal_mode: TemporalMode::Fixed,
+                unit: None,
+                default_for_type_id: Some(t_comm.id.clone()),
+                default_for_type_ids: Some(vec![t_comm.id.clone(), t_journal.id.clone()]),
+                target_type_id: None,
+                formula: None,
+            })
+            .unwrap();
+        let p_jahr = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Jahr".into(),
+                slug: Some("jahr".into()),
+                icon: Some("🗓️".into()),
+                color: None,
+                value_type: ValueType::Number,
+                temporal_mode: TemporalMode::Fixed,
+                unit: None,
+                default_for_type_id: Some(t_comm.id.clone()),
+                default_for_type_ids: Some(vec![t_comm.id.clone(), t_journal.id.clone()]),
+                target_type_id: None,
+                formula: None,
+            })
+            .unwrap();
+        let p_monat = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Monat".into(),
+                slug: Some("monat".into()),
+                icon: Some("📆".into()),
+                color: None,
+                value_type: ValueType::Text,
+                temporal_mode: TemporalMode::Fixed,
+                unit: None,
+                default_for_type_id: Some(t_comm.id.clone()),
+                default_for_type_ids: Some(vec![t_comm.id.clone(), t_journal.id.clone()]),
+                target_type_id: None,
+                formula: None,
+            })
+            .unwrap();
+        let p_birthday = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Geburtsdatum".into(),
+                slug: Some("geburtsdatum".into()),
+                icon: Some("🎂".into()),
+                color: None,
+                value_type: ValueType::Date,
+                temporal_mode: TemporalMode::Fixed,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                formula: None,
+            })
+            .unwrap();
+
+        // Create communication object for 2026-12-28
+        let comm = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "2026-12-28 · an Serhii".into(),
+                icon: Some("💬".into()),
+                color: None,
+                type_ids: Some(vec![t_comm.id.clone()]),
+                doc_json: Some(json!({
+                    "type": "doc",
+                    "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Hallo!" }] }]
+                })),
+            })
+            .unwrap();
+        dev_a
+            .record_fact(RecordFactInput {
+                subject_id: comm.id.clone(),
+                predicate_id: p_datum.id.clone(),
+                value_number: None,
+                value_text: Some("2026-12-28".into()),
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: None,
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+        dev_a
+            .record_fact(RecordFactInput {
+                subject_id: comm.id.clone(),
+                predicate_id: p_jahr.id.clone(),
+                value_number: Some(2026.0),
+                value_text: None,
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: None,
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+        dev_a
+            .record_fact(RecordFactInput {
+                subject_id: comm.id.clone(),
+                predicate_id: p_monat.id.clone(),
+                value_number: None,
+                value_text: Some("Dezember".into()),
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: None,
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+
+        // Embed communication into 2026-12-28 daily journal
+        let day_old = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "2026-12-28".into(),
+                icon: Some("📅".into()),
+                color: None,
+                type_ids: Some(vec![t_journal.id.clone()]),
+                doc_json: Some(json!({
+                    "type": "doc",
+                    "content": [
+                        { "type": "paragraph", "content": [{ "type": "text", "text": "Tagesnotiz" }] },
+                        {
+                            "type": "seshatEmbed",
+                            "attrs": {
+                                "entityId": comm.id,
+                                "title": "2026-12-28 · an Serhii",
+                                "icon": "💬",
+                                "collapsed": true
+                            }
+                        },
+                        { "type": "paragraph" }
+                    ]
+                })),
+            })
+            .unwrap();
+
+        // Unrelated date predicate (Geburtsdatum) must NOT move the embed
+        dev_a
+            .record_fact(RecordFactInput {
+                subject_id: comm.id.clone(),
+                predicate_id: p_birthday.id.clone(),
+                value_number: None,
+                value_text: Some("1990-05-01".into()),
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: None,
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+        assert!(doc_contains_embed(&dev_a.get_entity(&day_old.id).unwrap().doc_json, &comm.id));
+
+        // 1. Change Datum to 2027-01-03 (brand-new day across year & month boundary!)
+        dev_a
+            .record_fact(RecordFactInput {
+                subject_id: comm.id.clone(),
+                predicate_id: p_datum.id.clone(),
+                value_number: None,
+                value_text: Some("2027-01-03".into()),
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: None,
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+
+        // Old journal no longer contains embed, keeps its other text
+        let day_old_after = dev_a.get_entity(&day_old.id).unwrap();
+        assert!(!doc_contains_embed(&day_old_after.doc_json, &comm.id));
+        assert!(extract_doc_text(&day_old_after.doc_json).contains("Tagesnotiz"));
+
+        // Target journal 2027-01-03 was auto-created and now embeds comm with preserved collapsed=true
+        let journals_2027 = dev_a.list_journal_notes("2027-01-01", "2027-01-05").unwrap();
+        let day_new = journals_2027
+            .iter()
+            .find(|j| j.day_key == "2027-01-03")
+            .expect("2027-01-03 journal auto-created");
+        assert!(doc_contains_embed(&day_new.doc_json, &comm.id));
+        let first_block = &day_new.doc_json["content"][0];
+        assert_eq!(first_block["type"], "seshatEmbed");
+        assert_eq!(first_block["attrs"]["collapsed"], true);
+        assert_eq!(first_block["attrs"]["title"], "2027-01-03 · an Serhii");
+
+        // Subject title, Jahr, and Monat were updated in lockstep
+        let comm_after = dev_a.get_entity_detail(&comm.id).unwrap();
+        assert_eq!(comm_after.entity.title, "2027-01-03 · an Serhii");
+        let jahr_val = comm_after
+            .properties
+            .iter()
+            .find(|p| p.predicate.id == p_jahr.id)
+            .and_then(|p| p.latest_fact.as_ref())
+            .and_then(|f| f.value_number);
+        assert_eq!(jahr_val, Some(2027.0));
+        let monat_val = comm_after
+            .properties
+            .iter()
+            .find(|p| p.predicate.id == p_monat.id)
+            .and_then(|p| p.latest_fact.as_ref())
+            .and_then(|f| f.value_text.as_deref());
+        assert_eq!(monat_val, Some("Januar"));
+
+        // 2. Move back to existing 2026-12-28 journal (must append before trailing empty paragraph)
+        dev_a
+            .record_fact(RecordFactInput {
+                subject_id: comm.id.clone(),
+                predicate_id: p_datum.id.clone(),
+                value_number: None,
+                value_text: Some("2026-12-28".into()),
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: None,
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+        assert!(!doc_contains_embed(
+            &dev_a.get_entity(&day_new.entity_id).unwrap().doc_json,
+            &comm.id
+        ));
+        let day_old_again = dev_a.get_entity(&day_old.id).unwrap();
+        assert!(doc_contains_embed(&day_old_again.doc_json, &comm.id));
+        assert_eq!(dev_a.get_entity(&comm.id).unwrap().title, "2026-12-28 · an Serhii");
+
+        // 3. Non-embedded object date change must NOT create a daily journal
+        let standalone = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Standalone Notiz".into(),
+                icon: Some("📄".into()),
+                color: None,
+                type_ids: Some(vec![t_comm.id.clone()]),
+                doc_json: None,
+            })
+            .unwrap();
+        dev_a
+            .record_fact(RecordFactInput {
+                subject_id: standalone.id.clone(),
+                predicate_id: p_datum.id.clone(),
+                value_number: None,
+                value_text: Some("2028-06-15".into()),
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: None,
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+        assert!(dev_a
+            .list_journal_notes("2028-06-14", "2028-06-16")
+            .unwrap()
+            .is_empty());
+
+        // 4. Sync ops replicate the relocated embeds cleanly to another device
+        let ops = dev_a.pending_sync_ops(500).unwrap();
+        dev_b.apply_remote_ops(&ops).unwrap();
+        assert!(doc_contains_embed(
+            &dev_b.get_entity(&day_old.id).unwrap().doc_json,
+            &comm.id
+        ));
+        assert!(!doc_contains_embed(
+            &dev_b.get_entity(&day_new.entity_id).unwrap().doc_json,
+            &comm.id
+        ));
     }
 }

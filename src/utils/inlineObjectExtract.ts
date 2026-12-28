@@ -7,6 +7,7 @@ import type {
   PredicateDef,
   ValueType,
 } from "../types";
+import { resolveWorkspaceModel } from "./workspaceModel";
 
 export interface ParsedInlineObjectSpec {
   typeBadge: EntityRefBadge;
@@ -37,35 +38,55 @@ export function extractDayKeyFromTitle(title?: string | null): string | null {
   return ISO_DAY_RE.test(trimmed) ? trimmed : null;
 }
 
-function isCommunicationType(typeBadge: EntityRefBadge): boolean {
+function isCommunicationType(typeBadge: EntityRefBadge, commTypeId?: string): boolean {
+  if (commTypeId && typeBadge.id === commTypeId) return true;
   const low = typeBadge.title.trim().toLowerCase();
   return low === "kommunikation" || low === "communication" || low === "nachricht";
 }
 
-function findBestEntityMatch(
+function isContactEntity(entity: EntityListItem, contactTypeIds: string[]): boolean {
+  if (contactTypeIds.length > 0) {
+    return entity.types.some((t) => contactTypeIds.includes(t.id));
+  }
+  return entity.types.some((t) => {
+    const tl = t.title.trim().toLowerCase();
+    return (
+      tl === "person" ||
+      tl === "kontakt" ||
+      tl === "contact" ||
+      tl === "firma" ||
+      tl === "unternehmen" ||
+      tl === "company" ||
+      tl === "arzt" ||
+      tl === "tierarzt" ||
+      tl === "verkäufer" ||
+      tl === "verkaeufer"
+    );
+  });
+}
+
+function findBestContactMatch(
   rawName: string,
   allEntities: EntityListItem[],
+  contactTypeIds: string[],
 ): EntityListItem | null {
   const clean = rawName.trim().replace(/^@+/, "").trim();
   if (!clean) return null;
   const low = clean.toLowerCase();
 
-  // Exclude daily journals (YYYY-MM-DD) from contact matching
-  const candidates = allEntities.filter((e) => !ISO_DAY_RE.test(e.title.trim()));
+  // Strictly match ONLY entities carrying one of the configured contact-capable types
+  // (e.g. Person, Firma, Arzt) — never fall back to arbitrary unrelated objects!
+  const candidates = allEntities.filter(
+    (e) => !ISO_DAY_RE.test(e.title.trim()) && isContactEntity(e, contactTypeIds),
+  );
+  if (candidates.length === 0) return null;
 
   const exact = candidates.find((e) => e.title.trim().toLowerCase() === low);
   if (exact) return exact;
 
-  // Prefer Person / Kontakt / Firma types on prefix/substring match
-  const isPersonLike = (e: EntityListItem) =>
-    e.types.some((t) => {
-      const tl = t.title.toLowerCase();
-      return tl.includes("person") || tl.includes("kontakt") || tl.includes("firma") || tl.includes("arzt");
-    });
-
   const prefixMatches = candidates.filter((e) => e.title.trim().toLowerCase().startsWith(low));
   if (prefixMatches.length > 0) {
-    return prefixMatches.find(isPersonLike) ?? prefixMatches[0];
+    return prefixMatches[0];
   }
 
   const wordMatches = candidates.filter((e) =>
@@ -76,7 +97,7 @@ function findBestEntityMatch(
       .some((w) => w === low),
   );
   if (wordMatches.length > 0) {
-    return wordMatches.find(isPersonLike) ?? wordMatches[0];
+    return wordMatches[0];
   }
 
   return null;
@@ -85,8 +106,9 @@ function findBestEntityMatch(
 export function parseInlineObjectSpec(
   rawHeader: string,
   typeBadge: EntityRefBadge,
-  opts: { allEntities: EntityListItem[]; dayKey?: string | null },
+  opts: { allEntities: EntityListItem[]; allTypes?: EntityRefBadge[]; dayKey?: string | null },
 ): ParsedInlineObjectSpec {
+  const model = resolveWorkspaceModel(opts.allTypes ?? []);
   const dayKey = opts.dayKey && ISO_DAY_RE.test(opts.dayKey) ? opts.dayKey : null;
   let working = rawHeader.trim();
 
@@ -118,12 +140,12 @@ export function parseInlineObjectSpec(
   let contactEntity: EntityListItem | null = null;
   let title = working || rawHeader.trim();
 
-  if (isCommunicationType(typeBadge)) {
+  if (isCommunicationType(typeBadge, model.communicationTypeId)) {
     const dirMatch = /^(an|von)\s+(.+)$/i.exec(working);
     if (dirMatch) {
       direction = dirMatch[1].toLowerCase() as "an" | "von";
       const contactPart = dirMatch[2].trim();
-      contactEntity = findBestEntityMatch(contactPart, opts.allEntities);
+      contactEntity = findBestContactMatch(contactPart, opts.allEntities, model.contactTypeIds);
       const contactLabel = contactEntity ? contactEntity.title : contactPart.replace(/^@+/, "");
       const prefix = dayKey
         ? time
@@ -135,9 +157,9 @@ export function parseInlineObjectSpec(
       // Check for @Mention even without an/von
       const atMatch = /@([^\s,;]+)/.exec(working);
       if (atMatch) {
-        contactEntity = findBestEntityMatch(atMatch[1], opts.allEntities);
+        contactEntity = findBestContactMatch(atMatch[1], opts.allEntities, model.contactTypeIds);
       } else if (working) {
-        contactEntity = findBestEntityMatch(working, opts.allEntities);
+        contactEntity = findBestContactMatch(working, opts.allEntities, model.contactTypeIds);
       }
       const prefix = dayKey
         ? time
@@ -147,10 +169,10 @@ export function parseInlineObjectSpec(
       title = prefix ? `${prefix} · ${working || typeBadge.title}` : working || typeBadge.title;
     }
   } else {
-    // Generalized for any type: match @Entity mentions cleanly
+    // Generalized for any type: match @Contact mentions strictly against contact-capable types
     const atMatch = /@([^\s,;]+)/.exec(working);
     if (atMatch) {
-      contactEntity = findBestEntityMatch(atMatch[1], opts.allEntities);
+      contactEntity = findBestContactMatch(atMatch[1], opts.allEntities, model.contactTypeIds);
     }
     if (!title) {
       title = dayKey ? `${dayKey} · ${typeBadge.title}` : typeBadge.title;

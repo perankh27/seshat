@@ -21,6 +21,7 @@ import { HistoryDialog, type VisitHistoryEntry } from "./components/HistoryDialo
 import { ImportAnytypeDialog } from "./components/ImportAnytypeDialog";
 import { ImportBankDialog } from "./components/ImportBankDialog";
 import { ImportObsidianDialog } from "./components/ImportObsidianDialog";
+import { ImportWhatsappDialog } from "./components/ImportWhatsappDialog";
 import { JournalStreamView } from "./components/JournalStreamView";
 import { MenuBar } from "./components/MenuBar";
 import { MobileNav } from "./components/MobileNav";
@@ -43,6 +44,7 @@ import {
 } from "./components/UpdateDialog";
 import { WebLoginScreen } from "./components/WebLoginScreen";
 import { toLocalDayKey } from "./utils/format";
+import { saveCachedWorkspaceModel } from "./utils/workspaceModel";
 import {
   EDITOR_SHORTCUT_ACTION_IDS,
   loadShortcutMap,
@@ -327,6 +329,7 @@ export function App() {
   const [importOpen, setImportOpen] = useState(false);
   const [importObsidianOpen, setImportObsidianOpen] = useState(false);
   const [importBankOpen, setImportBankOpen] = useState(false);
+  const [importWhatsappOpen, setImportWhatsappOpen] = useState(false);
   const [carddavSyncOpen, setCarddavSyncOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -954,6 +957,24 @@ export function App() {
       });
     }, 1200);
   }, [isDesktop, syncStatus]);
+
+  // Hydrate cached workspace metamodel (Journal tabs, Contact types, etc.) from server settings on startup
+  useEffect(() => {
+    if (!webAuthed) return;
+    api
+      .getServerSettings()
+      .then((s) => {
+        if (s.workspaceModel) {
+          saveCachedWorkspaceModel(
+            s.workspaceModel,
+            (s.workspaceModel.journalTabTypeIds?.length ?? 0) > 0,
+          );
+        }
+      })
+      .catch(() => {
+        // Offline or server not configured yet -> keep local cache / smart defaults
+      });
+  }, [webAuthed]);
 
   // Listen for live sync updates pushed from other devices via WebSocket
   useEffect(() => {
@@ -1804,6 +1825,7 @@ export function App() {
         onOpenImport={isDesktop ? () => setImportOpen(true) : undefined}
         onOpenImportObsidian={isDesktop ? () => setImportObsidianOpen(true) : undefined}
         onOpenImportBank={() => setImportBankOpen(true)}
+        onOpenImportWhatsapp={() => setImportWhatsappOpen(true)}
         onOpenCarddavSync={() => setCarddavSyncOpen(true)}
         onTriggerSync={
           isDesktop
@@ -2009,6 +2031,10 @@ export function App() {
                 loadSyncStatus().catch(() => {});
                 scheduleAutoSync();
               }}
+              onEmbeddedObjectRelocated={() => {
+                reloadAll().catch(() => {});
+                scheduleAutoSync();
+              }}
               onEnsureJournalDay={ensureJournalDay}
               onSaveEntityDoc={async (entityId, docJson) => {
                 await api.updateEntity({ id: entityId, docJson });
@@ -2068,6 +2094,10 @@ export function App() {
             onWorkspaceMutated={() => {
               loadWorkspace(false).catch(() => {});
               loadSyncStatus().catch(() => {});
+              scheduleAutoSync();
+            }}
+            onEmbeddedObjectRelocated={() => {
+              reloadAll().catch(() => {});
               scheduleAutoSync();
             }}
             onOpenQuickCaptureForEntity={(prefill, onCommit) => {
@@ -2252,6 +2282,10 @@ export function App() {
                       loadSyncStatus().catch(() => {});
                       scheduleAutoSync();
                     }}
+                    onEmbeddedObjectRelocated={() => {
+                      reloadAll().catch(() => {});
+                      scheduleAutoSync();
+                    }}
                     onEnsureJournalDay={ensureJournalDay}
                     onSaveEntityDoc={async (entityId, docJson) => {
                       await api.updateEntity({ id: entityId, docJson });
@@ -2318,6 +2352,10 @@ export function App() {
                     onWorkspaceMutated={() => {
                       loadWorkspace(false).catch(() => {});
                       loadSyncStatus().catch(() => {});
+                      scheduleAutoSync();
+                    }}
+                    onEmbeddedObjectRelocated={() => {
+                      reloadAll().catch(() => {});
                       scheduleAutoSync();
                     }}
                     onOpenQuickCaptureForEntity={(prefill, onCommit) => {
@@ -2520,6 +2558,18 @@ export function App() {
         onOpenAccount={(entityId) => openInTab({ view: "entity", entityId })}
       />
 
+      <ImportWhatsappDialog
+        open={importWhatsappOpen}
+        types={overview?.types ?? []}
+        entities={overview?.entities ?? []}
+        onClose={() => setImportWhatsappOpen(false)}
+        onImported={async () => {
+          await reloadAll();
+          scheduleAutoSync();
+        }}
+        onSelectEntity={(entityId) => openInTab({ view: "entity", entityId })}
+      />
+
       <CarddavSyncDialog
         open={carddavSyncOpen}
         onClose={() => setCarddavSyncOpen(false)}
@@ -2612,6 +2662,7 @@ export function App() {
 
       <SettingsDialog
         open={settingsOpen}
+        types={overview?.types ?? []}
         onClose={() => setSettingsOpen(false)}
         onSaved={() => {
           loadSyncStatus();

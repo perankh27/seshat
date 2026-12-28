@@ -525,3 +525,28 @@ pub struct JournalNoteEntry {
     pub attachment_count: i64,
     pub updated_at: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DayEntityPropChip {
+    pub predicate_id: String,
+    pub title: String,
+    pub icon: String,
+    pub display_value: String,
+    pub entity_ref_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DayRelatedEntity {
+    pub entity_id: String,
+    pub title: String,
+    pub icon: String,
+    pub color: Option<String>,
+    pub type_ids: Vec<String>,
+    pub matched_date: String,
+    pub matched_predicate_title: Option<String>,
+    pub snippet: String,
+    pub updated_at: String,
+    pub properties: Vec<DayEntityPropChip>,
+}

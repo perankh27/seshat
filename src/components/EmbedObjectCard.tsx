@@ -35,6 +35,16 @@ interface EmbedObjectCardProps {
   onDeleteEmbed: () => void;
   onSelectEntity?: (entityId: string) => void;
   onMutated?: () => void;
+  onFlushHostSave?: () => Promise<void>;
+  onRelocated?: (newDayKey: string) => void;
+}
+
+const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function isPrimaryDatePredicate(prop: EntityDetail["properties"][number]): boolean {
+  const title = prop.predicate.title.trim().toLowerCase();
+  const slug = prop.predicate.slug.trim().toLowerCase();
+  return title === "datum" || title === "date" || slug === "datum" || slug === "date";
 }
 
 function formatPropChipValue(
@@ -227,17 +237,24 @@ export function EmbedObjectCard({
   onDeleteEmbed,
   onSelectEntity,
   onMutated,
+  onFlushHostSave,
+  onRelocated,
 }: EmbedObjectCardProps) {
   const { tx } = useI18n();
   const [detail, setDetail] = useState<EntityDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving">("saved");
+  const [editingDatePredId, setEditingDatePredId] = useState<string | null>(null);
+  const [dateDraft, setDateDraft] = useState("");
+  const [savingDate, setSavingDate] = useState(false);
+
+  const entitySummaryUpdatedAt = allEntities.find((e) => e.id === entityId)?.updatedAt ?? "";
 
   useEffect(() => {
     if (!entityId) return;
     let cancelled = false;
-    setLoading(true);
+    setLoading((prev) => (detail?.entity.id === entityId ? prev : true));
     setNotFound(false);
     api
       .getEntityDetail(entityId)
@@ -253,7 +270,7 @@ export function EmbedObjectCard({
     return () => {
       cancelled = true;
     };
-  }, [entityId]);
+  }, [entityId, entitySummaryUpdatedAt]);
 
   const title = detail?.entity.title ?? fallbackTitle;
   const icon = detail?.entity.icon ?? fallbackIcon;
@@ -269,12 +286,47 @@ export function EmbedObjectCard({
       id: p.predicate.id,
       title: p.predicate.title,
       icon: p.predicate.icon,
+      isDateProp: isPrimaryDatePredicate(p),
       val: formatPropChipValue(p, allEntities),
     }))
-    .filter((x): x is { id: string; title: string; icon: string; val: { text: string; refEntityId?: string } } =>
-      Boolean(x.val),
+    .filter(
+      (
+        x,
+      ): x is {
+        id: string;
+        title: string;
+        icon: string;
+        isDateProp: boolean;
+        val: { text: string; refEntityId?: string };
+      } => Boolean(x.val),
     )
     .slice(0, 6);
+
+  const commitInlineDate = async (predId: string, currentVal: string, nextVal: string) => {
+    const trimmed = nextVal.trim();
+    setEditingDatePredId(null);
+    if (!trimmed || !ISO_DAY_RE.test(trimmed) || trimmed === currentVal.trim()) return;
+    setSavingDate(true);
+    try {
+      await onFlushHostSave?.();
+      await api.recordFact({
+        subjectId: entityId,
+        predicateId: predId,
+        valueText: trimmed,
+      });
+      const updated = await api.getEntityDetail(entityId);
+      setDetail(updated);
+      if (onRelocated) {
+        onRelocated(trimmed);
+      } else {
+        onMutated?.();
+      }
+    } catch {
+      // keep previous value on error
+    } finally {
+      setSavingDate(false);
+    }
+  };
 
   return (
     <div
@@ -353,6 +405,58 @@ export function EmbedObjectCard({
                 <span className="editor-embed-prop-key">{p.title}:</span>
                 <span>{p.val.text}</span>
               </button>
+            ) : p.isDateProp ? (
+              editingDatePredId === p.id ? (
+                <span
+                  key={p.id}
+                  className="editor-embed-prop-chip editor-embed-prop-date-editing"
+                  onKeyDown={(e) => e.stopPropagation()}
+                >
+                  <span className="editor-embed-prop-key">{p.title}:</span>
+                  <input
+                    type="date"
+                    className="editor-embed-date-input"
+                    value={dateDraft}
+                    autoFocus
+                    disabled={savingDate}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setDateDraft(next);
+                      if (ISO_DAY_RE.test(next) && next !== p.val.text.slice(0, 10)) {
+                        void commitInlineDate(p.id, p.val.text.slice(0, 10), next);
+                      }
+                    }}
+                    onBlur={() => setEditingDatePredId(null)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        setEditingDatePredId(null);
+                      } else if (e.key === "Enter") {
+                        e.preventDefault();
+                        void commitInlineDate(p.id, p.val.text.slice(0, 10), dateDraft);
+                      }
+                    }}
+                  />
+                </span>
+              ) : (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="editor-embed-prop-chip editor-embed-prop-date"
+                  disabled={savingDate}
+                  onClick={() => {
+                    setDateDraft(p.val.text.slice(0, 10));
+                    setEditingDatePredId(p.id);
+                  }}
+                  title={tx(
+                    `${p.title}: ${p.val.text} · Klicken zum Verschieben auf einen anderen Tag`,
+                    `${p.title}: ${p.val.text} · Click to move to another day`,
+                  )}
+                >
+                  <span className="editor-embed-prop-key">{p.title}:</span>
+                  <span>{p.val.text}</span>
+                </button>
+              )
             ) : (
               <span key={p.id} className="editor-embed-prop-chip" title={`${p.title}: ${p.val.text}`}>
                 <span className="editor-embed-prop-key">{p.title}:</span>

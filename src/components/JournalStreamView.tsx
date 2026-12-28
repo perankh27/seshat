@@ -117,6 +117,7 @@ interface JournalStreamViewProps {
   findInNoteTick?: number;
   onSelectEntity: (entityId: string) => void;
   onWorkspaceMutated?: () => void;
+  onEmbeddedObjectRelocated?: (newDayKey: string) => void;
   onEnsureJournalDay: (dayKey: string) => Promise<Entity | null>;
   onSaveEntityDoc: (entityId: string, docJson: Record<string, unknown>) => Promise<void>;
   onRevisionRestored?: (entity: Entity) => Promise<void>;
@@ -141,6 +142,7 @@ export function JournalStreamView({
   findInNoteTick = 0,
   onSelectEntity,
   onWorkspaceMutated,
+  onEmbeddedObjectRelocated,
   onEnsureJournalDay,
   onSaveEntityDoc,
   onRevisionRestored,
@@ -225,8 +227,10 @@ export function JournalStreamView({
     [getScrollContainer],
   );
 
+  const lastDailyRefreshTickRef = useRef(dailyRefreshTick);
+
   const loadNotes = useCallback(
-    async (isOlderLoad = false) => {
+    async (isOlderLoad = false, forceAcceptActiveDoc = false) => {
       const fromKey = toLocalDayKey(addDays(new Date(), -daysBack));
       const toKey = toLocalDayKey(addDays(new Date(), 7));
       if (isOlderLoad) {
@@ -237,18 +241,23 @@ export function JournalStreamView({
       try {
         const res = await api.listJournalNotes(fromKey, toKey);
         hasLoadedOnceRef.current = true;
+        if (forceAcceptActiveDoc) {
+          localSavedDocsRef.current.clear();
+        }
         const now = Date.now();
         setNotes((prev) => {
           const prevById = new Map(prev.map((p) => [p.entityId, p]));
           return res.map((incoming) => {
-            const localSaved = localSavedDocsRef.current.get(incoming.entityId);
-            if (localSaved && now - localSaved.savedAt < 6000) {
-              return { ...incoming, docJson: localSaved.docJson };
-            }
-            if (activeEntityIdRef.current === incoming.entityId) {
-              const existing = prevById.get(incoming.entityId);
-              if (existing) {
-                return { ...incoming, docJson: existing.docJson };
+            if (!forceAcceptActiveDoc) {
+              const localSaved = localSavedDocsRef.current.get(incoming.entityId);
+              if (localSaved && now - localSaved.savedAt < 6000) {
+                return { ...incoming, docJson: localSaved.docJson };
+              }
+              if (activeEntityIdRef.current === incoming.entityId) {
+                const existing = prevById.get(incoming.entityId);
+                if (existing) {
+                  return { ...incoming, docJson: existing.docJson };
+                }
               }
             }
             return incoming;
@@ -265,7 +274,9 @@ export function JournalStreamView({
   );
 
   useEffect(() => {
-    loadNotes(pendingScrollPreserveRef.current !== null);
+    const isExternalRefresh = dailyRefreshTick !== lastDailyRefreshTickRef.current;
+    lastDailyRefreshTickRef.current = dailyRefreshTick;
+    loadNotes(pendingScrollPreserveRef.current !== null, isExternalRefresh);
   }, [loadNotes, dailyRefreshTick]);
 
   // Separate daily entries (editable in stream) and monthly reference links (if any)
@@ -941,6 +952,7 @@ export function JournalStreamView({
                         className="journal-stream-editor"
                         onSaveDoc={(doc) => handleSaveDayDoc(entry.entityId, doc)}
                         onEmbeddedObjectMutated={onWorkspaceMutated}
+                        onEmbeddedObjectRelocated={onEmbeddedObjectRelocated}
                         insertImageRef={insertActiveImageRef}
                         flushSaveRef={flushActiveSaveRef}
                         externalDocOverride={docOverrides[entry.entityId] ?? null}
