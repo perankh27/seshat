@@ -2546,6 +2546,12 @@ export function App() {
           .filter((id): id is string => Boolean(id))}
         onClose={() => setSearchOpen(false)}
         onSelectEntity={(id) => openInTab({ view: "entity", entityId: id })}
+        onCreateObject={(title, typeId) => {
+          setNewDialogInitialTitle(title);
+          setNewDialogTypeIds(typeId ? [typeId] : []);
+          setNewDialogPrioritizedTypeIds([]);
+          setNewDialogKind("object");
+        }}
       />
 
       <HistoryDialog

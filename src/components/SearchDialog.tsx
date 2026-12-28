@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Clock, FileText, Paperclip, Search, Star, X, Zap } from "lucide-react";
+import { Clock, FileText, Paperclip, Plus, Search, Star, X, Zap } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import type { EntityListItem, EntityRefBadge, SearchHit } from "../types";
@@ -14,6 +14,7 @@ interface SearchDialogProps {
   recentEntityIds?: string[];
   onClose: () => void;
   onSelectEntity: (entityId: string) => void;
+  onCreateObject?: (title: string, typeId?: string) => void;
 }
 
 type SearchTab = "entities" | "facts" | "attachments";
@@ -28,6 +29,7 @@ export function SearchDialog({
   recentEntityIds = [],
   onClose,
   onSelectEntity,
+  onCreateObject,
 }: SearchDialogProps) {
   const { tx } = useI18n();
   const [query, setQuery] = useState("");
@@ -97,8 +99,8 @@ export function SearchDialog({
   }, [types, typeCounts, selectedTypeId]);
 
   const selectedType = useMemo(
-    () => rankedTypes.find((t) => t.id === selectedTypeId) ?? null,
-    [rankedTypes, selectedTypeId],
+    () => types.find((t) => t.id === selectedTypeId) ?? null,
+    [types, selectedTypeId],
   );
 
   const quickTypes = useMemo(() => {
@@ -110,13 +112,19 @@ export function SearchDialog({
   }, [rankedTypes, selectedType]);
 
   const sortedAllTypes = useMemo(
-    () => [...rankedTypes].sort((a, b) => a.title.localeCompare(b.title, "de")),
-    [rankedTypes],
+    () => [...types].sort((a, b) => a.title.localeCompare(b.title, "de")),
+    [types],
   );
 
   const entityHits = useMemo(() => hits.filter((h) => h.kind === "entity"), [hits]);
   const factHits = useMemo(() => hits.filter((h) => h.kind === "fact"), [hits]);
   const attachmentHits = useMemo(() => hits.filter((h) => h.kind === "attachment"), [hits]);
+
+  const hasExactEntityMatch = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return false;
+    return entityHits.some((h) => h.entityTitle.trim().toLowerCase() === q);
+  }, [entityHits, query]);
 
   const activeHits =
     activeTab === "entities"
@@ -193,6 +201,14 @@ export function SearchDialog({
     onClose();
   };
 
+  const triggerCreateFromSearch = () => {
+    const trimmed = query.trim();
+    if (!trimmed || !onCreateObject) return;
+    const typeId = selectedTypeId || undefined;
+    onClose();
+    onCreateObject(trimmed, typeId);
+  };
+
   const switchTab = (tab: SearchTab) => {
     setActiveTab(tab);
     setSelectedIdx(0);
@@ -242,6 +258,15 @@ export function SearchDialog({
               } else if (e.key === "Enter" && activeHits[selectedIdx]) {
                 e.preventDefault();
                 pickHit(activeHits[selectedIdx]);
+              } else if (
+                e.key === "Enter" &&
+                !loading &&
+                hits.length === 0 &&
+                query.trim() &&
+                onCreateObject
+              ) {
+                e.preventDefault();
+                triggerCreateFromSearch();
               }
             }}
           />
@@ -290,7 +315,7 @@ export function SearchDialog({
               ))}
             </div>
 
-            {rankedTypes.length > QUICK_SEARCH_TYPES && (
+            {sortedAllTypes.length > QUICK_SEARCH_TYPES && (
               <select
                 className="select search-type-select"
                 aria-label={tx("Alle Typen als Suchfilter", "All types search filter")}
@@ -301,7 +326,7 @@ export function SearchDialog({
                   inputRef.current?.focus();
                 }}
               >
-                <option value="">{tx(`Alle Typen (${rankedTypes.length})…`, `All types (${rankedTypes.length})…`)}</option>
+                <option value="">{tx(`Alle Typen (${sortedAllTypes.length})…`, `All types (${sortedAllTypes.length})…`)}</option>
                 {sortedAllTypes.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.icon} {t.title} ({typeCounts.get(t.id) ?? 0})
@@ -431,26 +456,50 @@ export function SearchDialog({
         ) : loading ? (
           <div className="empty-state">{tx("Suche…", "Searching…")}</div>
         ) : hits.length === 0 ? (
-          <div className="empty-state">
-            {tx(`Keine Treffer für „${query.trim()}“`, `No results for "${query.trim()}"`)}
-            {selectedType
-              ? tx(` im Typ „${selectedType.title}“`, ` in type "${selectedType.title}"`)
-              : ""}
-            .
-            {selectedType && (
-              <>
-                {" "}
+          <div className="empty-state search-empty-state">
+            <div>
+              {tx(`Keine Treffer für „${query.trim()}“`, `No results for "${query.trim()}"`)}
+              {selectedType
+                ? tx(` im Typ „${selectedType.title}“`, ` in type "${selectedType.title}"`)
+                : ""}
+              .
+              {selectedType && (
+                <>
+                  {" "}
+                  <button
+                    type="button"
+                    className="new-ent-inline-link"
+                    onClick={() => {
+                      setSelectedTypeId("");
+                      inputRef.current?.focus();
+                    }}
+                  >
+                    {tx("Typ-Filter entfernen", "Clear type filter")}
+                  </button>
+                </>
+              )}
+            </div>
+            {onCreateObject && (
+              <div className="search-empty-actions">
                 <button
                   type="button"
-                  className="new-ent-inline-link"
-                  onClick={() => {
-                    setSelectedTypeId("");
-                    inputRef.current?.focus();
-                  }}
+                  className="btn btn-primary btn-sm"
+                  onClick={triggerCreateFromSearch}
                 >
-                  {tx("Typ-Filter entfernen", "Clear type filter")}
+                  <Plus size={14} />
+                  <span>
+                    {selectedType
+                      ? tx(
+                          `„${query.trim()}“ als ${selectedType.icon} ${selectedType.title} anlegen`,
+                          `Create "${query.trim()}" as ${selectedType.icon} ${selectedType.title}`,
+                        )
+                      : tx(
+                          `„${query.trim()}“ als neues Objekt anlegen`,
+                          `Create "${query.trim()}" as new object`,
+                        )}
+                  </span>
                 </button>
-              </>
+              </div>
             )}
           </div>
         ) : activeHits.length === 0 ? (
@@ -506,9 +555,29 @@ export function SearchDialog({
 
         <div className="search-dialog-footer">
           <span>
-            <kbd>↑</kbd>/<kbd>↓</kbd> {tx("Auswählen", "Select")} · <kbd>↵</kbd> {tx("Öffnen", "Open")} · <kbd>Alt+1–3</kbd> Tab ·{" "}
-            <kbd>Esc</kbd> {tx("Schließen", "Close")}
+            <kbd>↑</kbd>/<kbd>↓</kbd> {tx("Auswählen", "Select")} · <kbd>↵</kbd>{" "}
+            {hits.length === 0 && !loading && query.trim() && onCreateObject
+              ? tx("Anlegen", "Create")
+              : tx("Öffnen", "Open")}{" "}
+            · <kbd>Alt+1–3</kbd> Tab · <kbd>Esc</kbd> {tx("Schließen", "Close")}
           </span>
+          {onCreateObject && query.trim() && !loading && hits.length > 0 && !hasExactEntityMatch && (
+            <button
+              type="button"
+              className="btn btn-sm search-footer-create-btn"
+              onClick={triggerCreateFromSearch}
+            >
+              <Plus size={13} />
+              <span>
+                {selectedType
+                  ? tx(
+                      `„${query.trim()}“ als ${selectedType.icon} ${selectedType.title} anlegen`,
+                      `Create "${query.trim()}" as ${selectedType.icon} ${selectedType.title}`,
+                    )
+                  : tx(`„${query.trim()}“ anlegen`, `Create "${query.trim()}"`)}
+              </span>
+            </button>
+          )}
         </div>
       </div>
     </ModalDialog>
