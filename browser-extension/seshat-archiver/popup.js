@@ -109,6 +109,21 @@ function renderRecent(recent, serverUrl) {
   }
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 45000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new Error(`Zeitüberschreitung (${Math.round(timeoutMs / 1000)} s) — Server antwortet nicht rechtzeitig.`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function ensureHostPermission(serverUrl) {
   let originPattern = "";
   try {
@@ -144,6 +159,7 @@ function extractReadablePageInTab() {
   };
 
   const title =
+    document.querySelector("#productTitle")?.textContent?.trim() ||
     getMeta(["og:title", "twitter:title"]) ||
     document.querySelector("article h1, main h1, h1")?.textContent?.trim() ||
     document.title ||
@@ -166,8 +182,9 @@ function extractReadablePageInTab() {
     }
   }
 
-  // Pick best main content container
+  // Pick best main content container (incl. Amazon product detail container #ppd)
   const candidates = [
+    document.querySelector("#ppd"),
     document.querySelector("article"),
     document.querySelector('[role="main"]'),
     document.querySelector("main"),
@@ -198,8 +215,8 @@ function extractReadablePageInTab() {
 
   const clone = root.cloneNode(true);
   const noisySelectors = [
-    "script", "style", "noscript", "svg", "iframe", "form", "nav", "footer", "aside",
-    "[role='navigation']", "[role='banner']", "[role='complementary']", "[role='dialog']",
+    "script", "style", "noscript", "svg", "iframe", "form", "nav", "footer", "aside", "template",
+    "[role='navigation']", "[role='banner']", "[role='complementary']", "[role='dialog']", "[hidden]",
     ".sidebar", ".comments", ".comment-section", ".related-posts", ".share-buttons",
     ".newsletter", ".cookie-banner", ".advertisement", ".ad", "[aria-hidden='true']",
   ];
@@ -242,16 +259,25 @@ function extractReadablePageInTab() {
     }
   });
 
+  const MAX_HTML_CHARS = 600_000;
+  const MAX_TEXT_CHARS = 150_000;
+  let articleHtml = clone.innerHTML || "";
+  if (articleHtml.length > MAX_HTML_CHARS) {
+    const cut = articleHtml.lastIndexOf(">", MAX_HTML_CHARS);
+    articleHtml = articleHtml.slice(0, cut > 0 ? cut + 1 : MAX_HTML_CHARS);
+  }
+  const articleText = (clone.innerText || clone.textContent || "").trim().slice(0, MAX_TEXT_CHARS);
+
   return {
     url: location.href,
     title: title.slice(0, 200),
     author: author.slice(0, 120),
     siteName: siteName.slice(0, 100),
     excerpt: excerpt.slice(0, 320),
-    articleHtml: clone.innerHTML,
-    articleText: (clone.innerText || clone.textContent || "").trim(),
-    selectionHtml,
-    selectionText,
+    articleHtml,
+    articleText,
+    selectionHtml: selectionHtml.slice(0, MAX_HTML_CHARS),
+    selectionText: selectionText.slice(0, MAX_TEXT_CHARS),
     imageUrls: imageUrls.slice(0, 8),
   };
 }
@@ -358,7 +384,7 @@ clipBtn.addEventListener("click", async () => {
 
     setStatus("Speichere Webclip in Seshat …", "busy");
 
-    const response = await fetch(`${cfg.serverUrl}/api/v1/web/clip-page`, {
+    const response = await fetchWithTimeout(`${cfg.serverUrl}/api/v1/web/clip-page`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -376,7 +402,7 @@ clipBtn.addEventListener("click", async () => {
         imageUrls: clipImagesCheck.checked && !useSelection ? dataObj.imageUrls || [] : [],
         downloadImages: Boolean(clipImagesCheck.checked && !useSelection),
       }),
-    });
+    }, 45000);
 
     const text = await response.text();
     let data = null;
@@ -455,7 +481,7 @@ archiveBtn.addEventListener("click", async () => {
 
     setStatus("Archiviere in Seshat (inkl. Fotos) …", "busy");
 
-    const response = await fetch(`${cfg.serverUrl}/api/v1/web/archive/order`, {
+    const response = await fetchWithTimeout(`${cfg.serverUrl}/api/v1/web/archive/order`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -465,7 +491,7 @@ archiveBtn.addEventListener("click", async () => {
         htmlContent: html,
         pageUrl: activeTab.url || "",
       }),
-    });
+    }, 45000);
 
     const text = await response.text();
     let data = null;
@@ -559,7 +585,7 @@ testConnBtn.addEventListener("click", async () => {
   setStatus("Prüfe Verbindung …", "busy");
   try {
     await ensureHostPermission(serverUrl);
-    const healthResp = await fetch(`${serverUrl}/health`, { cache: "no-store" });
+    const healthResp = await fetchWithTimeout(`${serverUrl}/health`, { cache: "no-store" }, 15000);
     if (!healthResp.ok) {
       throw new Error(`Health-Check HTTP ${healthResp.status}`);
     }
@@ -568,10 +594,10 @@ testConnBtn.addEventListener("click", async () => {
       setStatus(`Server erreichbar (v${health.version || "?"}), aber noch kein Token.`, "err");
       return;
     }
-    const authResp = await fetch(`${serverUrl}/api/v1/web/overview`, {
+    const authResp = await fetchWithTimeout(`${serverUrl}/api/v1/web/overview`, {
       headers: { Authorization: `Bearer ${syncToken}` },
       cache: "no-store",
-    });
+    }, 15000);
     if (!authResp.ok) {
       throw new Error(`Token abgelehnt (HTTP ${authResp.status})`);
     }

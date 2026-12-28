@@ -4013,6 +4013,37 @@ impl SeshatDb {
         Ok(id)
     }
 
+    /// Fast SQL lookup of any active object entity (across all types) having an active text fact
+    /// for `predicate_id` matching `url` (trimmed, ignoring trailing `/`).
+    pub fn find_entity_id_by_url_fact(
+        &self,
+        predicate_id: &str,
+        url: &str,
+    ) -> Result<Option<String>> {
+        let norm = url.trim().trim_end_matches('/');
+        if norm.is_empty() {
+            return Ok(None);
+        }
+        let id = self
+            .conn
+            .query_row(
+                "SELECT e.id
+                 FROM facts f
+                 JOIN entities e ON e.id = f.subject_id
+                 WHERE f.predicate_id = ?1
+                   AND f.retracted_at IS NULL
+                   AND e.archived = 0
+                   AND e.kind = 'object'
+                   AND rtrim(trim(COALESCE(f.value_text, '')), '/') = ?2
+                 ORDER BY f.observed_at DESC, f.recorded_at DESC
+                 LIMIT 1",
+                params![predicate_id, norm],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(id)
+    }
+
     pub fn list_text_fact_values_for_predicate(
         &self,
         type_id: &str,

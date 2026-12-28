@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use chrono::{Datelike, Local, NaiveDate};
@@ -15,6 +16,11 @@ use seshat_core::util::{base64_encode, sha256_hex};
 
 const ARCHIVER_BOT_VERSION: &str = "seshat-archiver v1";
 const MAX_IMAGES_PER_ORDER: usize = 8;
+const MAX_CLIP_HTML_BYTES: usize = 2 * 1024 * 1024;
+const MAX_HTML_NODES_VISITED: usize = 20_000;
+const MAX_HTML_BLOCK_DEPTH: usize = 48;
+const MAX_HTML_INLINE_DEPTH: usize = 24;
+const MAX_INLINE_NODES_PER_BLOCK: usize = 300;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,7 +185,8 @@ pub async fn download_order_images(urls: &[String]) -> (Vec<DownloadedImage>, Ve
     }
 
     let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
         .user_agent(
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         )
@@ -192,58 +199,88 @@ pub async fn download_order_images(urls: &[String]) -> (Vec<DownloadedImage>, Ve
         }
     };
 
-    let mut seen_hashes = HashSet::new();
+    let mut set = tokio::task::JoinSet::new();
     for (idx, url) in urls.iter().take(MAX_IMAGES_PER_ORDER).enumerate() {
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             continue;
         }
-        match client.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                let ct = resp
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .map(|s| s.split(';').next().unwrap_or("").trim().to_lowercase())
-                    .unwrap_or_default();
-                match resp.bytes().await {
-                    Ok(bytes) => {
-                        if bytes.is_empty() {
-                            continue;
+        let client = client.clone();
+        let url = url.clone();
+        set.spawn(async move {
+            match client.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let ct = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| s.split(';').next().unwrap_or("").trim().to_lowercase())
+                        .unwrap_or_default();
+                    match resp.bytes().await {
+                        Ok(bytes) => {
+                            if bytes.is_empty() {
+                                return (idx, Ok(None));
+                            }
+                            if bytes.len() > MAX_ATTACHMENT_BYTES {
+                                return (
+                                    idx,
+                                    Err(format!("Bild {} übersprungen (>10 MB)", idx + 1)),
+                                );
+                            }
+                            let (mime_type, ext) = detect_image_mime(&ct, &url, &bytes);
+                            if !mime_type.starts_with("image/") {
+                                return (
+                                    idx,
+                                    Err(format!(
+                                        "Bild-URL lieferte kein Bild ({mime_type}): {url}"
+                                    )),
+                                );
+                            }
+                            let hash = sha256_hex(&bytes);
+                            let filename = format!("artikel-bild-{}.{}", idx + 1, ext);
+                            (
+                                idx,
+                                Ok(Some(DownloadedImage {
+                                    filename,
+                                    mime_type,
+                                    bytes: bytes.to_vec(),
+                                    sha256: hash,
+                                })),
+                            )
                         }
-                        if bytes.len() > MAX_ATTACHMENT_BYTES {
-                            warnings.push(format!("Bild {} übersprungen (>10 MB)", idx + 1));
-                            continue;
-                        }
-                        let (mime_type, ext) = detect_image_mime(&ct, url, &bytes);
-                        if !mime_type.starts_with("image/") {
-                            warnings.push(format!(
-                                "Bild-URL lieferte kein Bild ({mime_type}): {url}"
-                            ));
-                            continue;
-                        }
-                        let hash = sha256_hex(&bytes);
-                        if !seen_hashes.insert(hash.clone()) {
-                            continue;
-                        }
-                        let filename = format!("artikel-bild-{}.{}", idx + 1, ext);
-                        downloaded.push(DownloadedImage {
-                            filename,
-                            mime_type,
-                            bytes: bytes.to_vec(),
-                            sha256: hash,
-                        });
+                        Err(e) => (idx, Err(format!("Bild-Download fehlgeschlagen: {e}"))),
                     }
-                    Err(e) => warnings.push(format!("Bild-Download fehlgeschlagen: {e}")),
+                }
+                Ok(resp) => (
+                    idx,
+                    Err(format!(
+                        "Bild-Download HTTP {}: {}",
+                        resp.status().as_u16(),
+                        url
+                    )),
+                ),
+                Err(e) => (idx, Err(format!("Bild nicht erreichbar ({url}): {e}"))),
+            }
+        });
+    }
+
+    let mut results: Vec<(usize, Result<Option<DownloadedImage>, String>)> = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        if let Ok(item) = joined {
+            results.push(item);
+        }
+    }
+    results.sort_by_key(|(idx, _)| *idx);
+
+    let mut seen_hashes = HashSet::new();
+    for (_, res) in results {
+        match res {
+            Ok(Some(img)) => {
+                if seen_hashes.insert(img.sha256.clone()) {
+                    downloaded.push(img);
                 }
             }
-            Ok(resp) => {
-                warnings.push(format!(
-                    "Bild-Download HTTP {}: {}",
-                    resp.status().as_u16(),
-                    url
-                ));
-            }
-            Err(e) => warnings.push(format!("Bild nicht erreichbar ({url}): {e}")),
+            Ok(None) => {}
+            Err(w) => warnings.push(w),
         }
     }
 
@@ -1364,11 +1401,47 @@ fn build_order_tiptap_doc(order: &ParsedOrder, attached_images: &[(String, Strin
 
 // ==================== Generic Web Page Clipper ====================
 
+pub fn build_clip_content_blocks(
+    content_html: Option<&str>,
+    content_text: Option<&str>,
+) -> Vec<JsonValue> {
+    let mut content_blocks = if let Some(html) = content_html.filter(|s| !s.trim().is_empty()) {
+        html_to_tiptap_blocks(html)
+    } else {
+        Vec::new()
+    };
+
+    if content_blocks.is_empty() {
+        if let Some(text) = content_text.filter(|s| !s.trim().is_empty()) {
+            for para in text.split("\n\n").take(400) {
+                let cleaned = collapse_ws(para);
+                if !cleaned.is_empty() {
+                    content_blocks.push(json!({
+                        "type": "paragraph",
+                        "content": [{ "type": "text", "text": cleaned }]
+                    }));
+                }
+            }
+        }
+    }
+    content_blocks
+}
+
 pub fn save_clipped_page_to_seshat(
     db: &SeshatDb,
     req: &ClipPageRequest,
     images: &[DownloadedImage],
+    warnings: Vec<String>,
+) -> Result<ClipPageResponse, String> {
+    save_clipped_page_to_seshat_with_blocks(db, req, images, warnings, None)
+}
+
+pub fn save_clipped_page_to_seshat_with_blocks(
+    db: &SeshatDb,
+    req: &ClipPageRequest,
+    images: &[DownloadedImage],
     mut warnings: Vec<String>,
+    preparsed_blocks: Option<Vec<JsonValue>>,
 ) -> Result<ClipPageResponse, String> {
     let url = req.url.trim().to_string();
     let requested_type = req
@@ -1422,12 +1495,14 @@ pub fn save_clipped_page_to_seshat(
         .or_else(|| extract_host_from_url(&url));
 
     let existing_id = find_existing_entity_by_url(db, &pred_url.id, &url)?;
+    let mut existing_detail = None;
     let (entity_id, updated) = if let Some(eid) = existing_id {
-        // Ensure target type is attached
+        // Ensure target type is attached (fetch detail once and reuse for attachment dedup below)
         if let Ok(detail) = db.get_entity_detail(&eid) {
             if !detail.types.iter().any(|t| t.id == type_id) {
                 let _ = db.toggle_entity_type(&eid, &type_id);
             }
+            existing_detail = Some(detail);
         }
         (eid, true)
     } else {
@@ -1447,17 +1522,15 @@ pub fn save_clipped_page_to_seshat(
     // Upload images as deduplicated attachments
     let mut existing_att_hashes: HashSet<String> = HashSet::new();
     let mut attached_images: Vec<(String, String)> = Vec::new();
-    if updated {
-        if let Ok(detail) = db.get_entity_detail(&entity_id) {
-            for att in &detail.attachments {
-                if let Ok(data) = db.get_attachment_data(&att.id) {
-                    if let Ok(raw) = seshat_core::util::base64_decode(&data.data_base64) {
-                        existing_att_hashes.insert(sha256_hex(&raw));
-                    }
+    if let Some(detail) = existing_detail.as_ref() {
+        for att in &detail.attachments {
+            if let Ok(data) = db.get_attachment_data(&att.id) {
+                if let Ok(raw) = seshat_core::util::base64_decode(&data.data_base64) {
+                    existing_att_hashes.insert(sha256_hex(&raw));
                 }
-                if att.mime_type.starts_with("image/") {
-                    attached_images.push((att.id.clone(), att.filename.clone()));
-                }
+            }
+            if att.mime_type.starts_with("image/") {
+                attached_images.push((att.id.clone(), att.filename.clone()));
             }
         }
     }
@@ -1514,25 +1587,9 @@ pub fn save_clipped_page_to_seshat(
         }));
     }
 
-    let mut content_blocks = if let Some(html) = req.content_html.as_deref().filter(|s| !s.trim().is_empty()) {
-        html_to_tiptap_blocks(html)
-    } else {
-        Vec::new()
-    };
-
-    if content_blocks.is_empty() {
-        if let Some(text) = req.content_text.as_deref().filter(|s| !s.trim().is_empty()) {
-            for para in text.split("\n\n") {
-                let cleaned = collapse_ws(para);
-                if !cleaned.is_empty() {
-                    content_blocks.push(json!({
-                        "type": "paragraph",
-                        "content": [{ "type": "text", "text": cleaned }]
-                    }));
-                }
-            }
-        }
-    }
+    let content_blocks = preparsed_blocks.unwrap_or_else(|| {
+        build_clip_content_blocks(req.content_html.as_deref(), req.content_text.as_deref())
+    });
 
     blocks.extend(content_blocks);
 
@@ -1616,28 +1673,8 @@ fn find_existing_entity_by_url(
     pred_url_id: &str,
     url: &str,
 ) -> Result<Option<String>, String> {
-    let norm = url.trim().trim_end_matches('/');
-    if norm.is_empty() {
-        return Ok(None);
-    }
-    let entities = db
-        .list_entities(Some(EntityKind::Object))
-        .map_err(|e| e.to_string())?;
-    for ent in entities {
-        if let Ok(detail) = db.get_entity_detail(&ent.id) {
-            if detail.properties.iter().any(|p| {
-                p.predicate.id == pred_url_id
-                    && p.latest_fact
-                        .as_ref()
-                        .and_then(|f| f.value_text.as_deref())
-                        .map(|v| v.trim().trim_end_matches('/') == norm)
-                        .unwrap_or(false)
-            }) {
-                return Ok(Some(ent.id));
-            }
-        }
-    }
-    Ok(None)
+    db.find_entity_id_by_url_fact(pred_url_id, url)
+        .map_err(|e| e.to_string())
 }
 
 fn collapse_ws(s: &str) -> String {
@@ -1657,25 +1694,67 @@ fn extract_host_from_url(url: &str) -> Option<String> {
     }
 }
 
+fn li_selector() -> &'static Selector {
+    static SEL: OnceLock<Selector> = OnceLock::new();
+    SEL.get_or_init(|| Selector::parse("li").unwrap())
+}
+
+fn tr_selector() -> &'static Selector {
+    static SEL: OnceLock<Selector> = OnceLock::new();
+    SEL.get_or_init(|| Selector::parse("tr").unwrap())
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 fn html_to_tiptap_blocks(html: &str) -> Vec<JsonValue> {
-    let doc = Html::parse_fragment(html);
+    let bounded = truncate_utf8_bytes(html, MAX_CLIP_HTML_BYTES);
+    let doc = Html::parse_fragment(bounded);
     let mut blocks = Vec::new();
+    let mut nodes_visited = 0usize;
     for child in doc.tree.root().children() {
         if let Some(el) = ElementRef::wrap(child) {
-            collect_html_blocks(el, &mut blocks, 0);
+            collect_html_blocks(el, &mut blocks, 0, &mut nodes_visited);
         }
     }
     blocks
 }
 
-fn collect_html_blocks(el: ElementRef<'_>, out: &mut Vec<JsonValue>, depth: usize) {
-    if depth > 24 || out.len() >= 400 {
+fn collect_html_blocks(
+    el: ElementRef<'_>,
+    out: &mut Vec<JsonValue>,
+    depth: usize,
+    nodes_visited: &mut usize,
+) {
+    if depth > MAX_HTML_BLOCK_DEPTH
+        || out.len() >= 400
+        || *nodes_visited >= MAX_HTML_NODES_VISITED
+    {
         return;
     }
+    *nodes_visited += 1;
     let tag = el.value().name().to_lowercase();
     if matches!(
         tag.as_str(),
-        "script" | "style" | "noscript" | "svg" | "iframe" | "form" | "nav" | "footer" | "button" | "input"
+        "script"
+            | "style"
+            | "noscript"
+            | "svg"
+            | "iframe"
+            | "form"
+            | "nav"
+            | "footer"
+            | "button"
+            | "input"
+            | "template"
     ) {
         return;
     }
@@ -1693,17 +1772,20 @@ fn collect_html_blocks(el: ElementRef<'_>, out: &mut Vec<JsonValue>, depth: usiz
             }
         }
         "p" => {
-            let inlines = collect_html_inlines(el, &[]);
+            let inlines = collect_html_inlines(el, &[], 0, nodes_visited);
             if !inlines.is_empty() {
                 out.push(json!({ "type": "paragraph", "content": inlines }));
             }
         }
         "ul" | "ol" => {
-            let li_sel = Selector::parse("li").unwrap();
+            let li_sel = li_selector();
             let mut items = Vec::new();
-            for li in el.children().filter_map(ElementRef::wrap) {
+            for li in el.children().filter_map(ElementRef::wrap).take(120) {
+                if *nodes_visited >= MAX_HTML_NODES_VISITED {
+                    break;
+                }
                 if li.value().name().eq_ignore_ascii_case("li") {
-                    let inlines = collect_html_inlines(li, &[]);
+                    let inlines = collect_html_inlines(li, &[], 0, nodes_visited);
                     if !inlines.is_empty() {
                         items.push(json!({
                             "type": "listItem",
@@ -1713,8 +1795,11 @@ fn collect_html_blocks(el: ElementRef<'_>, out: &mut Vec<JsonValue>, depth: usiz
                 }
             }
             if items.is_empty() {
-                for li in el.select(&li_sel) {
-                    let inlines = collect_html_inlines(li, &[]);
+                for li in el.select(li_sel).take(120) {
+                    if *nodes_visited >= MAX_HTML_NODES_VISITED {
+                        break;
+                    }
+                    let inlines = collect_html_inlines(li, &[], 0, nodes_visited);
                     if !inlines.is_empty() {
                         items.push(json!({
                             "type": "listItem",
@@ -1751,9 +1836,9 @@ fn collect_html_blocks(el: ElementRef<'_>, out: &mut Vec<JsonValue>, depth: usiz
             out.push(json!({ "type": "horizontalRule" }));
         }
         "table" => {
-            let tr_sel = Selector::parse("tr").unwrap();
+            let tr_sel = tr_selector();
             let mut rows = Vec::new();
-            for tr in el.select(&tr_sel).take(80) {
+            for tr in el.select(tr_sel).take(80) {
                 let mut cells = Vec::new();
                 for cell in tr.children().filter_map(ElementRef::wrap) {
                     let cname = cell.value().name().to_lowercase();
@@ -1791,10 +1876,10 @@ fn collect_html_blocks(el: ElementRef<'_>, out: &mut Vec<JsonValue>, depth: usiz
             }
             if has_block_child {
                 for child in el.children().filter_map(ElementRef::wrap) {
-                    collect_html_blocks(child, out, depth + 1);
+                    collect_html_blocks(child, out, depth + 1, nodes_visited);
                 }
             } else {
-                let inlines = collect_html_inlines(el, &[]);
+                let inlines = collect_html_inlines(el, &[], 0, nodes_visited);
                 if !inlines.is_empty() {
                     out.push(json!({ "type": "paragraph", "content": inlines }));
                 }
@@ -1803,9 +1888,35 @@ fn collect_html_blocks(el: ElementRef<'_>, out: &mut Vec<JsonValue>, depth: usiz
     }
 }
 
-fn collect_html_inlines(el: ElementRef<'_>, marks: &[JsonValue]) -> Vec<JsonValue> {
+fn collect_html_inlines(
+    el: ElementRef<'_>,
+    marks: &[JsonValue],
+    depth: usize,
+    nodes_visited: &mut usize,
+) -> Vec<JsonValue> {
     let mut out = Vec::new();
+    collect_html_inlines_into(el, marks, depth, nodes_visited, &mut out);
+    out
+}
+
+fn collect_html_inlines_into(
+    el: ElementRef<'_>,
+    marks: &[JsonValue],
+    depth: usize,
+    nodes_visited: &mut usize,
+    out: &mut Vec<JsonValue>,
+) {
+    if depth > MAX_HTML_INLINE_DEPTH
+        || out.len() >= MAX_INLINE_NODES_PER_BLOCK
+        || *nodes_visited >= MAX_HTML_NODES_VISITED
+    {
+        return;
+    }
+    *nodes_visited += 1;
     for child in el.children() {
+        if out.len() >= MAX_INLINE_NODES_PER_BLOCK || *nodes_visited >= MAX_HTML_NODES_VISITED {
+            break;
+        }
         match child.value() {
             scraper::node::Node::Text(t) => {
                 let collapsed = collapse_ws(t);
@@ -1829,7 +1940,10 @@ fn collect_html_inlines(el: ElementRef<'_>, marks: &[JsonValue]) -> Vec<JsonValu
                     continue;
                 };
                 let tag = elem.name().to_lowercase();
-                if matches!(tag.as_str(), "script" | "style" | "noscript" | "svg" | "button") {
+                if matches!(
+                    tag.as_str(),
+                    "script" | "style" | "noscript" | "svg" | "button" | "template" | "input"
+                ) {
                     continue;
                 }
                 if tag == "br" {
@@ -1854,12 +1968,11 @@ fn collect_html_inlines(el: ElementRef<'_>, marks: &[JsonValue]) -> Vec<JsonValu
                     }
                     _ => {}
                 }
-                out.extend(collect_html_inlines(child_el, &next_marks));
+                collect_html_inlines_into(child_el, &next_marks, depth + 1, nodes_visited, out);
             }
             _ => {}
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -1975,9 +2088,30 @@ mod tests {
         assert!(plain.contains("Offline-fähig"));
         assert!(!plain.contains("alert('ignored')"));
 
-        // Clipping the same URL again updates cleanly instead of duplicating
-        let second = save_clipped_page_to_seshat(&db, &req, &[], vec![]).unwrap();
+        // Clipping the same URL again (even with trailing slash) updates cleanly instead of duplicating
+        let mut req_slash = req.clone();
+        req_slash.url = "https://example.org/posts/seshat-guide/".into();
+        let second = save_clipped_page_to_seshat(&db, &req_slash, &[], vec![]).unwrap();
         assert!(second.updated);
         assert_eq!(first.entity_id, second.entity_id);
+    }
+
+    #[test]
+    fn html_to_tiptap_blocks_bounds_deeply_nested_html() {
+        let mut deep = String::new();
+        for _ in 0..80 {
+            deep.push_str("<span>");
+        }
+        deep.push_str("Tief verschachtelter Text");
+        for _ in 0..80 {
+            deep.push_str("</span>");
+        }
+        let html = format!("<div><p>{deep}</p><p>Normale Zeile</p></div>");
+        let blocks = html_to_tiptap_blocks(&html);
+        assert!(
+            blocks
+                .iter()
+                .any(|b| b.to_string().contains("Normale Zeile"))
+        );
     }
 }

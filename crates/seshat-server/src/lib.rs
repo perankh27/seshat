@@ -1652,18 +1652,31 @@ async fn web_clip_page_handler(
         return err_resp(StatusCode::BAD_REQUEST, "url darf nicht leer sein");
     }
 
+    let html_for_parse = req.content_html.clone();
+    let text_for_parse = req.content_text.clone();
+    let parse_handle = tokio::task::spawn_blocking(move || {
+        archive::build_clip_content_blocks(html_for_parse.as_deref(), text_for_parse.as_deref())
+    });
+
     let (images, warnings) = if req.download_images && !req.image_urls.is_empty() {
         archive::download_order_images(&req.image_urls).await
     } else {
         (Vec::new(), Vec::new())
     };
+    let preparsed_blocks = parse_handle.await.ok();
 
     let result = {
         let view = match state.view.lock() {
             Ok(g) => g,
             Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
         };
-        archive::save_clipped_page_to_seshat(&view, &req, &images, warnings)
+        archive::save_clipped_page_to_seshat_with_blocks(
+            &view,
+            &req,
+            &images,
+            warnings,
+            preparsed_blocks,
+        )
     };
 
     match result {
