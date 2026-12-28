@@ -4112,6 +4112,13 @@ dialog::backdrop {
   color: var(--accent);
 }
 
+.new-ent-type-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-inline-size: 0;
+}
+
 .new-ent-type-search-wrap {
   position: relative;
   display: flex;
@@ -4128,10 +4135,37 @@ dialog::backdrop {
 }
 
 .new-ent-type-search-input {
+  inline-size: 100%;
   padding-inline-start: 2rem;
+  padding-inline-end: 1.9rem;
   padding-block: 0.38rem;
   font-size: 0.82rem;
   background: var(--bg-elevated);
+}
+
+.new-ent-type-clear-btn {
+  position: absolute;
+  inset-inline-end: 0.45rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 22px;
+  block-size: 22px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.new-ent-type-clear-btn:hover {
+  background: var(--bg-subtle);
+  color: var(--text);
+}
+
+.new-ent-type-filtered-grid .pill[data-highlighted="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .new-ent-all-types-grid {

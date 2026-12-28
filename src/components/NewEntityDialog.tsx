@@ -80,6 +80,7 @@ export function NewEntityDialog({
   const [selectedTypes, setSelectedTypes] = useState<string[]>(initialTypeIds);
   const [allTypesOpen, setAllTypesOpen] = useState(false);
   const [typeQuery, setTypeQuery] = useState("");
+  const [typeHighlightIdx, setTypeHighlightIdx] = useState(0);
   const [extraPredIds, setExtraPredIds] = useState<string[]>([]);
   const [propDrafts, setPropDrafts] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
@@ -102,6 +103,7 @@ export function NewEntityDialog({
     setTitle(initialTitle);
     setSelectedTypes(initialTypeIds);
     setTypeQuery("");
+    setTypeHighlightIdx(0);
     setAllTypesOpen(false);
     setIconPickerOpen(false);
     setExtraPredIds([]);
@@ -201,14 +203,24 @@ export function NewEntityDialog({
     return rankedTypes
       .filter((t) => !q || t.title.toLowerCase().includes(q))
       .sort((a, b) => {
-        const aSel = selectedSet.has(a.id) ? 0 : 1;
-        const bSel = selectedSet.has(b.id) ? 0 : 1;
-        if (aSel !== bSel) return aSel - bSel;
+        if (q) {
+          const aPrefix = a.title.toLowerCase().startsWith(q) ? 0 : 1;
+          const bPrefix = b.title.toLowerCase().startsWith(q) ? 0 : 1;
+          if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+        } else {
+          const aSel = selectedSet.has(a.id) ? 0 : 1;
+          const bSel = selectedSet.has(b.id) ? 0 : 1;
+          if (aSel !== bSel) return aSel - bSel;
+        }
         const diff = (typeUsageCount.get(b.id) ?? 0) - (typeUsageCount.get(a.id) ?? 0);
         if (diff !== 0) return diff;
         return a.title.localeCompare(b.title, "de");
       });
   }, [rankedTypes, typeQuery, selectedTypes, typeUsageCount]);
+
+  useEffect(() => {
+    setTypeHighlightIdx(0);
+  }, [typeQuery]);
 
   const activePredicates = useMemo(() => {
     if (kind !== "object") return [];
@@ -536,7 +548,7 @@ export function NewEntityDialog({
             )}
           </div>
 
-          {/* Single-Row Most-Used Types + Expandable Search Picker */}
+          {/* Inline Type Filter + Quick Most-Used Types */}
           {kind === "object" && types.length > 0 && (
             <div className="new-ent-section">
               <div className="new-ent-section-head">
@@ -562,49 +574,83 @@ export function NewEntityDialog({
                 )}
               </div>
 
-              <div className="new-ent-type-row">
-                <div className="new-ent-type-strip" role="group" aria-label={tx("Häufigste Typen", "Most used types")}>
-                  {quickRowTypes.map((t) => {
-                    const active = selectedTypes.includes(t.id);
-                    const count = typeUsageCount.get(t.id) ?? 0;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        className={active ? "pill pill-active" : "pill pill-toggle"}
-                        title={count > 0 ? `${t.title} (${count} ${tx("Objekte", "objects")})` : t.title}
-                        onClick={() => toggleType(t.id)}
-                      >
-                        <span>{t.icon}</span>
-                        <span>{t.title}</span>
-                      </button>
-                    );
-                  })}
+              <div className="new-ent-type-filter-row">
+                <div className="new-ent-type-search-wrap" style={{ flex: 1 }}>
+                  <Search size={14} className="new-ent-search-icon" />
+                  <input
+                    ref={typeSearchRef}
+                    type="text"
+                    className="input new-ent-type-search-input"
+                    value={typeQuery}
+                    onChange={(e) => setTypeQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      const trimmed = typeQuery.trim();
+                      if (e.key === "Escape" && trimmed) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setTypeQuery("");
+                        return;
+                      }
+                      if (!trimmed || filteredAllTypes.length === 0) return;
+                      if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+                        e.preventDefault();
+                        setTypeHighlightIdx((i) => (i + 1) % filteredAllTypes.length);
+                      } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+                        e.preventDefault();
+                        setTypeHighlightIdx(
+                          (i) => (i - 1 + filteredAllTypes.length) % filteredAllTypes.length,
+                        );
+                      } else if (e.key === "Enter") {
+                        e.preventDefault();
+                        const target =
+                          filteredAllTypes[Math.min(typeHighlightIdx, filteredAllTypes.length - 1)];
+                        if (target) {
+                          toggleType(target.id);
+                          setTypeQuery("");
+                          setTypeHighlightIdx(0);
+                        }
+                      }
+                    }}
+                    placeholder={tx(
+                      "Typ filtern (z. B. „fi“ → Firma, Enter zum Wählen)…",
+                      'Filter type (e.g. "co" → Company, Enter to pick)…',
+                    )}
+                    aria-label={tx("Typ filtern", "Filter type")}
+                  />
+                  {typeQuery && (
+                    <button
+                      type="button"
+                      className="new-ent-type-clear-btn"
+                      aria-label={tx("Typ-Filter leeren", "Clear type filter")}
+                      onClick={() => {
+                        setTypeQuery("");
+                        typeSearchRef.current?.focus();
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
                 </div>
 
-                {(hasMoreTypes || allTypesOpen) && (
+                {(hasMoreTypes || allTypesOpen) && !typeQuery.trim() && (
                   <button
                     type="button"
                     className="new-ent-type-more-btn"
                     data-open={allTypesOpen}
                     aria-expanded={allTypesOpen}
                     onClick={() => {
-                      setAllTypesOpen((prev) => {
-                        const next = !prev;
-                        if (!next) setTypeQuery("");
-                        return next;
-                      });
+                      setAllTypesOpen((prev) => !prev);
                       setIconPickerOpen(false);
                     }}
                   >
                     {allTypesOpen ? (
                       <>
                         <X size={13} />
-                        <span>{tx("Schließen", "Close")}</span>
+                        <span>{tx("Weniger", "Less")}</span>
                       </>
                     ) : (
                       <>
-                        <Search size={13} />
+                        <ChevronDown size={13} />
                         <span>{tx(`Alle (${types.length})`, `All (${types.length})`)}</span>
                       </>
                     )}
@@ -612,47 +658,83 @@ export function NewEntityDialog({
                 )}
               </div>
 
-              {allTypesOpen && (
+              {typeQuery.trim() ? (
+                <div className="new-ent-all-types-grid new-ent-type-filtered-grid" role="listbox" aria-label={tx("Gefilterte Typen", "Filtered types")}>
+                  {filteredAllTypes.length === 0 ? (
+                    <span className="new-ent-empty-hint">
+                      {tx(`Kein Typ für „${typeQuery.trim()}“ gefunden.`, `No type matching "${typeQuery.trim()}".`)}
+                    </span>
+                  ) : (
+                    filteredAllTypes.map((t, idx) => {
+                      const active = selectedTypes.includes(t.id);
+                      const highlighted = idx === Math.min(typeHighlightIdx, filteredAllTypes.length - 1);
+                      const count = typeUsageCount.get(t.id) ?? 0;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          data-highlighted={highlighted ? "true" : undefined}
+                          className={active ? "pill pill-active" : "pill pill-toggle"}
+                          title={count > 0 ? `${t.title} (${count} ${tx("Objekte", "objects")})` : t.title}
+                          onMouseEnter={() => setTypeHighlightIdx(idx)}
+                          onClick={() => {
+                            toggleType(t.id);
+                            setTypeQuery("");
+                            setTypeHighlightIdx(0);
+                          }}
+                        >
+                          <span>{t.icon}</span>
+                          <span>{t.title}</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              ) : allTypesOpen ? (
                 <div
                   className="new-ent-popover-card"
-                  onKeyDown={handlePanelEscape(() => {
-                    setAllTypesOpen(false);
-                    setTypeQuery("");
-                  })}
+                  onKeyDown={handlePanelEscape(() => setAllTypesOpen(false))}
                 >
-                  <div className="new-ent-type-search-wrap">
-                    <Search size={14} className="new-ent-search-icon" />
-                    <input
-                      ref={typeSearchRef}
-                      type="search"
-                      className="input new-ent-type-search-input"
-                      value={typeQuery}
-                      onChange={(e) => setTypeQuery(e.target.value)}
-                      placeholder={tx("Typ suchen (Mehrfachauswahl möglich)…", "Search types (multi-select)…")}
-                      aria-label={tx("Alle Typen filtern", "Filter all types")}
-                    />
-                  </div>
                   <div className="new-ent-all-types-grid">
-                    {filteredAllTypes.length === 0 ? (
-                      <span className="new-ent-empty-hint">{tx("Keine passenden Typen gefunden.", "No matching types found.")}</span>
-                    ) : (
-                      filteredAllTypes.map((t) => {
-                        const active = selectedTypes.includes(t.id);
-                        const count = typeUsageCount.get(t.id) ?? 0;
-                        return (
-                          <button
-                            key={t.id}
-                            type="button"
-                            className={active ? "pill pill-active" : "pill pill-toggle"}
-                            title={count > 0 ? `${t.title} (${count} ${tx("Objekte", "objects")})` : t.title}
-                            onClick={() => toggleType(t.id)}
-                          >
-                            <span>{t.icon}</span>
-                            <span>{t.title}</span>
-                          </button>
-                        );
-                      })
-                    )}
+                    {filteredAllTypes.map((t) => {
+                      const active = selectedTypes.includes(t.id);
+                      const count = typeUsageCount.get(t.id) ?? 0;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className={active ? "pill pill-active" : "pill pill-toggle"}
+                          title={count > 0 ? `${t.title} (${count} ${tx("Objekte", "objects")})` : t.title}
+                          onClick={() => toggleType(t.id)}
+                        >
+                          <span>{t.icon}</span>
+                          <span>{t.title}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="new-ent-type-row">
+                  <div className="new-ent-type-strip" role="group" aria-label={tx("Häufigste Typen", "Most used types")}>
+                    {quickRowTypes.map((t) => {
+                      const active = selectedTypes.includes(t.id);
+                      const count = typeUsageCount.get(t.id) ?? 0;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className={active ? "pill pill-active" : "pill pill-toggle"}
+                          title={count > 0 ? `${t.title} (${count} ${tx("Objekte", "objects")})` : t.title}
+                          onClick={() => toggleType(t.id)}
+                        >
+                          <span>{t.icon}</span>
+                          <span>{t.title}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
