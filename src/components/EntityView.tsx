@@ -13,6 +13,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Columns2,
   Download,
   ExternalLink,
   FileText,
@@ -96,6 +97,9 @@ interface EntityViewProps {
   findInNoteTick?: number;
   onOpenQuickCaptureForEntity: (prefill: string, onCommitted?: (text: string) => void) => void;
   onSelectEntity: (entityId: string) => void;
+  onOpenType?: (typeId: string) => void;
+  onOpenTypeInSplit?: (typeId: string) => void;
+  onNewObjectForType?: (typeId: string) => void;
   onWorkspaceMutated?: () => void;
   onEmbeddedObjectRelocated?: (newDayKey: string) => void;
 }
@@ -163,6 +167,9 @@ export function EntityView({
   findInNoteTick = 0,
   onOpenQuickCaptureForEntity,
   onSelectEntity,
+  onOpenType,
+  onOpenTypeInSplit,
+  onNewObjectForType,
   onWorkspaceMutated,
   onEmbeddedObjectRelocated,
 }: EntityViewProps) {
@@ -178,6 +185,13 @@ export function EntityView({
   const [addPropOpen, setAddPropOpen] = useState(false);
   const [typesModalOpen, setTypesModalOpen] = useState(false);
   const [typeSearch, setTypeSearch] = useState("");
+  const [typeMenu, setTypeMenu] = useState<{
+    type: EntityRefBadge;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [typeMenuFilter, setTypeMenuFilter] = useState("");
+  const typeMenuRef = useRef<HTMLDivElement | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [dayFacts, setDayFacts] = useState<TimelineEntry[]>([]);
@@ -213,6 +227,64 @@ export function EntityView({
     () => resolveWorkspaceModel(allTypes),
     [allTypes, modelTick],
   );
+
+  const typeCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (types.length === 0) return counts;
+    const assignedIds = new Set(types.map((t) => t.id));
+    for (const item of allEntities) {
+      for (const et of item.types) {
+        if (assignedIds.has(et.id)) {
+          counts.set(et.id, (counts.get(et.id) ?? 0) + 1);
+        }
+      }
+    }
+    return counts;
+  }, [allEntities, types]);
+
+  const typeMenuEntities = useMemo(() => {
+    if (!typeMenu) return [];
+    const tid = typeMenu.type.id;
+    const list = allEntities.filter((e) => e.types.some((et) => et.id === tid));
+    const looksLikeIsoDates =
+      list.length > 1 && list.slice(0, 6).every((e) => ISO_DAY_RE.test(e.title.trim()));
+    return list.slice().sort((a, b) =>
+      looksLikeIsoDates
+        ? b.title.localeCompare(a.title)
+        : a.title.localeCompare(b.title, locale === "en" ? "en" : "de", { sensitivity: "base" }),
+    );
+  }, [allEntities, typeMenu, locale]);
+
+  const filteredTypeMenuEntities = useMemo(() => {
+    const q = typeMenuFilter.trim().toLowerCase();
+    if (!q) return typeMenuEntities;
+    return typeMenuEntities.filter((e) => e.title.toLowerCase().includes(q));
+  }, [typeMenuEntities, typeMenuFilter]);
+
+  useEffect(() => {
+    setTypeMenu(null);
+    setTypeMenuFilter("");
+  }, [entity.id]);
+
+  useEffect(() => {
+    if (!typeMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (typeMenuRef.current && !typeMenuRef.current.contains(e.target as Node)) {
+        setTypeMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setTypeMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [typeMenu]);
 
   const journalTabTypes = useMemo(
     () =>
@@ -656,12 +728,56 @@ export function EntityView({
           {types.length === 0 ? (
             <span className="pill pill-readonly-empty">{tx("Ohne Typ", "No type")}</span>
           ) : (
-            types.map((t) => (
-              <span key={t.id} className="pill pill-readonly">
-                <span>{t.icon}</span>
-                <span>{t.title}</span>
-              </span>
-            ))
+            types.map((t) => {
+              const count = typeCounts.get(t.id) ?? 0;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  className="pill pill-type-link"
+                  onClick={(e) => {
+                    setTypeMenu(null);
+                    if ((e.ctrlKey || e.metaKey) && onOpenTypeInSplit) {
+                      onOpenTypeInSplit(t.id);
+                    } else if (onOpenType) {
+                      onOpenType(t.id);
+                    } else {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setTypeMenuFilter("");
+                      setTypeMenu({
+                        type: t,
+                        x: Math.max(12, Math.min(rect.left, window.innerWidth - 310)),
+                        y: Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - 380)),
+                      });
+                    }
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button === 1 && onOpenTypeInSplit) {
+                      e.preventDefault();
+                      setTypeMenu(null);
+                      onOpenTypeInSplit(t.id);
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setTypeMenuFilter("");
+                    setTypeMenu({
+                      type: t,
+                      x: Math.max(12, Math.min(e.clientX, window.innerWidth - 310)),
+                      y: Math.max(12, Math.min(e.clientY, window.innerHeight - 380)),
+                    });
+                  }}
+                  title={tx(
+                    `Alle ${count} Objekte vom Typ „${t.title}“ anzeigen · Rechtsklick für Schnellliste · Strg+Klick für Split-Ansicht`,
+                    `Show all ${count} objects of type "${t.title}" · Right-click for quick list · Ctrl+Click for split view`,
+                  )}
+                >
+                  <span>{t.icon}</span>
+                  <span>{t.title}</span>
+                  {count > 0 && <span className="pill-type-count">{count}</span>}
+                </button>
+              );
+            })
           )}
           <button
             type="button"
@@ -1982,6 +2098,136 @@ export function EntityView({
           onRevisionRestored?.(restored).catch(() => {});
         }}
       />
+
+      {typeMenu && (
+        <div
+          ref={typeMenuRef}
+          className="type-context-menu"
+          role="menu"
+          aria-label={tx(
+            `Objekte vom Typ ${typeMenu.type.title}`,
+            `Objects of type ${typeMenu.type.title}`,
+          )}
+          style={{ left: typeMenu.x, top: typeMenu.y }}
+        >
+          <div className="type-context-menu-header">
+            <span className="type-context-menu-title">
+              <span>{typeMenu.type.icon}</span>
+              <span>{typeMenu.type.title}</span>
+              <span className="type-context-menu-count">{typeMenuEntities.length}</span>
+            </span>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setTypeMenu(null)}
+              aria-label={tx("Schließen", "Close")}
+            >
+              <X size={13} />
+            </button>
+          </div>
+
+          <div className="type-context-menu-actions">
+            {onOpenType && (
+              <button
+                type="button"
+                className="type-context-menu-action"
+                role="menuitem"
+                onClick={() => {
+                  const id = typeMenu.type.id;
+                  setTypeMenu(null);
+                  onOpenType(id);
+                }}
+              >
+                <List size={14} />
+                <span>{tx("Alle Objekte als Liste / Tabelle öffnen", "Open all objects as list / table")}</span>
+              </button>
+            )}
+            {onOpenTypeInSplit && (
+              <button
+                type="button"
+                className="type-context-menu-action"
+                role="menuitem"
+                onClick={() => {
+                  const id = typeMenu.type.id;
+                  setTypeMenu(null);
+                  onOpenTypeInSplit(id);
+                }}
+              >
+                <Columns2 size={14} />
+                <span>{tx("In geteilter Ansicht (Split) öffnen", "Open in split view")}</span>
+              </button>
+            )}
+            {onNewObjectForType && (
+              <button
+                type="button"
+                className="type-context-menu-action"
+                role="menuitem"
+                onClick={() => {
+                  const id = typeMenu.type.id;
+                  setTypeMenu(null);
+                  onNewObjectForType(id);
+                }}
+              >
+                <Plus size={14} />
+                <span>
+                  {tx(`Neues Objekt (${typeMenu.type.title})`, `New object (${typeMenu.type.title})`)}
+                </span>
+              </button>
+            )}
+          </div>
+
+          <div className="type-context-menu-divider" />
+
+          {typeMenuEntities.length > 6 && (
+            <div className="type-context-menu-search">
+              <input
+                className="input"
+                type="search"
+                autoFocus
+                placeholder={tx(
+                  `${typeMenuEntities.length} Einträge filtern…`,
+                  `Filter ${typeMenuEntities.length} items…`,
+                )}
+                value={typeMenuFilter}
+                onChange={(e) => setTypeMenuFilter(e.target.value)}
+              />
+            </div>
+          )}
+
+          <div className="type-context-menu-list" role="group">
+            {filteredTypeMenuEntities.length === 0 ? (
+              <div className="type-context-menu-empty">
+                {tx("Keine passenden Objekte gefunden.", "No matching objects found.")}
+              </div>
+            ) : (
+              filteredTypeMenuEntities.map((item) => {
+                const isCurrent = item.id === entity.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="type-context-menu-item"
+                    data-current={isCurrent ? "true" : undefined}
+                    role="menuitem"
+                    onClick={() => {
+                      setTypeMenu(null);
+                      if (!isCurrent) onSelectEntity(item.id);
+                    }}
+                  >
+                    <span className="type-context-menu-item-icon">{item.icon}</span>
+                    <span className="type-context-menu-item-title">{item.title}</span>
+                    {isCurrent && (
+                      <span className="type-context-menu-current-badge">
+                        {tx("Aktuell", "Current")}
+                      </span>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
 
       {conflict && (
         <ConflictResolveDialog

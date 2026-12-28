@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { CalendarClock, CalendarDays, Clock, SlidersHorizontal, Star, Tags, Trash2 } from "lucide-react";
 import { getIntlLocale, useI18n, type Locale } from "../i18n";
-import type { EntityListItem } from "../types";
+import type { EntityListItem, EntityRefBadge } from "../types";
 import { ModalDialog } from "./ModalDialog";
 import type { ActiveNav } from "./Sidebar";
 
@@ -16,6 +16,8 @@ interface HistoryDialogProps {
   entries: VisitHistoryEntry[];
   entities: EntityListItem[];
   archivedEntities: EntityListItem[];
+  types?: EntityRefBadge[];
+  archivedTypes?: EntityRefBadge[];
   favoriteIds: Set<string>;
   onClose: () => void;
   onSelectNav: (nav: ActiveNav) => void;
@@ -51,6 +53,8 @@ export function HistoryDialog({
   entries,
   entities,
   archivedEntities,
+  types = [],
+  archivedTypes = [],
   favoriteIds,
   onClose,
   onSelectNav,
@@ -105,6 +109,20 @@ export function HistoryDialog({
           };
         }
         if (nav.view === "types") {
+          if (nav.typeId) {
+            const foundType =
+              types.find((t) => t.id === nav.typeId) ??
+              archivedTypes.find((t) => t.id === nav.typeId);
+            if (foundType) {
+              return {
+                entry,
+                title: foundType.title,
+                icon: <span className="history-emoji">{foundType.icon}</span>,
+                subtitle: tx("Typ-Objektliste", "Type object list"),
+                isFavorite: false,
+              };
+            }
+          }
           return {
             entry,
             title: tx("Typen / Traits", "Types / Traits"),
@@ -128,7 +146,7 @@ export function HistoryDialog({
           item.title.toLowerCase().includes(q) || item.subtitle.toLowerCase().includes(q)
         );
       });
-  }, [entries, entities, archivedEntities, favoriteIds, query, tx]);
+  }, [entries, entities, archivedEntities, types, archivedTypes, favoriteIds, query, tx]);
 
   return (
     <ModalDialog open={open} onClose={onClose} title={tx("Verlauf — Zuletzt besucht", "History — Recently Visited")}>

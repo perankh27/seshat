@@ -688,16 +688,19 @@ export function App() {
           ...ov.entities.map((e) => e.id),
           ...ov.archivedEntities.map((e) => e.id),
         ]);
-        setOpenTabs((prev) =>
-          prev.filter((t) => t.nav.view !== "entity" || validEntityIds.has(t.nav.entityId)),
-        );
-        setRecentVisits((prev) =>
-          prev.filter((v) => v.nav.view !== "entity" || validEntityIds.has(v.nav.entityId)),
-        );
+        const validTypeIds = new Set([
+          ...ov.types.map((t) => t.id),
+          ...(ov.archivedTypes ?? []).map((t) => t.id),
+        ]);
+        const isNavTargetValid = (target: ActiveNav) => {
+          if (target.view === "entity") return validEntityIds.has(target.entityId);
+          if (target.view === "types" && target.typeId) return validTypeIds.has(target.typeId);
+          return true;
+        };
+        setOpenTabs((prev) => prev.filter((t) => isNavTargetValid(t.nav)));
+        setRecentVisits((prev) => prev.filter((v) => isNavTargetValid(v.nav)));
         setFavoriteIds((prev) => prev.filter((id) => validEntityIds.has(id)));
-        setSplitNav((prev) =>
-          prev && prev.view === "entity" && !validEntityIds.has(prev.entityId) ? null : prev,
-        );
+        setSplitNav((prev) => (prev && !isNavTargetValid(prev) ? null : prev));
         if (ov.entities.length > 0) {
           setNav((current) => {
             const existsInActiveOrArchived =
@@ -2005,6 +2008,8 @@ export function App() {
           activeTabId={getTabId(nav)}
           entities={overview?.entities ?? []}
           archivedEntities={overview?.archivedEntities ?? []}
+          types={overview?.types ?? []}
+          archivedTypes={overview?.archivedTypes ?? []}
           canGoBack={canGoBack}
           canGoForward={canGoForward}
           onGoBack={handleGoBack}
@@ -2131,6 +2136,12 @@ export function App() {
             dailyRefreshTick={dailyRefreshTick}
             findInNoteTick={findInNoteTick}
             onSelectEntity={(id) => openInTab({ view: "entity", entityId: id })}
+            onOpenType={(typeId) => openInTab({ view: "types", typeId })}
+            onOpenTypeInSplit={(typeId) => setSplitNav({ view: "types", typeId })}
+            onNewObjectForType={(typeId) => {
+              setNewDialogTypeIds([typeId]);
+              setNewDialogKind("object");
+            }}
             onWorkspaceMutated={() => {
               loadWorkspace(false).catch(() => {});
               loadSyncStatus().catch(() => {});
@@ -2194,6 +2205,7 @@ export function App() {
             entities={overview.entities}
             predicates={overview.predicates}
             highlightedTypeId={nav.typeId ?? null}
+            onClearHighlightedType={() => openInTab({ view: "types" })}
             onCreateType={() => {
               setNewDialogTypeIds([]);
               setNewDialogKind("type");
@@ -2251,7 +2263,9 @@ export function App() {
                     else if (val === "recent") setSplitNav({ view: "recent" });
                     else if (val === "types") setSplitNav({ view: "types" });
                     else if (val === "predicates") setSplitNav({ view: "predicates" });
-                    else if (val.startsWith("entity:")) {
+                    else if (val.startsWith("type:")) {
+                      setSplitNav({ view: "types", typeId: val.slice("type:".length) });
+                    } else if (val.startsWith("entity:")) {
                       setSplitNav({ view: "entity", entityId: val.slice("entity:".length) });
                     }
                   }}
@@ -2263,6 +2277,15 @@ export function App() {
                     <option value="types">🏷️ {tx("Typen / Datenbanken", "Types / Databases")}</option>
                     <option value="predicates">⚙️ {tx("Eigenschaften", "Properties")}</option>
                   </optgroup>
+                  {overview && overview.types.length > 0 && (
+                    <optgroup label={tx("Typ-Listen", "Type lists")}>
+                      {overview.types.map((t) => (
+                        <option key={t.id} value={`type:${t.id}`}>
+                          {t.icon} {t.title}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                   {overview && overview.entities.length > 0 && (
                     <optgroup label={tx("Objekte", "Objects")}>
                       {overview.entities.slice(0, 80).map((ent) => (
@@ -2389,6 +2412,12 @@ export function App() {
                     dailyRefreshTick={dailyRefreshTick}
                     findInNoteTick={0}
                     onSelectEntity={(id) => setSplitNav({ view: "entity", entityId: id })}
+                    onOpenType={(typeId) => setSplitNav({ view: "types", typeId })}
+                    onOpenTypeInSplit={(typeId) => openInTab({ view: "types", typeId })}
+                    onNewObjectForType={(typeId) => {
+                      setNewDialogTypeIds([typeId]);
+                      setNewDialogKind("object");
+                    }}
                     onWorkspaceMutated={() => {
                       loadWorkspace(false).catch(() => {});
                       loadSyncStatus().catch(() => {});
@@ -2453,6 +2482,7 @@ export function App() {
                     entities={overview.entities}
                     predicates={overview.predicates}
                     highlightedTypeId={splitNav.typeId ?? null}
+                    onClearHighlightedType={() => setSplitNav({ view: "types" })}
                     onCreateType={() => {
                       setNewDialogTypeIds([]);
                       setNewDialogKind("type");
@@ -2523,6 +2553,8 @@ export function App() {
         entries={recentVisits}
         entities={overview?.entities ?? []}
         archivedEntities={overview?.archivedEntities ?? []}
+        types={overview?.types ?? []}
+        archivedTypes={overview?.archivedTypes ?? []}
         favoriteIds={new Set(favoriteIds)}
         onClose={() => setHistoryOpen(false)}
         onSelectNav={(targetNav) => openInTab(targetNav)}

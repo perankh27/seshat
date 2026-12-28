@@ -744,6 +744,189 @@ textarea {
   user-select: none;
 }
 
+.pill-type-link {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.pill-type-link:hover {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+}
+
+.pill-type-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.pill-type-count {
+  font-size: 0.7rem;
+  font-weight: 600;
+  opacity: 0.7;
+  padding-inline-start: 0.1rem;
+}
+
+.type-context-menu {
+  position: fixed;
+  z-index: 1200;
+  inline-size: min(296px, calc(100vw - 24px));
+  max-block-size: min(370px, calc(100vh - 24px));
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.22));
+  overflow: hidden;
+}
+
+.type-context-menu-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.type-context-menu-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  font-size: 0.82rem;
+  font-weight: 650;
+  color: var(--text);
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.type-context-menu-count {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.05rem 0.42rem;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.type-context-menu-actions {
+  display: flex;
+  flex-direction: column;
+  padding: 0.3rem;
+  gap: 0.12rem;
+}
+
+.type-context-menu-action {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  inline-size: 100%;
+  padding: 0.42rem 0.55rem;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.type-context-menu-action:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.type-context-menu-divider {
+  block-size: 1px;
+  background: var(--border);
+}
+
+.type-context-menu-search {
+  padding: 0.4rem 0.45rem 0.25rem;
+}
+
+.type-context-menu-search .input {
+  inline-size: 100%;
+  padding: 0.32rem 0.55rem;
+  font-size: 0.8rem;
+}
+
+.type-context-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: 0.3rem;
+  overflow-y: auto;
+  max-block-size: 210px;
+}
+
+.type-context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  inline-size: 100%;
+  padding: 0.36rem 0.55rem;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 0.8rem;
+  text-align: start;
+  cursor: pointer;
+  transition: background 110ms ease;
+}
+
+.type-context-menu-item:hover {
+  background: var(--bg-subtle);
+}
+
+.type-context-menu-item[data-current="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.type-context-menu-item-icon {
+  flex-shrink: 0;
+  font-size: 0.9rem;
+}
+
+.type-context-menu-item-title {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.type-context-menu-current-badge {
+  flex-shrink: 0;
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 0.05rem 0.38rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.type-context-menu-empty {
+  padding: 0.65rem 0.55rem;
+  font-size: 0.78rem;
+  color: var(--text-faint);
+  text-align: center;
+}
+
 /* ==================== Nextcloud Birthday Calendar Button ==================== */
 .bday-cal-inline-group {
   display: inline-flex;

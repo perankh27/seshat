@@ -33,6 +33,7 @@ interface TypesViewProps {
   entities: EntityListItem[];
   predicates: PredicateDef[];
   highlightedTypeId?: string | null;
+  onClearHighlightedType?: () => void;
   onCreateType: () => void;
   onUpdateType: (id: string, patch: { title: string; icon: string; color?: string }) => Promise<void>;
   onArchiveType: (id: string, archived: boolean) => Promise<void>;
@@ -69,6 +70,7 @@ export function TypesView({
   entities,
   predicates,
   highlightedTypeId,
+  onClearHighlightedType,
   onCreateType,
   onUpdateType,
   onArchiveType,
@@ -95,7 +97,9 @@ export function TypesView({
   const [deletingTypeBusy, setDeletingTypeBusy] = useState(false);
 
   // Drill-down: Type Database View (Table, Kanban, Cards) with multi-select & bulk delete
-  const [activeListTypeId, setActiveListTypeId] = useState<string | null>(null);
+  const [activeListTypeId, setActiveListTypeId] = useState<string | null>(
+    highlightedTypeId ?? null,
+  );
   const [dbRefreshKey, setDbRefreshKey] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState<{
@@ -167,6 +171,12 @@ export function TypesView({
         : null,
     [activeListTypeId, types, archivedTypes],
   );
+
+  // Sync drill-down when navigating directly to a specific type (e.g. clicking a type pill on an entity)
+  useEffect(() => {
+    setActiveListTypeId(highlightedTypeId ?? null);
+    setSelectedIds(new Set());
+  }, [highlightedTypeId]);
 
   // Reset drill-down if the inspected type was deleted
   useEffect(() => {
@@ -319,6 +329,7 @@ export function TypesView({
               onClick={() => {
                 setActiveListTypeId(null);
                 setSelectedIds(new Set());
+                onClearHighlightedType?.();
               }}
             >
               <ArrowLeft size={14} />

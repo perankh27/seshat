@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
-import type { EntityListItem } from "../types";
+import type { EntityListItem, EntityRefBadge } from "../types";
 import type { ActiveNav } from "./Sidebar";
 
 export interface WorkspaceTab {
@@ -32,7 +32,7 @@ export function getTabId(nav: ActiveNav): string {
     case "timeline":
       return "timeline";
     case "types":
-      return "types";
+      return nav.typeId ? `type:${nav.typeId}` : "types";
     case "predicates":
       return "predicates";
   }
@@ -43,6 +43,8 @@ interface TabBarProps {
   activeTabId: string;
   entities: EntityListItem[];
   archivedEntities: EntityListItem[];
+  types?: EntityRefBadge[];
+  archivedTypes?: EntityRefBadge[];
   canGoBack: boolean;
   canGoForward: boolean;
   onGoBack: () => void;
@@ -62,6 +64,8 @@ export function TabBar({
   activeTabId,
   entities,
   archivedEntities,
+  types = [],
+  archivedTypes = [],
   canGoBack,
   canGoForward,
   onGoBack,
@@ -119,6 +123,18 @@ export function TabBar({
       };
     }
     if (tab.nav.view === "types") {
+      if (tab.nav.typeId) {
+        const typeId = tab.nav.typeId;
+        const foundType =
+          types.find((t) => t.id === typeId) ??
+          archivedTypes.find((t) => t.id === typeId);
+        if (foundType) {
+          return {
+            icon: <span className="workspace-tab-emoji">{foundType.icon}</span>,
+            label: foundType.title,
+          };
+        }
+      }
       return {
         icon: <Tags size={13} />,
         label: tx("Typen", "Types"),
