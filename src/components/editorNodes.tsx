@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
   mergeAttributes,
   Node,
@@ -7,10 +7,25 @@ import {
   ReactNodeViewRenderer,
   type NodeViewProps,
 } from "@tiptap/react";
-import { ChevronDown, ChevronRight, Image as ImageIcon, Maximize2, Trash2 } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  CornerDownLeft,
+  Eye,
+  EyeOff,
+  Image as ImageIcon,
+  Loader2,
+  Maximize2,
+  ScanText,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
 import { api, isTauriRuntime } from "../api";
 import { useI18n } from "../i18n";
-import type { EntityListItem } from "../types";
+import type { AttachmentMeta, EntityListItem, OcrAttachmentResult } from "../types";
 import { EmbedObjectCard } from "./EmbedObjectCard";
 
 // In-memory cache for Tauri base64 data URLs so inline images don't flicker on re-render
@@ -121,8 +136,18 @@ export const SeshatMentionNode = Node.create<SeshatMentionOptions>({
 
 // ==================== Inline Photo / Image Block Node ====================
 
+export interface InlineImagePreviewInfo {
+  attachmentId: string;
+  src: string;
+  filename: string;
+  caption: string;
+}
+
 export interface SeshatImageOptions {
-  onPreviewImage?: (src: string, filename: string, caption: string) => void;
+  onPreviewImage?: (info: InlineImagePreviewInfo) => void;
+  getAttachmentMeta?: (attachmentId: string) => AttachmentMeta | undefined;
+  onOcrImage?: (attachmentId: string, forceAi?: boolean) => Promise<OcrAttachmentResult>;
+  onInsertTextAfterImage?: (attachmentId: string, text: string) => void;
 }
 
 function ImageNodeView({ node, updateAttributes, deleteNode, extension, decorations }: NodeViewProps) {
@@ -147,6 +172,19 @@ function ImageNodeView({ node, updateAttributes, deleteNode, extension, decorati
   });
   const [failed, setFailed] = useState(false);
 
+  // OCR state for this inline image
+  const [localOcrText, setLocalOcrText] = useState<string | null>(null);
+  const [ocrMethod, setOcrMethod] = useState<string | null>(null);
+  const [ocrOpen, setOcrOpen] = useState(false);
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocrError, setOcrError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const metaExtracted = opts.getAttachmentMeta?.(attachmentId)?.extractedText?.trim() ?? "";
+  const extractedText = (localOcrText ?? metaExtracted).trim();
+
   useEffect(() => {
     if (!attachmentId) return;
     if (!isDesktop) {
@@ -166,6 +204,9 @@ function ImageNodeView({ node, updateAttributes, deleteNode, extension, decorati
         const url = `data:${data.meta.mimeType};base64,${data.dataBase64}`;
         imageSrcCache.set(attachmentId, url);
         setSrc(url);
+        if (data.meta.extractedText?.trim()) {
+          setLocalOcrText((prev) => prev ?? data.meta.extractedText!.trim());
+        }
       })
       .catch(() => {
         if (!cancelled) setFailed(true);
@@ -175,15 +216,102 @@ function ImageNodeView({ node, updateAttributes, deleteNode, extension, decorati
     };
   }, [attachmentId, isDesktop]);
 
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (ctxMenuRef.current && !ctxMenuRef.current.contains(e.target as globalThis.Node)) {
+        setCtxMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCtxMenu(null);
+    };
+    const onScroll = () => setCtxMenu(null);
+    document.addEventListener("mousedown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [ctxMenu]);
+
+  const runOcr = async (forceAi = false, insertAfter = false) => {
+    if (!attachmentId || ocrBusy) return;
+    setCtxMenu(null);
+    setOcrError(null);
+    setOcrBusy(true);
+    try {
+      const res = opts.onOcrImage
+        ? await opts.onOcrImage(attachmentId, forceAi)
+        : await api.ocrAttachment(attachmentId, forceAi);
+      const text = res.text.trim();
+      setLocalOcrText(text);
+      setOcrMethod(res.method);
+      if (insertAfter && text) {
+        opts.onInsertTextAfterImage?.(attachmentId, text);
+      } else {
+        setOcrOpen(true);
+      }
+    } catch (err) {
+      setOcrError(err instanceof Error ? err.message : String(err));
+      setOcrOpen(true);
+    } finally {
+      setOcrBusy(false);
+    }
+  };
+
+  const handleCopyOcr = async () => {
+    if (!extractedText) return;
+    setCtxMenu(null);
+    try {
+      await navigator.clipboard.writeText(extractedText);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleInsertBelow = () => {
+    setCtxMenu(null);
+    if (extractedText) {
+      opts.onInsertTextAfterImage?.(attachmentId, extractedText);
+    } else {
+      void runOcr(false, true);
+    }
+  };
+
+  const handleContextMenu = (e: ReactMouseEvent) => {
+    if (!attachmentId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 260;
+    const menuH = 260;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH));
+    setCtxMenu({ x, y });
+  };
+
+  const methodBadge =
+    ocrMethod === "tesseract-local"
+      ? tx("Lokal (Tesseract)", "Local (Tesseract)")
+      : ocrMethod?.startsWith("ai-ocr:")
+        ? tx("KI-OCR", "AI-OCR")
+        : null;
+
   return (
     <NodeViewWrapper className={blockClass} contentEditable={false}>
-      <div className="editor-image-frame">
+      <div className="editor-image-frame" onContextMenu={handleContextMenu}>
         {src && !failed ? (
           <img
             src={src}
             alt={caption || filename}
             className="editor-image-el"
-            onClick={() => opts.onPreviewImage?.(src, filename, caption)}
+            onClick={() =>
+              opts.onPreviewImage?.({ attachmentId, src, filename, caption })
+            }
           />
         ) : (
           <div className="editor-image-loading">
@@ -195,14 +323,62 @@ function ImageNodeView({ node, updateAttributes, deleteNode, extension, decorati
             </span>
           </div>
         )}
+
+        {/* Compact indexed-text indicator in top-left corner */}
+        {extractedText && !ocrOpen && (
+          <button
+            type="button"
+            className="editor-image-ocr-badge"
+            title={tx(
+              "Erkannten Text anzeigen (Rechtsklick für weitere OCR-Optionen)",
+              "Show recognized text (right-click for more OCR options)",
+            )}
+            onClick={(e) => {
+              e.stopPropagation();
+              setOcrOpen(true);
+            }}
+          >
+            <ScanText size={12} />
+            <span>{tx("Text", "Text")}</span>
+          </button>
+        )}
+
         <div className="editor-image-overlay">
+          {attachmentId && !failed && (
+            <button
+              type="button"
+              className="editor-image-action"
+              data-has-text={Boolean(extractedText) || undefined}
+              disabled={ocrBusy}
+              title={
+                ocrBusy
+                  ? tx("Erkenne Text…", "Recognizing text…")
+                  : extractedText
+                    ? tx("Erkannten Text ein-/ausblenden (Rechtsklick für KI-OCR)", "Toggle recognized text (right-click for AI-OCR)")
+                    : tx("Text aus Bild erkennen (OCR · Rechtsklick für mehr)", "Recognize text in image (OCR · right-click for more)")
+              }
+              aria-label={tx("Text erkennen (OCR)", "Recognize text (OCR)")}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (extractedText) {
+                  setOcrOpen((v) => !v);
+                } else {
+                  void runOcr(false, false);
+                }
+              }}
+            >
+              {ocrBusy ? <Loader2 size={14} className="spin" /> : <ScanText size={14} />}
+            </button>
+          )}
           {src && !failed && (
             <button
               type="button"
               className="editor-image-action"
               title={tx("Groß anzeigen", "View full size")}
               aria-label={tx("Groß anzeigen", "View full size")}
-              onClick={() => opts.onPreviewImage?.(src, filename, caption)}
+              onClick={() =>
+                opts.onPreviewImage?.({ attachmentId, src, filename, caption })
+              }
             >
               <Maximize2 size={14} />
             </button>
@@ -218,6 +394,7 @@ function ImageNodeView({ node, updateAttributes, deleteNode, extension, decorati
           </button>
         </div>
       </div>
+
       <input
         className="editor-image-caption"
         value={caption}
@@ -229,6 +406,188 @@ function ImageNodeView({ node, updateAttributes, deleteNode, extension, decorati
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
       />
+
+      {/* Collapsible Recognized Text Panel directly below image */}
+      {(ocrOpen || ocrError) && (
+        <div
+          className="editor-image-ocr-panel"
+          onMouseDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          <div className="editor-image-ocr-head">
+            <span className="editor-image-ocr-title">
+              <ScanText size={13} />
+              <span>{tx("Erkannter Text", "Recognized text")}</span>
+              {methodBadge && <span className="mode-badge">{methodBadge}</span>}
+            </span>
+            <div className="editor-image-ocr-actions">
+              {extractedText && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void handleCopyOcr()}
+                    title={tx("Text in Zwischenablage kopieren", "Copy text to clipboard")}
+                  >
+                    {copied ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{copied ? tx("Kopiert", "Copied") : tx("Kopieren", "Copy")}</span>
+                  </button>
+                  {opts.onInsertTextAfterImage && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={handleInsertBelow}
+                      title={tx("Als bearbeitbaren Text unter dem Bild einfügen", "Insert as editable text below image")}
+                    >
+                      <CornerDownLeft size={12} />
+                      <span>{tx("Unter Bild einfügen", "Insert below")}</span>
+                    </button>
+                  )}
+                </>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={ocrBusy}
+                onClick={() => void runOcr(true, false)}
+                title={tx(
+                  "Mit KI-OCR verfeinern (ideal für Handschrift, Tabellen & schwierige Fotos)",
+                  "Refine with AI-OCR (ideal for handwriting, tables & difficult photos)",
+                )}
+              >
+                {ocrBusy ? <Loader2 size={12} className="spin" /> : <Sparkles size={12} />}
+                <span>{tx("KI-OCR", "AI-OCR")}</span>
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  setOcrOpen(false);
+                  setOcrError(null);
+                }}
+                title={tx("Ausblenden", "Hide")}
+                aria-label={tx("Ausblenden", "Hide")}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+
+          {ocrError && (
+            <div className="sync-banner" data-kind="err" style={{ marginBlockStart: "0.45rem" }}>
+              <span>{ocrError}</span>
+            </div>
+          )}
+
+          {ocrBusy && !extractedText && (
+            <div className="editor-image-ocr-busy">
+              <Loader2 size={14} className="spin" />
+              <span>{tx("Erkenne Text aus Bild…", "Recognizing text from image…")}</span>
+            </div>
+          )}
+
+          {extractedText && <pre className="editor-image-ocr-text">{extractedText}</pre>}
+        </div>
+      )}
+
+      {/* Right-click context menu on the image */}
+      {ctxMenu && (
+        <div
+          ref={ctxMenuRef}
+          className="editor-image-ctx-menu"
+          style={{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }}
+          role="menu"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="editor-image-ctx-item"
+            role="menuitem"
+            disabled={ocrBusy}
+            onClick={() => void runOcr(false, false)}
+          >
+            <ScanText size={14} />
+            <span>
+              {extractedText
+                ? tx("Text erneut erkennen (Lokal)", "Re-recognize text (Local)")
+                : tx("Text erkennen (OCR)", "Recognize text (OCR)")}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="editor-image-ctx-item"
+            role="menuitem"
+            disabled={ocrBusy}
+            onClick={() => void runOcr(true, false)}
+          >
+            <Sparkles size={14} />
+            <span>{tx("Mit KI-OCR verfeinern", "Refine with AI-OCR")}</span>
+          </button>
+          {opts.onInsertTextAfterImage && (
+            <button
+              type="button"
+              className="editor-image-ctx-item"
+              role="menuitem"
+              disabled={ocrBusy}
+              onClick={handleInsertBelow}
+            >
+              <CornerDownLeft size={14} />
+              <span>
+                {extractedText
+                  ? tx("Erkannten Text unter Bild einfügen", "Insert recognized text below image")
+                  : tx("Text erkennen & unter Bild einfügen", "Recognize text & insert below")}
+              </span>
+            </button>
+          )}
+          {extractedText && (
+            <>
+              <div className="editor-image-ctx-sep" />
+              <button
+                type="button"
+                className="editor-image-ctx-item"
+                role="menuitem"
+                onClick={() => void handleCopyOcr()}
+              >
+                <Copy size={14} />
+                <span>{tx("Erkannten Text kopieren", "Copy recognized text")}</span>
+              </button>
+              <button
+                type="button"
+                className="editor-image-ctx-item"
+                role="menuitem"
+                onClick={() => {
+                  setCtxMenu(null);
+                  setOcrOpen((v) => !v);
+                }}
+              >
+                {ocrOpen ? <EyeOff size={14} /> : <Eye size={14} />}
+                <span>
+                  {ocrOpen
+                    ? tx("Erkannten Text ausblenden", "Hide recognized text")
+                    : tx("Erkannten Text anzeigen", "Show recognized text")}
+                </span>
+              </button>
+            </>
+          )}
+          {src && !failed && (
+            <>
+              <div className="editor-image-ctx-sep" />
+              <button
+                type="button"
+                className="editor-image-ctx-item"
+                role="menuitem"
+                onClick={() => {
+                  setCtxMenu(null);
+                  opts.onPreviewImage?.({ attachmentId, src, filename, caption });
+                }}
+              >
+                <Maximize2 size={14} />
+                <span>{tx("Groß anzeigen", "View full size")}</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </NodeViewWrapper>
   );
 }
@@ -243,6 +602,9 @@ export const SeshatImageNode = Node.create<SeshatImageOptions>({
   addOptions() {
     return {
       onPreviewImage: undefined,
+      getAttachmentMeta: undefined,
+      onOcrImage: undefined,
+      onInsertTextAfterImage: undefined,
     };
   },
 

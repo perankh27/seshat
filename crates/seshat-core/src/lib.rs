@@ -6,6 +6,7 @@ pub mod import_bank;
 pub mod import_obsidian;
 pub mod merge;
 pub mod models;
+pub mod ocr;
 pub mod parser;
 pub mod pdf_text;
 pub mod seed;

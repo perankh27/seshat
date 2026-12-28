@@ -1021,10 +1021,12 @@ export function EntityView({
             allEntities={allEntities}
             allTypes={allTypes}
             allPredicates={allPredicates}
+            attachments={attachments}
             contextDayKey={journalDayKey}
             onSaveDoc={(docJson) => onUpdateEntity({ docJson })}
             onSelectEntity={onSelectEntity}
             onEmbeddedObjectMutated={onWorkspaceMutated}
+            onAttachmentOcrUpdated={onWorkspaceMutated}
             onQuickCreateEntity={onQuickCreateEntity}
             onUploadInlineImage={(file, dataBase64) =>
               onAddAttachment({

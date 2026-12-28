@@ -301,10 +301,36 @@ pub async fn ocr_attachment(
                     method: "pdf-local".into(),
                 });
             }
+        } else if seshat_core::ocr::is_ocr_image(&meta.mime_type, &meta.filename) {
+            let bytes_clone = bytes.clone();
+            let mime_clone = meta.mime_type.clone();
+            let name_clone = meta.filename.clone();
+            if let Ok(Ok(Ok(seshat_core::ocr::LocalOcrOutcome::Text(local_txt)))) =
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    tokio::task::spawn_blocking(move || {
+                        seshat_core::ocr::tesseract_ocr_image_bytes(
+                            &bytes_clone,
+                            &mime_clone,
+                            &name_clone,
+                        )
+                    }),
+                )
+                .await
+            {
+                let updated = lock_db(&state)?
+                    .update_attachment_text(&attachment_id, Some(local_txt.clone()))
+                    .map_err(|e| e.to_string())?;
+                return Ok(OcrAttachmentResult {
+                    attachment: updated,
+                    text: local_txt,
+                    method: "tesseract-local".into(),
+                });
+            }
         }
     }
 
-    // Trigger AI-OCR on the configured sync server (sync first if attachment isn't on server yet)
+    // Trigger server OCR (Tesseract offline in container + AI-OCR fallback / force_ai)
     let _ = sync_client::run_sync(state.db.clone(), state.sync_runtime.clone(), None).await;
     let remote = sync_client::ocr_attachment_on_server(&sync_cfg, &attachment_id, force).await?;
     let updated = lock_db(&state)?

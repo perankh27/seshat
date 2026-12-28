@@ -326,13 +326,17 @@ export function AttachmentsSection({
                       disabled={Boolean(ocrBusyId)}
                       title={
                         extracted
-                          ? tx("Text erneut per KI-OCR auslesen", "Re-extract text with AI-OCR")
-                          : tx("Text auslesen (PDF / KI-OCR)", "Extract text (PDF / AI-OCR)")
+                          ? tx("Mit KI-OCR verfeinern (Handschrift & Tabellen)", "Refine with AI-OCR (handwriting & tables)")
+                          : tx("Text auslesen (Lokal / OCR)", "Extract text (Local / OCR)")
                       }
                       aria-label={tx("Text auslesen (OCR)", "Extract text (OCR)")}
                       onClick={() => handleRunOcr(att, Boolean(extracted))}
                     >
-                      <Sparkles size={14} className={isOcrBusy ? "spin" : undefined} />
+                      {extracted ? (
+                        <Sparkles size={14} className={isOcrBusy ? "spin" : undefined} />
+                      ) : (
+                        <ScanText size={14} className={isOcrBusy ? "spin" : undefined} />
+                      )}
                     </button>
                   )}
                   <button
@@ -410,21 +414,32 @@ export function AttachmentsSection({
               <span className="attachment-meta">
                 {formatFileSize(lightbox.meta.sizeBytes)} · {lightbox.meta.mimeType}
               </span>
-              <div style={{ display: "flex", gap: "0.4rem" }}>
+              <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
                 {supportsOcr(lightbox.meta) && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={Boolean(ocrBusyId)}
-                    onClick={() => handleRunOcr(lightbox.meta, Boolean(lightboxExtracted))}
-                  >
-                    <Sparkles size={14} className={ocrBusyId === lightbox.meta.id ? "spin" : undefined} />
-                    {ocrBusyId === lightbox.meta.id
-                      ? tx("Lese Text aus…", "Extracting text…")
-                      : lightboxExtracted
-                        ? tx("KI-OCR erneut", "Re-run AI-OCR")
-                        : tx("Text auslesen (KI-OCR)", "Extract text (AI-OCR)")}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={Boolean(ocrBusyId)}
+                      onClick={() => handleRunOcr(lightbox.meta, false)}
+                      title={tx("Schnelles Offline-OCR (Tesseract / PDF)", "Fast offline OCR (Tesseract / PDF)")}
+                    >
+                      <ScanText size={14} className={ocrBusyId === lightbox.meta.id ? "spin" : undefined} />
+                      {ocrBusyId === lightbox.meta.id
+                        ? tx("Lese Text aus…", "Extracting text…")
+                        : tx("Text erkennen", "Recognize text")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={Boolean(ocrBusyId)}
+                      onClick={() => handleRunOcr(lightbox.meta, true)}
+                      title={tx("Mit KI-OCR verfeinern (Handschrift & komplexe Layouts)", "Refine with AI-OCR (handwriting & complex layouts)")}
+                    >
+                      <Sparkles size={14} className={ocrBusyId === lightbox.meta.id ? "spin" : undefined} />
+                      {tx("Mit KI verfeinern", "Refine with AI")}
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"

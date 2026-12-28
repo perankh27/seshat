@@ -17,6 +17,7 @@ import {
   AtSign,
   Bold,
   Calendar,
+  Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -25,6 +26,7 @@ import {
   Clock,
   Code,
   Copy,
+  CornerDownLeft,
   ExternalLink,
   FileCode2,
   GripVertical,
@@ -39,11 +41,13 @@ import {
   List,
   ListChecks,
   ListOrdered,
+  Loader2,
   Minus,
   Pilcrow,
   Plus,
   Quote,
   Redo2,
+  ScanText,
   Scissors,
   Search,
   Settings2,
@@ -65,6 +69,7 @@ import type {
   Entity,
   EntityListItem,
   EntityRefBadge,
+  OcrAttachmentResult,
   PredicateDef,
 } from "../types";
 import {
@@ -133,6 +138,7 @@ import {
   SeshatImageNode,
   SeshatMentionNode,
   SeshatToggleNode,
+  type InlineImagePreviewInfo,
 } from "./editorNodes";
 import {
   getNoteSearchState,
@@ -144,6 +150,7 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const AUTO_JUMP_END_KEY = "seshat_editor_auto_jump_end";
 const LINKS_CLICKABLE_KEY = "seshat_editor_links_clickable";
 const AUTOLINK_PASTE_KEY = "seshat_editor_autolink_paste";
+const AUTO_OCR_IMAGES_KEY = "seshat_editor_auto_ocr_images";
 
 function loadBoolPref(key: string, defaultVal: boolean): boolean {
   try {
@@ -168,10 +175,12 @@ interface RichEditorProps {
   allEntities?: EntityListItem[];
   allTypes?: EntityRefBadge[];
   allPredicates?: PredicateDef[];
+  attachments?: AttachmentMeta[];
   contextDayKey?: string | null;
   onSaveDoc: (docJson: Record<string, unknown>) => Promise<void>;
   onSelectEntity?: (entityId: string) => void;
   onEmbeddedObjectMutated?: () => void;
+  onAttachmentOcrUpdated?: () => void | Promise<void>;
   onUploadInlineImage?: (file: File, dataBase64: string) => Promise<AttachmentMeta>;
   onQuickCreateEntity?: (
     title: string,
@@ -235,10 +244,12 @@ export function RichEditor({
   allEntities = [],
   allTypes = [],
   allPredicates = [],
+  attachments = [],
   contextDayKey = null,
   onSaveDoc,
   onSelectEntity,
   onEmbeddedObjectMutated,
+  onAttachmentOcrUpdated,
   onUploadInlineImage,
   onQuickCreateEntity,
   onOpenInlineFact,
@@ -258,9 +269,11 @@ export function RichEditor({
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [lightbox, setLightbox] = useState<{ src: string; filename: string; caption: string } | null>(
-    null,
-  );
+  const [lightbox, setLightbox] = useState<InlineImagePreviewInfo | null>(null);
+  const [ocrTextOverrides, setOcrTextOverrides] = useState<Record<string, string>>({});
+  const [lightboxOcrBusy, setLightboxOcrBusy] = useState(false);
+  const [lightboxOcrError, setLightboxOcrError] = useState<string | null>(null);
+  const [lightboxCopied, setLightboxCopied] = useState(false);
   const [hoveredHandle, setHoveredHandle] = useState<HoveredHandleState | null>(null);
   const [dragOverlay, setDragOverlay] = useState<DragOverlayState | null>(null);
   const [blockMenu, setBlockMenu] = useState<BlockMenuState | null>(null);
@@ -273,6 +286,9 @@ export function RichEditor({
   );
   const [autoLinkPaste, setAutoLinkPaste] = useState<boolean>(() =>
     loadBoolPref(AUTOLINK_PASTE_KEY, true),
+  );
+  const [autoOcrImages, setAutoOcrImages] = useState<boolean>(() =>
+    loadBoolPref(AUTO_OCR_IMAGES_KEY, true),
   );
   const [dateTimePrefs, setDateTimePrefs] = useState<DateTimeInsertPrefs>(loadDateTimePrefs);
   const [formatModalOpen, setFormatModalOpen] = useState(false);
@@ -333,6 +349,14 @@ export function RichEditor({
   linksClickableRef.current = linksClickable;
   const autoLinkPasteRef = useRef(autoLinkPaste);
   autoLinkPasteRef.current = autoLinkPaste;
+  const autoOcrImagesRef = useRef(autoOcrImages);
+  autoOcrImagesRef.current = autoOcrImages;
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
+  const ocrOverridesRef = useRef(ocrTextOverrides);
+  ocrOverridesRef.current = ocrTextOverrides;
+  const onAttachmentOcrUpdatedRef = useRef(onAttachmentOcrUpdated);
+  onAttachmentOcrUpdatedRef.current = onAttachmentOcrUpdated;
   const dateTimePrefsRef = useRef(dateTimePrefs);
   dateTimePrefsRef.current = dateTimePrefs;
   const handleBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -411,6 +435,22 @@ export function RichEditor({
             { type: "paragraph" },
           ])
           .run();
+
+        // Optional silent background OCR so newly pasted/uploaded photos are immediately searchable
+        if (autoOcrImagesRef.current && meta.id) {
+          void api
+            .ocrAttachment(meta.id, false)
+            .then((res) => {
+              const txt = res.text.trim();
+              if (txt) {
+                setOcrTextOverrides((prev) => ({ ...prev, [meta.id]: txt }));
+                void onAttachmentOcrUpdatedRef.current?.();
+              }
+            })
+            .catch(() => {
+              // Silent in background (e.g. photo without text or offline without local tesseract)
+            });
+        }
       }
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : String(err));
@@ -524,7 +564,76 @@ export function RichEditor({
           onMutated: () => onEmbeddedMutatedRef.current?.(),
         }),
         SeshatImageNode.configure({
-          onPreviewImage: (src, filename, caption) => setLightbox({ src, filename, caption }),
+          onPreviewImage: (info) => {
+            setLightboxOcrError(null);
+            setLightboxCopied(false);
+            setLightbox(info);
+          },
+          getAttachmentMeta: (attachmentId) => {
+            const override = ocrOverridesRef.current[attachmentId];
+            const found = attachmentsRef.current.find((a) => a.id === attachmentId);
+            if (override !== undefined) {
+              return found
+                ? { ...found, extractedText: override }
+                : {
+                    id: attachmentId,
+                    entityId,
+                    factId: null,
+                    filename: "",
+                    mimeType: "image/png",
+                    sizeBytes: 0,
+                    sha256: "",
+                    note: null,
+                    extractedText: override,
+                    createdAt: "",
+                  };
+            }
+            return found;
+          },
+          onOcrImage: async (attachmentId, forceAi = false): Promise<OcrAttachmentResult> => {
+            const res = await api.ocrAttachment(attachmentId, forceAi);
+            setOcrTextOverrides((prev) => ({ ...prev, [attachmentId]: res.text.trim() }));
+            void onAttachmentOcrUpdatedRef.current?.();
+            return res;
+          },
+          onInsertTextAfterImage: (attachmentId, text) => {
+            const ed = editorRef.current;
+            const cleaned = text.trim();
+            if (!ed || ed.isDestroyed || !cleaned) return;
+            const blocks = cleaned
+              .split(/\n{2,}/)
+              .map((para) => para.trim())
+              .filter(Boolean)
+              .map((para) => {
+                const lines = para.split("\n");
+                const content: Record<string, unknown>[] = [];
+                lines.forEach((line, idx) => {
+                  if (idx > 0) content.push({ type: "hardBreak" });
+                  if (line) content.push({ type: "text", text: line });
+                });
+                return { type: "paragraph", content };
+              });
+            if (blocks.length === 0) return;
+
+            let insertPos: number | null = null;
+            ed.state.doc.descendants((node, pos) => {
+              if (
+                insertPos === null &&
+                node.type.name === "seshatImage" &&
+                String(node.attrs.attachmentId ?? "") === attachmentId
+              ) {
+                insertPos = pos + node.nodeSize;
+                return false;
+              }
+              return true;
+            });
+
+            if (insertPos !== null) {
+              ed.chain().focus().insertContentAt(insertPos, blocks).run();
+            } else {
+              ed.chain().focus("end").insertContent(blocks).run();
+            }
+          },
         }),
         SeshatLinkMark.configure({
           getClickToOpen: () => linksClickableRef.current,
@@ -813,6 +922,14 @@ export function RichEditor({
     setAutoLinkPaste((prev) => {
       const next = !prev;
       saveBoolPref(AUTOLINK_PASTE_KEY, next);
+      return next;
+    });
+  };
+
+  const toggleAutoOcrImages = () => {
+    setAutoOcrImages((prev) => {
+      const next = !prev;
+      saveBoolPref(AUTO_OCR_IMAGES_KEY, next);
       return next;
     });
   };
@@ -1645,6 +1762,21 @@ export function RichEditor({
           { type: "paragraph" },
         ])
         .run();
+
+      if (autoOcrImagesRef.current && meta.id && !meta.extractedText?.trim()) {
+        void api
+          .ocrAttachment(meta.id, false)
+          .then((res) => {
+            const txt = res.text.trim();
+            if (txt) {
+              setOcrTextOverrides((prev) => ({ ...prev, [meta.id]: txt }));
+              void onAttachmentOcrUpdatedRef.current?.();
+            }
+          })
+          .catch(() => {
+            // Silent in background
+          });
+      }
     };
     return () => {
       insertImageRef.current = null;
@@ -3484,15 +3616,139 @@ export function RichEditor({
       {/* Inline Image Lightbox */}
       <ModalDialog
         open={Boolean(lightbox)}
-        onClose={() => setLightbox(null)}
+        onClose={() => {
+          setLightbox(null);
+          setLightboxOcrError(null);
+        }}
         title={lightbox ? lightbox.caption || lightbox.filename : ""}
       >
-        {lightbox && (
-          <div className="dialog-body">
-            <img src={lightbox.src} alt={lightbox.caption || lightbox.filename} className="lightbox-img" />
-            {lightbox.caption && <div className="timeline-note">{lightbox.caption}</div>}
-          </div>
-        )}
+        {lightbox && (() => {
+          const lbText = (
+            ocrTextOverrides[lightbox.attachmentId] ??
+            attachments.find((a) => a.id === lightbox.attachmentId)?.extractedText ??
+            ""
+          ).trim();
+          const runLightboxOcr = async (forceAi: boolean) => {
+            if (!lightbox.attachmentId || lightboxOcrBusy) return;
+            setLightboxOcrError(null);
+            setLightboxOcrBusy(true);
+            try {
+              const res = await api.ocrAttachment(lightbox.attachmentId, forceAi);
+              setOcrTextOverrides((prev) => ({ ...prev, [lightbox.attachmentId]: res.text.trim() }));
+              void onAttachmentOcrUpdatedRef.current?.();
+            } catch (err) {
+              setLightboxOcrError(err instanceof Error ? err.message : String(err));
+            } finally {
+              setLightboxOcrBusy(false);
+            }
+          };
+          const insertFromLightbox = () => {
+            if (!lbText || !editor || editor.isDestroyed) return;
+            const blocks = lbText
+              .split(/\n{2,}/)
+              .map((para) => para.trim())
+              .filter(Boolean)
+              .map((para) => {
+                const lines = para.split("\n");
+                const content: Record<string, unknown>[] = [];
+                lines.forEach((line, idx) => {
+                  if (idx > 0) content.push({ type: "hardBreak" });
+                  if (line) content.push({ type: "text", text: line });
+                });
+                return { type: "paragraph", content };
+              });
+            if (blocks.length === 0) return;
+            let insertPos: number | null = null;
+            editor.state.doc.descendants((node, pos) => {
+              if (
+                insertPos === null &&
+                node.type.name === "seshatImage" &&
+                String(node.attrs.attachmentId ?? "") === lightbox.attachmentId
+              ) {
+                insertPos = pos + node.nodeSize;
+                return false;
+              }
+              return true;
+            });
+            setLightbox(null);
+            if (insertPos !== null) {
+              editor.chain().focus().insertContentAt(insertPos, blocks).run();
+            } else {
+              editor.chain().focus("end").insertContent(blocks).run();
+            }
+          };
+
+          return (
+            <div className="dialog-body">
+              <img src={lightbox.src} alt={lightbox.caption || lightbox.filename} className="lightbox-img" />
+              {lightbox.caption && <div className="timeline-note">{lightbox.caption}</div>}
+
+              {lightboxOcrError && (
+                <div className="sync-banner" data-kind="err">
+                  <span>{lightboxOcrError}</span>
+                </div>
+              )}
+
+              {lbText && (
+                <div className="attachment-ocr-box">
+                  <div className="attachment-ocr-head">
+                    <span>
+                      <ScanText size={13} /> {tx("Erkannter Text", "Recognized text")}
+                    </span>
+                    <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(lbText);
+                            setLightboxCopied(true);
+                            window.setTimeout(() => setLightboxCopied(false), 1800);
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                      >
+                        {lightboxCopied ? <Check size={13} /> : <Copy size={13} />}
+                        {lightboxCopied ? tx("Kopiert", "Copied") : tx("Kopieren", "Copy")}
+                      </button>
+                      <button type="button" className="btn btn-sm" onClick={insertFromLightbox}>
+                        <CornerDownLeft size={13} />
+                        {tx("Unter Bild einfügen", "Insert below image")}
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="lightbox-pre">{lbText}</pre>
+                </div>
+              )}
+
+              {lightbox.attachmentId && (
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.4rem", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={lightboxOcrBusy}
+                    onClick={() => void runLightboxOcr(false)}
+                  >
+                    {lightboxOcrBusy ? <Loader2 size={14} className="spin" /> : <ScanText size={14} />}
+                    {lightboxOcrBusy
+                      ? tx("Erkenne Text…", "Recognizing text…")
+                      : tx("Text erkennen (Lokal)", "Recognize text (Local)")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={lightboxOcrBusy}
+                    onClick={() => void runLightboxOcr(true)}
+                  >
+                    <Sparkles size={14} className={lightboxOcrBusy ? "spin" : undefined} />
+                    {tx("Mit KI-OCR verfeinern", "Refine with AI-OCR")}
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </ModalDialog>
 
       {/* Date & Time Insert Format Configuration Dialog */}
@@ -3730,6 +3986,23 @@ export function RichEditor({
                     {tx(
                       "Beim Einfügen (Strg+V) einer Web-Adresse wird diese direkt als klickbarer Link gesetzt.",
                       "Automatically turns pasted web addresses into clickable links.",
+                    )}
+                  </small>
+                </span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={autoOcrImages}
+                  onChange={toggleAutoOcrImages}
+                />
+                <span>
+                  <strong>{tx("Text in neuen Bildern automatisch erkennen (OCR)", "Auto-recognize text in new images (OCR)")}</strong>
+                  <small style={{ display: "block", color: "var(--text-muted)" }}>
+                    {tx(
+                      "Liest neu eingefügte Fotos & Screenshots still im Hintergrund lokal per Tesseract aus, damit sie sofort in der Volltextsuche gefunden werden.",
+                      "Silently runs local Tesseract OCR on newly inserted photos & screenshots in the background so they are immediately searchable.",
                     )}
                   </small>
                 </span>

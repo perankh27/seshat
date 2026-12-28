@@ -1287,8 +1287,10 @@ async fn web_ocr_attachment_handler(
         }
     };
 
-    // 1. Try fast zero-cost local PDF/text extraction first unless AI OCR is explicitly forced
+    // 1. Try fast zero-cost local PDF/text extraction or offline Tesseract image OCR first,
+    //    unless AI-OCR is explicitly forced (e.g. "Mit KI-OCR verfeinern" for handwriting/complex layouts).
     let mut method = "pdf-local".to_string();
+    let mut tesseract_ran_empty = false;
     let extracted_text = if !req.force_ai {
         if let Some(local_txt) =
             seshat_core::pdf_text::extract_attachment_text(&meta.filename, &meta.mime_type, &bytes)
@@ -1297,6 +1299,41 @@ async fn web_ocr_attachment_handler(
                 Some(local_txt)
             } else {
                 None
+            }
+        } else if seshat_core::ocr::is_ocr_image(&meta.mime_type, &meta.filename) {
+            let bytes_clone = bytes.clone();
+            let mime_clone = meta.mime_type.clone();
+            let name_clone = meta.filename.clone();
+            let ocr_res = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                tokio::task::spawn_blocking(move || {
+                    seshat_core::ocr::tesseract_ocr_image_bytes(&bytes_clone, &mime_clone, &name_clone)
+                }),
+            )
+            .await;
+
+            match ocr_res {
+                Ok(Ok(Ok(seshat_core::ocr::LocalOcrOutcome::Text(txt)))) => {
+                    method = "tesseract-local".to_string();
+                    Some(txt)
+                }
+                Ok(Ok(Ok(seshat_core::ocr::LocalOcrOutcome::NoTextFound))) => {
+                    tesseract_ran_empty = true;
+                    None
+                }
+                Ok(Ok(Ok(seshat_core::ocr::LocalOcrOutcome::Unavailable))) => None,
+                Ok(Ok(Err(e))) => {
+                    tracing::warn!("Local Tesseract OCR error on {}: {e}", meta.filename);
+                    None
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!("Tesseract join error: {e}");
+                    None
+                }
+                Err(_) => {
+                    tracing::warn!("Local Tesseract OCR timed out on {}", meta.filename);
+                    None
+                }
             }
         } else {
             None
@@ -1317,18 +1354,22 @@ async fn web_ocr_attachment_handler(
             let cfg = if entity_is_sensitive {
                 let Some(scfg) = assistant::AssistantConfig::resolve_sensitive_from_state(&state)
                 else {
-                    return err_resp(
-                        StatusCode::FORBIDDEN,
-                        "Dieses Objekt ist als „Sensible Daten“ markiert. KI-OCR über das Standard-Modell ist gesperrt — bitte konfiguriere ein lokales Sensible-Daten-Modell.",
-                    );
+                    let msg = if tesseract_ran_empty {
+                        "Kein gedruckter Text im Bild erkannt (lokales Tesseract). Da das Objekt als „Sensible Daten“ markiert ist, ist Cloud-KI-OCR gesperrt."
+                    } else {
+                        "Dieses Objekt ist als „Sensible Daten“ markiert. KI-OCR über das Standard-Modell ist gesperrt — bitte konfiguriere ein lokales Sensible-Daten-Modell."
+                    };
+                    return err_resp(StatusCode::FORBIDDEN, msg);
                 };
                 scfg
             } else {
                 let Some(cfg) = assistant::AssistantConfig::resolve_from_state(&state) else {
-                    return err_resp(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "KI-Assistent ist nicht konfiguriert (Einstellungen → KI-Assistent), daher ist KI-OCR aktuell nicht verfügbar.",
-                    );
+                    let msg = if tesseract_ran_empty {
+                        "Kein lesbarer Text im Bild erkannt (Tesseract)."
+                    } else {
+                        "KI-Assistent ist nicht konfiguriert (Einstellungen → KI-Assistent), daher ist KI-OCR aktuell nicht verfügbar."
+                    };
+                    return err_resp(StatusCode::SERVICE_UNAVAILABLE, msg);
                 };
                 cfg
             };
@@ -1337,7 +1378,15 @@ async fn web_ocr_attachment_handler(
             match assistant::ocr_attachment_bytes(&cfg, &meta.filename, &meta.mime_type, &b64).await
             {
                 Ok(t) => t,
-                Err(e) => return err_resp(StatusCode::BAD_GATEWAY, e),
+                Err(e) => {
+                    if tesseract_ran_empty && !req.force_ai {
+                        return err_resp(
+                            StatusCode::BAD_GATEWAY,
+                            format!("Kein gedruckter Text erkannt (Tesseract) und KI-OCR-Fallback fehlgeschlagen: {e}"),
+                        );
+                    }
+                    return err_resp(StatusCode::BAD_GATEWAY, e);
+                }
             }
         }
     };
