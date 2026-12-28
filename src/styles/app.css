@@ -2011,7 +2011,8 @@ textarea {
   position: absolute;
   inset-inline-start: 0.45rem;
   z-index: 45;
-  min-inline-size: 210px;
+  min-inline-size: 220px;
+  max-inline-size: calc(100% - 0.9rem);
   display: flex;
   flex-direction: column;
   gap: 0.12rem;
@@ -2078,6 +2079,10 @@ textarea {
   cursor: pointer;
 }
 
+.editor-block-menu-item svg {
+  flex-shrink: 0;
+}
+
 .editor-block-menu-item:hover:not(:disabled) {
   background: var(--accent-soft);
   color: var(--accent);
@@ -2091,6 +2096,42 @@ textarea {
 .editor-block-menu-danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
+}
+
+.editor-block-menu-hint {
+  margin-inline-start: auto;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
+
+.move-date-preview {
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.move-date-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.move-date-preset-sub {
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
+
+.move-date-same-warn {
+  color: var(--danger);
+  font-weight: 500;
 }
 
 @media (max-width: 820px) {

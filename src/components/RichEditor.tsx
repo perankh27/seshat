@@ -17,6 +17,8 @@ import {
   AtSign,
   Bold,
   Calendar,
+  CalendarClock,
+  CalendarDays,
   Check,
   CheckSquare,
   ChevronDown,
@@ -63,7 +65,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../api";
-import { tx as globalTx, useI18n } from "../i18n";
+import { getIntlLocale, tx as globalTx, useI18n, type Locale } from "../i18n";
 import type {
   AttachmentMeta,
   Entity,
@@ -88,7 +90,7 @@ import {
   saveDateTimePrefs,
   type DateTimeInsertPrefs,
 } from "../utils/dateTimeInsert";
-import { readFileAsBase64 } from "../utils/format";
+import { readFileAsBase64, toLocalDayKey } from "../utils/format";
 import {
   formatShortcutDisplay,
   loadShortcutMap,
@@ -104,9 +106,11 @@ import {
   copyFlatUnitText,
   deleteFlatUnit,
   deleteFlatUnits,
+  describeFlatUnits,
   duplicateFlatUnit,
   duplicateFlatUnits,
   ensureTrailingParagraphJson,
+  extractFlatUnitsJson,
   findUnitIndexAtPos,
   flattenDocUnits,
   focusFlatUnit,
@@ -155,6 +159,46 @@ const AUTO_JUMP_END_KEY = "seshat_editor_auto_jump_end";
 const LINKS_CLICKABLE_KEY = "seshat_editor_links_clickable";
 const AUTOLINK_PASTE_KEY = "seshat_editor_autolink_paste";
 const AUTO_OCR_IMAGES_KEY = "seshat_editor_auto_ocr_images";
+const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function shiftIsoDay(dayKey: string, deltaDays: number): string {
+  const m = ISO_DAY_RE.exec(dayKey);
+  if (!m) return dayKey;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays);
+  return toLocalDayKey(d);
+}
+
+function nextMondayIsoDay(fromDayKey: string): string {
+  const m = ISO_DAY_RE.exec(fromDayKey);
+  if (!m) return fromDayKey;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const dow = d.getDay(); // 0=Sun, 1=Mon, ...
+  const daysUntilMonday = dow === 0 ? 1 : 8 - dow;
+  d.setDate(d.getDate() + daysUntilMonday);
+  return toLocalDayKey(d);
+}
+
+function formatDayShort(dayKey: string, locale: Locale): string {
+  const m = ISO_DAY_RE.exec(dayKey);
+  if (!m) return dayKey;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Intl.DateTimeFormat(getIntlLocale(locale), {
+    day: "2-digit",
+    month: "2-digit",
+  }).format(d);
+}
+
+function formatDayLong(dayKey: string, locale: Locale): string {
+  const m = ISO_DAY_RE.exec(dayKey);
+  if (!m) return dayKey;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Intl.DateTimeFormat(getIntlLocale(locale), {
+    weekday: "long",
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  }).format(d);
+}
 
 function loadBoolPref(key: string, defaultVal: boolean): boolean {
   try {
@@ -182,6 +226,11 @@ interface RichEditorProps {
   attachments?: AttachmentMeta[];
   contextDayKey?: string | null;
   onSaveDoc: (docJson: Record<string, unknown>) => Promise<void>;
+  onMoveBlocksToJournalDay?: (
+    dayKey: string,
+    blocks: Record<string, unknown>[],
+    sourceEntityId: string,
+  ) => Promise<Entity | null>;
   onSelectEntity?: (entityId: string) => void;
   onEmbeddedObjectMutated?: () => void;
   onEmbeddedObjectRelocated?: (newDayKey: string) => void;
@@ -252,6 +301,7 @@ export function RichEditor({
   attachments = [],
   contextDayKey = null,
   onSaveDoc,
+  onMoveBlocksToJournalDay,
   onSelectEntity,
   onEmbeddedObjectMutated,
   onEmbeddedObjectRelocated,
@@ -330,6 +380,15 @@ export function RichEditor({
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [selectedUnits, setSelectedUnits] = useState<number[]>([]);
   const lastSelectedUnitRef = useRef<number | null>(null);
+  const [movingBlocksBusy, setMovingBlocksBusy] = useState(false);
+  const movingBlocksBusyRef = useRef(false);
+  const [moveDateDialog, setMoveDateDialog] = useState<{
+    unitIndices: number[];
+    preview: string;
+    fromMultiSelect: boolean;
+  } | null>(null);
+  const [moveDateDraft, setMoveDateDraft] = useState("");
+  const [moveDateError, setMoveDateError] = useState<string | null>(null);
 
   useEffect(() => {
     const onChanged = () => setShortcutMap(loadShortcutMap());
@@ -388,6 +447,8 @@ export function RichEditor({
   autoFocusRef.current = autoFocus;
   const onSaveRef = useRef(onSaveDoc);
   onSaveRef.current = onSaveDoc;
+  const onMoveBlocksToJournalDayRef = useRef(onMoveBlocksToJournalDay);
+  onMoveBlocksToJournalDayRef.current = onMoveBlocksToJournalDay;
   const onSelectRef = useRef(onSelectEntity);
   onSelectRef.current = onSelectEntity;
   const entitiesRef = useRef(allEntities);
@@ -1178,6 +1239,8 @@ export function RichEditor({
     setMultiSelectMode(false);
     setSelectedUnits([]);
     lastSelectedUnitRef.current = null;
+    setMoveDateDialog(null);
+    setMoveDateError(null);
   }, [entityId]);
 
   // Sync multi-block selection decorations and temporarily pause editing (prevents mobile keyboard popup!)
@@ -1438,6 +1501,135 @@ export function RichEditor({
     }
   }, [findTriggerTick]);
 
+  const openMoveDateDialog = (unitIndices: number[], fromMultiSelect = false) => {
+    const ed = editorRef.current;
+    if (!ed || unitIndices.length === 0) return;
+    const curToday = toLocalDayKey(new Date());
+    const curTomorrow = shiftIsoDay(curToday, 1);
+    const defaultTarget =
+      contextDayKeyRef.current &&
+      ISO_DAY_RE.test(contextDayKeyRef.current) &&
+      contextDayKeyRef.current >= curTomorrow
+        ? shiftIsoDay(contextDayKeyRef.current, 1)
+        : curTomorrow;
+    setMoveDateDraft(defaultTarget);
+    setMoveDateError(null);
+    setBlockMenu(null);
+    setMoveDateDialog({
+      unitIndices: Array.from(new Set(unitIndices)).sort((a, b) => a - b),
+      preview: describeFlatUnits(ed, unitIndices),
+      fromMultiSelect,
+    });
+  };
+
+  const getQuickMoveDayKey = (): string => {
+    const curToday = toLocalDayKey(new Date());
+    const curTomorrow = shiftIsoDay(curToday, 1);
+    if (
+      contextDayKeyRef.current &&
+      ISO_DAY_RE.test(contextDayKeyRef.current) &&
+      contextDayKeyRef.current >= curTomorrow
+    ) {
+      return shiftIsoDay(contextDayKeyRef.current, 1);
+    }
+    return curTomorrow;
+  };
+
+  const moveUnitsToJournalDay = async (
+    unitIndices: number[],
+    targetDayKey: string,
+    opts?: { fromMultiSelect?: boolean; closeDialog?: boolean },
+  ): Promise<boolean> => {
+    const ed = editorRef.current;
+    const mover = onMoveBlocksToJournalDayRef.current;
+    if (!ed || !mover || movingBlocksBusyRef.current) return false;
+    const trimmedDay = targetDayKey.trim();
+    if (!ISO_DAY_RE.test(trimmedDay)) return false;
+    if (contextDayKeyRef.current && trimmedDay === contextDayKeyRef.current) {
+      setMoveDateError(
+        tx(
+          "Das ist bereits der aktuelle Journal-Tag.",
+          "That is already the current journal day.",
+        ),
+      );
+      return false;
+    }
+
+    const sortedIndices = Array.from(new Set(unitIndices)).sort((a, b) => a - b);
+    const blocks = extractFlatUnitsJson(ed, sortedIndices);
+    if (blocks.length === 0) return false;
+
+    movingBlocksBusyRef.current = true;
+    setMovingBlocksBusy(true);
+    setMoveDateError(null);
+    setUploadError(null);
+    try {
+      const updated = await mover(trimmedDay, blocks, entityId);
+      if (!updated) {
+        const msg = tx(
+          "Ziel-Journal konnte nicht aktualisiert werden (evtl. gleiches Objekt).",
+          "Could not update target journal (possibly the same object).",
+        );
+        if (opts?.closeDialog) setMoveDateError(msg);
+        else setUploadError(msg);
+        return false;
+      }
+
+      if (sortedIndices.length === 1) {
+        deleteFlatUnit(ed, sortedIndices[0]);
+      } else {
+        deleteFlatUnits(ed, sortedIndices);
+      }
+
+      if (opts?.fromMultiSelect) {
+        setSelectedUnits([]);
+        lastSelectedUnitRef.current = null;
+      }
+      setBlockMenu(null);
+      if (opts?.closeDialog) {
+        setMoveDateDialog(null);
+      }
+      if (!opts?.fromMultiSelect) {
+        ed.commands.focus();
+        requestAnimationFrame(() => syncHandleToSelection(ed));
+      }
+
+      await flushPendingSaveNowRef.current();
+
+      const curToday = toLocalDayKey(new Date());
+      const curTomorrow = shiftIsoDay(curToday, 1);
+      const dayLabel =
+        trimmedDay === curToday
+          ? tx("heute", "today")
+          : trimmedDay === curTomorrow
+            ? tx("morgen", "tomorrow")
+            : formatDayShort(trimmedDay, locale);
+      const count = sortedIndices.length;
+      triggerCopyFeedback(
+        count === 1
+          ? tx(`📅 Auf ${dayLabel} verschoben ✓`, `📅 Moved to ${dayLabel} ✓`)
+          : tx(
+              `📅 ${count} Blöcke auf ${dayLabel} verschoben ✓`,
+              `📅 Moved ${count} blocks to ${dayLabel} ✓`,
+            ),
+      );
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (opts?.closeDialog) {
+        setMoveDateError(msg);
+      } else {
+        setUploadError(
+          tx(`Verschieben fehlgeschlagen: ${msg}`, `Move failed: ${msg}`),
+        );
+      }
+      return false;
+    } finally {
+      movingBlocksBusyRef.current = false;
+      setMovingBlocksBusy(false);
+    }
+  };
+
   // Listen for all configurable editor & block-menu keyboard shortcuts dispatched from App.tsx
   const editorActionHandlerRef = useRef<(action: EditorShortcutActionId) => void>(() => {});
   editorActionHandlerRef.current = (action: EditorShortcutActionId) => {
@@ -1506,6 +1698,20 @@ export function RichEditor({
         ed.commands.focus();
         requestAnimationFrame(() => syncHandleToSelection(ed));
         break;
+      case "blockMoveToTomorrow": {
+        const idx = currentIdx();
+        if (idx >= 0 && onMoveBlocksToJournalDayRef.current) {
+          void moveUnitsToJournalDay([idx], getQuickMoveDayKey());
+        }
+        break;
+      }
+      case "blockMoveToDate": {
+        const idx = currentIdx();
+        if (idx >= 0 && onMoveBlocksToJournalDayRef.current) {
+          openMoveDateDialog([idx], false);
+        }
+        break;
+      }
       case "blockDuplicate": {
         const idx = currentIdx();
         if (idx >= 0) {
@@ -2183,6 +2389,24 @@ export function RichEditor({
   };
 
   if (!editor) return null;
+
+  const todayDayKey = toLocalDayKey(new Date());
+  const tomorrowDayKey = shiftIsoDay(todayDayKey, 1);
+  const isContextFutureOrTomorrow = Boolean(
+    contextDayKey && ISO_DAY_RE.test(contextDayKey) && contextDayKey >= tomorrowDayKey,
+  );
+  const isContextPastDay = Boolean(
+    contextDayKey && ISO_DAY_RE.test(contextDayKey) && contextDayKey < todayDayKey,
+  );
+  const quickMoveDayKey = isContextFutureOrTomorrow
+    ? shiftIsoDay(contextDayKey!, 1)
+    : tomorrowDayKey;
+  const quickMoveLabel = isContextFutureOrTomorrow
+    ? tx("Auf nächsten Tag verschieben", "Move to next day")
+    : tx("Auf morgen verschieben", "Move to tomorrow");
+  const quickMoveShortLabel = isContextFutureOrTomorrow
+    ? tx("Nächster Tag", "Next day")
+    : tx("Morgen", "Tomorrow");
 
   const totalPopoverItems =
     trigger?.kind === "slash"
@@ -3130,6 +3354,45 @@ export function RichEditor({
 
               <span className="toolbar-sep" />
 
+              {onMoveBlocksToJournalDay && (
+                <>
+                  <div className="editor-multiselect-group">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={movingBlocksBusy}
+                      onClick={() => {
+                        void moveUnitsToJournalDay(selectedUnits, quickMoveDayKey, {
+                          fromMultiSelect: true,
+                        });
+                      }}
+                      title={tx(
+                        `Ausgewählte Blöcke auf ${formatDayShort(quickMoveDayKey, locale)} verschieben`,
+                        `Move selected blocks to ${formatDayShort(quickMoveDayKey, locale)}`,
+                      )}
+                    >
+                      <CalendarClock size={13} />
+                      <span>{quickMoveShortLabel}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={movingBlocksBusy}
+                      onClick={() => openMoveDateDialog(selectedUnits, true)}
+                      title={tx(
+                        "Ausgewählte Blöcke auf ein beliebiges Journal-Datum verschieben…",
+                        "Move selected blocks to a chosen journal date…",
+                      )}
+                    >
+                      <CalendarDays size={13} />
+                      <span>{tx("Datum…", "Date…")}</span>
+                    </button>
+                  </div>
+
+                  <span className="toolbar-sep" />
+                </>
+              )}
+
               <div className="editor-multiselect-group">
                 <button
                   type="button"
@@ -3504,6 +3767,79 @@ export function RichEditor({
                 <span className="kbd">{formatShortcutDisplay(shortcutMap.blockMoveDown, locale)}</span>
               )}
             </button>
+            {onMoveBlocksToJournalDay && (
+              <>
+                <div className="editor-block-menu-sep" />
+                {isContextPastDay && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="editor-block-menu-item"
+                    disabled={movingBlocksBusy}
+                    onClick={() => {
+                      const idx = blockMenu.idx;
+                      void moveUnitsToJournalDay([idx], todayDayKey);
+                    }}
+                    title={tx(
+                      `Block ins heutige Journal (${formatDayShort(todayDayKey, locale)}) verschieben`,
+                      `Move block to today's journal (${formatDayShort(todayDayKey, locale)})`,
+                    )}
+                  >
+                    <Calendar size={14} />
+                    <span>{tx("Auf heute verschieben", "Move to today")}</span>
+                    <span className="editor-block-menu-hint">
+                      {formatDayShort(todayDayKey, locale)}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="editor-block-menu-item"
+                  disabled={movingBlocksBusy}
+                  onClick={() => {
+                    const idx = blockMenu.idx;
+                    void moveUnitsToJournalDay([idx], quickMoveDayKey);
+                  }}
+                  title={tx(
+                    `Block ins Tages-Journal ${formatDayShort(quickMoveDayKey, locale)} verschieben`,
+                    `Move block to daily journal ${formatDayShort(quickMoveDayKey, locale)}`,
+                  )}
+                >
+                  <CalendarClock size={14} />
+                  <span>{quickMoveLabel}</span>
+                  {shortcutMap.blockMoveToTomorrow ? (
+                    <span className="kbd">
+                      {formatShortcutDisplay(shortcutMap.blockMoveToTomorrow, locale)}
+                    </span>
+                  ) : (
+                    <span className="editor-block-menu-hint">
+                      {formatDayShort(quickMoveDayKey, locale)}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="editor-block-menu-item"
+                  disabled={movingBlocksBusy}
+                  onClick={() => openMoveDateDialog([blockMenu.idx], false)}
+                  title={tx(
+                    "Block in das Tages-Journal eines beliebigen Datums verschieben",
+                    "Move block to any daily journal date",
+                  )}
+                >
+                  <CalendarDays size={14} />
+                  <span>{tx("Verschieben zu…", "Move to date…")}</span>
+                  {shortcutMap.blockMoveToDate && (
+                    <span className="kbd">
+                      {formatShortcutDisplay(shortcutMap.blockMoveToDate, locale)}
+                    </span>
+                  )}
+                </button>
+              </>
+            )}
+            <div className="editor-block-menu-sep" />
             <button
               type="button"
               role="menuitem"
@@ -4075,6 +4411,163 @@ export function RichEditor({
             </button>
           </div>
         </form>
+      </ModalDialog>
+
+      {/* Move Block(s) to Another Journal Day Dialog */}
+      <ModalDialog
+        open={Boolean(moveDateDialog)}
+        onClose={() => {
+          if (!movingBlocksBusy) {
+            setMoveDateDialog(null);
+            setMoveDateError(null);
+          }
+        }}
+        title={
+          moveDateDialog && moveDateDialog.unitIndices.length > 1
+            ? tx(
+                `${moveDateDialog.unitIndices.length} Blöcke in Journal verschieben`,
+                `Move ${moveDateDialog.unitIndices.length} blocks to journal`,
+              )
+            : tx("Block in Journal-Tag verschieben", "Move block to journal day")
+        }
+      >
+        {moveDateDialog && (() => {
+          const basePresets: Array<{ label: string; dayKey: string }> = [
+            { label: tx("Heute", "Today"), dayKey: todayDayKey },
+            { label: tx("Morgen", "Tomorrow"), dayKey: tomorrowDayKey },
+            ...(contextDayKey && ISO_DAY_RE.test(contextDayKey)
+              ? [
+                  {
+                    label: tx("Nächster Tag", "Next day"),
+                    dayKey: shiftIsoDay(contextDayKey, 1),
+                  },
+                ]
+              : []),
+            { label: tx("Übermorgen", "In 2 days"), dayKey: shiftIsoDay(todayDayKey, 2) },
+            { label: tx("Nächster Montag", "Next Monday"), dayKey: nextMondayIsoDay(todayDayKey) },
+            { label: tx("+1 Woche", "+1 week"), dayKey: shiftIsoDay(todayDayKey, 7) },
+          ];
+          const seenDays = new Set<string>(contextDayKey ? [contextDayKey] : []);
+          const quickPresets = basePresets.filter((p) => {
+            if (seenDays.has(p.dayKey)) return false;
+            seenDays.add(p.dayKey);
+            return true;
+          });
+          const isSameAsCurrent = Boolean(contextDayKey && moveDateDraft === contextDayKey);
+          const isValidDate = ISO_DAY_RE.test(moveDateDraft);
+
+          return (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!isValidDate || isSameAsCurrent || movingBlocksBusy) return;
+                void moveUnitsToJournalDay(moveDateDialog.unitIndices, moveDateDraft, {
+                  fromMultiSelect: moveDateDialog.fromMultiSelect,
+                  closeDialog: true,
+                });
+              }}
+            >
+              <div className="dialog-body">
+                {moveDateDialog.preview && (
+                  <div className="move-date-preview" title={moveDateDialog.preview}>
+                    {moveDateDialog.preview}
+                  </div>
+                )}
+
+                <div className="field">
+                  <label>{tx("Schnellauswahl (sofort verschieben)", "Quick move (instant)")}</label>
+                  <div className="move-date-presets">
+                    {quickPresets.map((preset) => (
+                      <button
+                        key={preset.dayKey}
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={movingBlocksBusy}
+                        onClick={() => {
+                          void moveUnitsToJournalDay(moveDateDialog.unitIndices, preset.dayKey, {
+                            fromMultiSelect: moveDateDialog.fromMultiSelect,
+                            closeDialog: true,
+                          });
+                        }}
+                      >
+                        <span>{preset.label}</span>
+                        <span className="move-date-preset-sub">
+                          {formatDayShort(preset.dayKey, locale)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label htmlFor="move-block-target-date">
+                    {tx("Oder Zieldatum wählen", "Or pick a target date")}
+                  </label>
+                  <input
+                    id="move-block-target-date"
+                    type="date"
+                    className="input"
+                    value={moveDateDraft}
+                    disabled={movingBlocksBusy}
+                    data-autofocus
+                    onChange={(e) => {
+                      setMoveDateDraft(e.target.value);
+                      setMoveDateError(null);
+                    }}
+                  />
+                  {isValidDate && (
+                    <div className="format-preview-line">
+                      {tx("Ziel-Journal", "Target journal")}:{" "}
+                      <strong>{formatDayLong(moveDateDraft, locale)}</strong>
+                      {isSameAsCurrent && (
+                        <span className="move-date-same-warn">
+                          {" · "}
+                          {tx("aktueller Tag", "current day")}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {moveDateError && (
+                  <div className="sync-banner" data-kind="err">
+                    <span>{moveDateError}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="dialog-footer">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={movingBlocksBusy}
+                  onClick={() => {
+                    setMoveDateDialog(null);
+                    setMoveDateError(null);
+                  }}
+                >
+                  {tx("Abbrechen", "Cancel")}
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={!isValidDate || isSameAsCurrent || movingBlocksBusy}
+                >
+                  {movingBlocksBusy ? (
+                    <Loader2 size={14} className="spin" />
+                  ) : (
+                    <CalendarClock size={14} />
+                  )}
+                  <span>
+                    {movingBlocksBusy
+                      ? tx("Verschiebe…", "Moving…")
+                      : tx("Verschieben", "Move")}
+                  </span>
+                </button>
+              </div>
+            </form>
+          );
+        })()}
       </ModalDialog>
     </div>
   );

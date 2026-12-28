@@ -15,6 +15,7 @@ import { AssistantDrawer } from "./components/AssistantDrawer";
 import { CarddavSyncDialog } from "./components/CarddavSyncDialog";
 import { DailyTimeline } from "./components/DailyTimeline";
 import { EntityView } from "./components/EntityView";
+import { appendBlocksToDocJson } from "./components/editorBlockMove";
 import { ExportDialog } from "./components/ExportDialog";
 import { HelpDialog } from "./components/HelpDialog";
 import { HistoryDialog, type VisitHistoryEntry } from "./components/HistoryDialog";
@@ -1105,6 +1106,42 @@ export function App() {
     [overview, loadWorkspace, loadSyncStatus, scheduleAutoSync],
   );
 
+  const handleMoveBlocksToJournalDay = useCallback(
+    async (
+      dayKey: string,
+      blocks: Record<string, unknown>[],
+      sourceEntityId: string,
+    ): Promise<Entity | null> => {
+      if (blocks.length === 0) return null;
+      const target = await ensureJournalDay(dayKey);
+      if (!target || target.id === sourceEntityId) return null;
+
+      // Always fetch fresh target detail before appending so we never overwrite newer edits
+      const freshDetail = await api.getEntityDetail(target.id);
+      const nextDocJson = appendBlocksToDocJson(freshDetail.entity.docJson, blocks);
+      const updated = await api.updateEntity({
+        id: target.id,
+        docJson: nextDocJson,
+      });
+
+      const refreshTasks: Promise<unknown>[] = [loadWorkspace(false), loadSyncStatus()];
+      if (nav.view === "entity" && nav.entityId === updated.id) {
+        refreshTasks.push(
+          api.getEntityDetail(updated.id).then((d) => setEntityDetail(d)),
+        );
+      }
+      if (splitNav?.view === "entity" && splitNav.entityId === updated.id) {
+        refreshTasks.push(
+          api.getEntityDetail(updated.id).then((d) => setSplitEntityDetail(d)),
+        );
+      }
+      await Promise.all(refreshTasks);
+      scheduleAutoSync();
+      return updated;
+    },
+    [ensureJournalDay, loadWorkspace, loadSyncStatus, scheduleAutoSync, nav, splitNav],
+  );
+
   const openJournalForDay = useCallback(
     async (dayKey: string) => {
       const ov = overview ?? (await api.getWorkspaceOverview());
@@ -2080,6 +2117,7 @@ export function App() {
                 reloadAll().catch(() => {});
                 scheduleAutoSync();
               }}
+              onMoveBlocksToJournalDay={handleMoveBlocksToJournalDay}
               onEnsureJournalDay={ensureJournalDay}
               onSaveEntityDoc={async (entityId, docJson) => {
                 await api.updateEntity({ id: entityId, docJson });
@@ -2151,6 +2189,7 @@ export function App() {
               reloadAll().catch(() => {});
               scheduleAutoSync();
             }}
+            onMoveBlocksToJournalDay={handleMoveBlocksToJournalDay}
             onOpenQuickCaptureForEntity={(prefill, onCommit) => {
               inlineCommitCallbackRef.current = onCommit ?? null;
               setQuickPrefill(prefill);
@@ -2349,6 +2388,7 @@ export function App() {
                       reloadAll().catch(() => {});
                       scheduleAutoSync();
                     }}
+                    onMoveBlocksToJournalDay={handleMoveBlocksToJournalDay}
                     onEnsureJournalDay={ensureJournalDay}
                     onSaveEntityDoc={async (entityId, docJson) => {
                       await api.updateEntity({ id: entityId, docJson });
@@ -2427,6 +2467,7 @@ export function App() {
                       reloadAll().catch(() => {});
                       scheduleAutoSync();
                     }}
+                    onMoveBlocksToJournalDay={handleMoveBlocksToJournalDay}
                     onOpenQuickCaptureForEntity={(prefill, onCommit) => {
                       inlineCommitCallbackRef.current = onCommit ?? null;
                       setQuickPrefill(prefill);

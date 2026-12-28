@@ -118,6 +118,11 @@ interface JournalStreamViewProps {
   onSelectEntity: (entityId: string) => void;
   onWorkspaceMutated?: () => void;
   onEmbeddedObjectRelocated?: (newDayKey: string) => void;
+  onMoveBlocksToJournalDay?: (
+    dayKey: string,
+    blocks: Record<string, unknown>[],
+    sourceEntityId: string,
+  ) => Promise<Entity | null>;
   onEnsureJournalDay: (dayKey: string) => Promise<Entity | null>;
   onSaveEntityDoc: (entityId: string, docJson: Record<string, unknown>) => Promise<void>;
   onRevisionRestored?: (entity: Entity) => Promise<void>;
@@ -143,6 +148,7 @@ export function JournalStreamView({
   onSelectEntity,
   onWorkspaceMutated,
   onEmbeddedObjectRelocated,
+  onMoveBlocksToJournalDay,
   onEnsureJournalDay,
   onSaveEntityDoc,
   onRevisionRestored,
@@ -458,6 +464,59 @@ export function JournalStreamView({
       }
     },
     [onSaveEntityDoc],
+  );
+
+  const handleMoveDayBlocksToJournalDay = useCallback(
+    async (
+      dayKey: string,
+      blocks: Record<string, unknown>[],
+      sourceEntityId: string,
+    ): Promise<Entity | null> => {
+      if (!onMoveBlocksToJournalDay) return null;
+      const updated = await onMoveBlocksToJournalDay(dayKey, blocks, sourceEntityId);
+      if (!updated) return null;
+      loadReqIdRef.current += 1;
+      localSavedDocsRef.current.set(updated.id, {
+        docJson: updated.docJson,
+        savedAt: Date.now(),
+      });
+      setNotes((prev) => {
+        const idx = prev.findIndex((n) => n.entityId === updated.id);
+        if (idx >= 0) {
+          const next = prev.slice();
+          next[idx] = {
+            ...next[idx],
+            docJson: updated.docJson,
+            updatedAt: updated.updatedAt,
+          };
+          return next;
+        }
+        const fromKey = toLocalDayKey(addDays(new Date(), -daysBack));
+        const toKey = toLocalDayKey(addDays(new Date(), 7));
+        if (dayKey >= fromKey && dayKey <= toKey) {
+          return [
+            ...prev,
+            {
+              entityId: updated.id,
+              title: updated.title,
+              icon: updated.icon,
+              dayKey,
+              scope: "daily",
+              docJson: updated.docJson,
+              updatedAt: updated.updatedAt,
+              attachmentCount: 0,
+            },
+          ];
+        }
+        return prev;
+      });
+      setDocOverrides((prev) => ({
+        ...prev,
+        [updated.id]: { tick: Date.now(), docJson: updated.docJson },
+      }));
+      return updated;
+    },
+    [onMoveBlocksToJournalDay, daysBack],
   );
 
   const relativeLabelFor = (dayKey: string): string | null => {
@@ -972,6 +1031,9 @@ export function JournalStreamView({
                         autoFocus={autoFocusActive}
                         className="journal-stream-editor"
                         onSaveDoc={(doc) => handleSaveDayDoc(entry.entityId, doc)}
+                        onMoveBlocksToJournalDay={
+                          onMoveBlocksToJournalDay ? handleMoveDayBlocksToJournalDay : undefined
+                        }
                         onEmbeddedObjectMutated={onWorkspaceMutated}
                         onEmbeddedObjectRelocated={onEmbeddedObjectRelocated}
                         insertImageRef={insertActiveImageRef}

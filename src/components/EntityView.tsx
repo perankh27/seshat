@@ -102,6 +102,11 @@ interface EntityViewProps {
   onNewObjectForType?: (typeId: string) => void;
   onWorkspaceMutated?: () => void;
   onEmbeddedObjectRelocated?: (newDayKey: string) => void;
+  onMoveBlocksToJournalDay?: (
+    dayKey: string,
+    blocks: Record<string, unknown>[],
+    sourceEntityId: string,
+  ) => Promise<Entity | null>;
 }
 
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -172,6 +177,7 @@ export function EntityView({
   onNewObjectForType,
   onWorkspaceMutated,
   onEmbeddedObjectRelocated,
+  onMoveBlocksToJournalDay,
 }: EntityViewProps) {
   const { locale, tx } = useI18n();
   const { entity, types, properties, recentEvents, backlinks, outgoingLinks, attachments, conflict } = detail;
@@ -1450,6 +1456,7 @@ export function EntityView({
             attachments={attachments}
             contextDayKey={journalDayKey}
             onSaveDoc={(docJson) => onUpdateEntity({ docJson })}
+            onMoveBlocksToJournalDay={onMoveBlocksToJournalDay}
             onSelectEntity={onSelectEntity}
             onEmbeddedObjectMutated={onWorkspaceMutated}
             onEmbeddedObjectRelocated={onEmbeddedObjectRelocated}

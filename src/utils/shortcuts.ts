@@ -16,6 +16,8 @@ export type EditorShortcutActionId =
   | "blockCut"
   | "blockMoveUp"
   | "blockMoveDown"
+  | "blockMoveToTomorrow"
+  | "blockMoveToDate"
   | "blockDuplicate"
   | "blockDelete"
   | "blockFormatParagraph"
@@ -64,6 +66,8 @@ export const EDITOR_SHORTCUT_ACTION_IDS: EditorShortcutActionId[] = [
   "blockCut",
   "blockMoveUp",
   "blockMoveDown",
+  "blockMoveToTomorrow",
+  "blockMoveToDate",
   "blockDuplicate",
   "blockDelete",
   "blockFormatParagraph",
@@ -143,6 +147,8 @@ const SHORTCUT_EN_META: Record<ShortcutActionId, { label: string; description: s
   blockCut: { label: "Cut block", description: "Copy the current block and remove it safely" },
   blockMoveUp: { label: "Move block up", description: "Move current line / block up one position" },
   blockMoveDown: { label: "Move block down", description: "Move current line / block down one position" },
+  blockMoveToTomorrow: { label: "Move block to tomorrow", description: "Move current block / checkbox to tomorrow's daily journal (or next day)" },
+  blockMoveToDate: { label: "Move block to date…", description: "Move current block / checkbox to a chosen daily journal date" },
   blockDuplicate: { label: "Duplicate block", description: "Create a copy of the current block right below" },
   blockDelete: { label: "Delete block", description: "Remove the current block under the cursor" },
   blockFormatParagraph: { label: "Block format: Normal text", description: "Convert current block to a normal paragraph" },
@@ -412,6 +418,20 @@ export const SHORTCUT_ACTIONS: ShortcutActionDef[] = [
     label: "Block nach unten verschieben",
     description: "Verschiebt die aktuelle Zeile / den Block eine Position nach unten",
     defaultBinding: "Alt+ArrowDown",
+  },
+  {
+    id: "blockMoveToTomorrow",
+    category: "block",
+    label: "Block auf morgen verschieben",
+    description: "Verschiebt den aktuellen Block bzw. die Checkbox ins morgige Tages-Journal (bzw. den nächsten Tag)",
+    defaultBinding: "",
+  },
+  {
+    id: "blockMoveToDate",
+    category: "block",
+    label: "Block auf Datum verschieben…",
+    description: "Öffnet die Datumsauswahl, um den aktuellen Block in ein beliebiges Tages-Journal zu verschieben",
+    defaultBinding: "",
   },
   {
     id: "blockDuplicate",

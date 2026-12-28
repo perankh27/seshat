@@ -855,6 +855,119 @@ export function duplicateFlatUnits(editor: Editor, unitIndices: number[]): numbe
 }
 
 /**
+ * Serializes the selected flat units (top-level blocks and/or individual list/task items)
+ * into clean, coalesced TipTap/ProseMirror top-level JSON nodes ready to be appended
+ * to another document (e.g. another daily journal).
+ */
+export function extractFlatUnitsJson(
+  editor: Editor,
+  unitIndices: number[],
+): Record<string, unknown>[] {
+  const units = flattenDocUnits(editor.state.doc);
+  const sorted = Array.from(
+    new Set(unitIndices.filter((i) => i >= 0 && i < units.length)),
+  ).sort((a, b) => a - b);
+  if (sorted.length === 0) return [];
+
+  const selected = sorted.map((i) => units[i]);
+  const { nodes } = rebuildTopNodes(selected);
+  return nodes.map((n) => n.toJSON() as Record<string, unknown>);
+}
+
+/**
+ * Returns a short human-readable description of a single unit or a count summary
+ * for multiple selected units.
+ */
+export function describeFlatUnits(editor: Editor, unitIndices: number[]): string {
+  const units = flattenDocUnits(editor.state.doc);
+  const sorted = Array.from(
+    new Set(unitIndices.filter((i) => i >= 0 && i < units.length)),
+  ).sort((a, b) => a - b);
+  if (sorted.length === 0) return "";
+  if (sorted.length === 1) {
+    return describeUnit(units[sorted[0]]);
+  }
+  return `${sorted.length}× ${describeUnit(units[sorted[0]])}`;
+}
+
+function isEmptyParagraphJson(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const rec = node as Record<string, unknown>;
+  if (rec.type !== "paragraph") return false;
+  if (rec.content === undefined || rec.content === null) return true;
+  return Array.isArray(rec.content) && rec.content.length === 0;
+}
+
+function sameJsonAttrs(a: unknown, b: unknown): boolean {
+  const objA = a && typeof a === "object" ? (a as Record<string, unknown>) : {};
+  const objB = b && typeof b === "object" ? (b as Record<string, unknown>) : {};
+  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
+  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (objA[k] !== objB[k]) return false;
+  }
+  return true;
+}
+
+/**
+ * Appends TipTap/ProseMirror top-level JSON nodes to a target document,
+ * trimming trailing empty paragraphs first and coalescing adjacent identical
+ * list types (e.g. appending a moved checkbox into an existing trailing taskList).
+ */
+export function appendBlocksToDocJson(
+  targetDoc: Record<string, unknown> | null | undefined,
+  blocksToAppend: Record<string, unknown>[],
+): Record<string, unknown> {
+  const existing =
+    targetDoc && Array.isArray(targetDoc.content)
+      ? (targetDoc.content.map((n) =>
+          n && typeof n === "object" ? { ...(n as Record<string, unknown>) } : n,
+        ) as Record<string, unknown>[])
+      : [];
+
+  // Trim trailing empty paragraphs so newly moved blocks don't leave awkward blank gaps
+  // (especially in freshly created journals whose initial content is [{ type: "paragraph" }]).
+  while (existing.length > 0 && isEmptyParagraphJson(existing[existing.length - 1])) {
+    existing.pop();
+  }
+
+  for (const rawBlock of blocksToAppend) {
+    if (!rawBlock || typeof rawBlock !== "object") continue;
+    const block = { ...rawBlock };
+    const blockType = typeof block.type === "string" ? block.type : "";
+    const last = existing.length > 0 ? existing[existing.length - 1] : null;
+    const lastType = last && typeof last.type === "string" ? last.type : "";
+
+    if (
+      last &&
+      LIST_TYPES.has(blockType) &&
+      blockType === lastType &&
+      sameJsonAttrs(last.attrs, block.attrs) &&
+      Array.isArray(last.content) &&
+      Array.isArray(block.content)
+    ) {
+      existing[existing.length - 1] = {
+        ...last,
+        content: [...last.content, ...block.content],
+      };
+    } else {
+      existing.push(block);
+    }
+  }
+
+  if (existing.length === 0) {
+    return { type: "doc", content: [{ type: "paragraph" }] };
+  }
+
+  return ensureTrailingParagraphJson({
+    ...(targetDoc && typeof targetDoc === "object" ? targetDoc : {}),
+    type: "doc",
+    content: existing,
+  });
+}
+
+/**
  * Deletes all selected flat units in a single atomic transaction.
  */
 export function deleteFlatUnits(editor: Editor, unitIndices: number[]): boolean {
