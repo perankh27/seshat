@@ -5,8 +5,8 @@
 <h1 align="center">Seshat</h1>
 
 <p align="center">
-  <strong>Local-First Wissens-, Notiz- und bitemporaler Zeitreihen-Workspace</strong><br />
-  <em>Wenn Obsidian auf eine persönliche Zeitreihen-Datenbank trifft — schnell, 100 % offline-fähig, ohne Cloud-Zwang.</em>
+  <strong>Local-First Wissens-, Zeitreihen- &amp; selbstgehosteter Personal-Life-Hub</strong><br />
+  <em>Objekte, Notizen, bitemporale Zeitreihen, Dual-KI-Datenschutz und Homelab-Integrationen (Nextcloud, Immich, Bankdaten, OCR) in einem winzigen Rust- + SQLite-Stack.</em>
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 ---
 
-**Schluss mit dem Hin-und-Her zwischen Notiz-App und Excel-Tabellen.** Seshat verbindet Rich-Text-Notizen, `[[Wiki-Links]]`, automatische Backlinks und ein durchgängiges Tagebuch mit erstklassigen **bitemporalen Messwerten & Zeitreihen-Charts** — lokal gespeichert in einer offenen SQLite-Datenbank.
+**Schluss mit dem Hin-und-Her zwischen Notiz-App, Excel-Tabellen und isolierten Datensilos.** Seshat verbindet typisierte Objekte, Rich-Text-Notizen, `[[Wiki-Links]]` und ein dynamisches Tagebuch mit **bitemporalen Zeitreihen, berechneten `ƒx`-Formeln, strikter Dual-KI-Datenschutz-Trennung und nativen Homelab-Integrationen** — alles in einer einzigen offenen SQLite-Datenbank.
 
 Nutze Seshat komplett offline auf **Desktop (Linux, Windows, macOS)** und **Android**, oder verbinde alle Geräte über den winzigen selbstgehosteten **Rust-Sync-Server (~30 MB RAM)** inkl. **Web-UI / installierbarer iPhone-PWA**.
 
@@ -36,10 +36,40 @@ Nutze Seshat komplett offline auf **Desktop (Linux, Windows, macOS)** und **Andr
 
 ---
 
+## Warum Seshat? Was Seshat einzigartig macht
+
+Die meisten PKM-Tools bleiben reine Markdown-Sammlungen oder statische Notiz-Datenbanken. Seshat verbindet **strukturiertes Wissen**, **echte Zeitreihen** und **reale Alltags- & Homelab-Daten** in einer einzigen Open-Source-App:
+
+1. **Bitemporale Fakten, Zeitreihen & Live-Formeln (`ƒx`) als First-Class-Bürger:** Eigenschaften sind nicht nur statische Felder, sondern echte Append-Only-Zeitreihen (`timeseries`, `cumulative`, `snapshot`, `event`, `fixed`) mit Beobachtungs- & Erfassungszeit, Sparklines, interaktiven Charts und dynamischen Formeln (z. B. automatisches `🎂 Alter`, `days_until_anniversary`, Rechenausdrücke).
+2. **Privatsphäre-Architektur mit Dual-KI („🔒 Sensible Daten“ fail-closed):** Einzelne Objekte oder ganze Typen (Bankkonten, Überweisungen, Verträge, Gesundheit) sind systemseitig als *sensibel* markierbar. Cloud-KI und Cloud-OCR bleiben **strikt ausgesperrt**; ein eigenes **lokales LLM (Ollama)** übernimmt Auswertungen — garantiert ohne stillen Cloud-Fallback.
+3. **Echter Homelab- & Alltags-Hub (Out of the Box):**
+   - Bidirektionales **Nextcloud CalDAV** (Kalender, `@`-verknüpfte Journal-Aufgaben & jährliche Geburtstage)
+   - Bidirektionaler **CardDAV-Kontakt-Sync** für **Personen & Firmen** (echte `X-ABShowAs:COMPANY`-vCards bis aufs Smartphone via DAVx5)
+   - **Immich**-Tagesfotos als kompakte Fotoleiste direkt in jedem Tagesjournal (inkl. Lightbox & 1-Klick-Einfügen)
+   - Eingebaute Importer für **Bankdaten (CSV & CAMT.052/053 XML)**, **offizielle WhatsApp-Exporte (`.zip`/`.txt`)**, **Anytype** und **Obsidian**
+   - **Offline-Tesseract-OCR** (`deu+eng`) auf Bildern & PDF-Volltextindex — komplett lokal und privat
+4. **Dynamisches Tagesjournal als automatischer Aggregator:** Über das konfigurierbare Metamodell (*Journal*, *Kommunikation*, *Kontakt-Typen*, *Journal-Tabs*) bündelt jedes Tagesjournal automatisch alle zugehörigen Tages-Objekte als eigene Tabs mit aufklappbaren Live-Karten — ganz ohne manuelles Verlinken.
+5. **Schlanker Local-First-Stack (Rust + SQLite + Tauri + PWA):** Eine schnelle native App (Linux, Windows, macOS, Android) + ein ~30 MB RAM Rust-Sync-Server + Web-/iOS-PWA. 100 % Open Source (AGPL-3.0), kein Konto, kein Tracking, voller Export (ZIP/JSON/Markdown/CSV).
+
+### Auf einen Blick: Vergleich mit bekannten Tools
+
+| Funktion | Seshat | Obsidian | Anytype | Capacities / Tana |
+| :--- | :---: | :---: | :---: | :---: |
+| **Multi-Typ-Objekte & Multi-Ziel-Relationen** | ✅ Nativ | 🧩 Über Plugins | ✅ Nativ | ✅ Nativ |
+| **Bitemporale Facts & Zeitreihen-Charts** | ✅ Nativ | ❌ | ❌ | ❌ |
+| **Live-Formeln (`ƒx`, z. B. Alter)** | ✅ Nativ | 🧩 Dataview | ❌ | ⚠️ Eingeschränkt |
+| **Dual-KI fail-closed (`🔒 Sensibel` → lokales Ollama)** | ✅ Nativ | 🧩 Plugins | ❌ | ❌ Cloud-only |
+| **Nextcloud CalDAV + CardDAV (Personen & Firmen)** | ✅ Nativ | ❌ | ❌ | ❌ |
+| **Immich-Tagesfotos direkt im Journal** | ✅ Nativ | ❌ | ❌ | ❌ |
+| **Bank-CSV/CAMT + WhatsApp + Offline-Tesseract-OCR** | ✅ Nativ | ❌ | ❌ | ❌ |
+| **100 % Open Source & schlankes SQLite-Self-Hosting** | ✅ AGPL-3.0 (~30 MB) | ❌ Proprietär | ⚠️ Schweres P2P | ❌ Closed Cloud |
+
+---
+
 ## Highlights & Funktionen
 
-- **Alles ist eine vernetzte Entity:** Objekte, Mehrfach-Typen/Traits (z. B. *Hund*, *Projekt*, *Gerät*) und typisierte Eigenschaften/Prädikate mit M:N-Standardzuordnungen, eigenen Icons und echten Objekt-Verknüpfungen (`entity_ref`).
-- **Bitemporale, Append-Only Facts:** Jeder Messwert speichert sowohl Beobachtungszeitpunkt (`observed_at`) als auch Erfassungszeitpunkt (`recorded_at`), optionale Notiz und verlustfreies Zurückziehen (Soft-Retract) — ideal zum Rückdatieren und Korrigieren ohne Datenverlust.
+- **Alles ist eine vernetzte Entity:** Objekte, Mehrfach-Typen/Traits (z. B. *Person*, *Firma*, *Hund*, *Projekt*) und typisierte Eigenschaften/Prädikate mit M:N-Standardzuordnungen, konfigurierbaren Typ-Rollen, eigenen Icons, Mehrziel-Relationen (`entity_ref`) und gruppierten Rück-Relationen.
+- **Bitemporale, Append-Only Facts & berechnete `ƒx`-Eigenschaften:** Jeder Messwert speichert Beobachtungszeit (`observed_at`), Erfassungszeit (`recorded_at`), Notiz und Soft-Retract — ergänzt durch sichere Live-Formeln (`age`, `age_text`, `days_until_anniversary`, `days_since`, Arithmetik) in Objektansicht, Typ-Datenbank und KI-Assistent.
 - **Adaptive Darstellung je Eigenschaft:**
   - `timeseries` — interaktive Charts, Trend-Deltas und Inline-Sparklines
   - `cumulative` — automatische Tagessummen (z. B. Futtermenge, Wasser, Fokuszeit)
@@ -47,13 +77,13 @@ Nutze Seshat komplett offline auf **Desktop (Linux, Windows, macOS)** und **Andr
   - `event` — chronologisches Ereignisprotokoll
   - `fixed` — feste Metadaten & klickbare URLs
 - **Schnellerfassung in 2 Sekunden (`Strg+K`):** Einfach `Luna gewicht 11,45 gestern Tierarzt-Waage` oder `Luna futter 180` eintippen — Seshat erkennt Objekt, Eigenschaft, Zahl, Datum (DE/EN) und Notiz automatisch und aktualisiert den Graphen sofort.
-- **Rich-Text-Editor & Wissensgraph:** TipTap-Block-Editor mit Drag-&-Drop, Slash-Menü (`/checkbox`, `/foto`, `/datum`, `/uhrzeit`, `/link`), `[[Wiki-Links]]`, `@`-Erwähnungen (inkl. Direkt-Anlegen), Inline-Fotos, automatischen Backlinks, Seitensuche (`Strg+F`) und globaler Volltextsuche (`Strg+Umschalt+F`).
-- **Durchgängiger Journal-Stream & Aufgaben:** Editierbarer **Journal-Stream** (Heute, Morgen, Datums-Wähler, Woche/Monat/Jahr) sowie eigene **Aufgaben**-Ansicht mit optionalem bidirektionalem **CalDAV-Sync** (Nextcloud, Radicale, Baïkal u. a.) für Aufgaben und jährliche Geburtstage.
-- **Integrierter KI-Assistent & lokaler MCP-Server:**
-  - Optionaler In-App-Assistent für **Google Gemini, OpenAI, Anthropic Claude oder lokales Ollama** mit direktem Zugriff auf Suche, Notizen und Fact-Protokollierung.
+- **Rich-Text-Editor & Wissensgraph:** TipTap-Block-Editor mit Drag-&-Drop & Touch-Mehrfachauswahl, gestuftem `Strg+A` / `Alt+Klick` für Tabellenzellen, Slash-Menü (`/checkbox`, `/foto`, `/datum`, `/uhrzeit`, `/link`), `[[Wiki-Links]]`, `@`-Erwähnungen (inkl. Direkt-Anlegen), Live-Embeds, Offline-Bild-OCR, Revisionshistorie, Seitensuche (`Strg+F`) und globaler Volltextsuche (`Strg+Umschalt+F`, inkl. Direkt-Anlegen bei fehlendem Treffer).
+- **Dynamisches Tagesjournal, Aufgaben & Homelab-Sync:** Durchgängiger **Journal-Stream** mit automatischen Tages-Tabs, **Immich**-Fotoleiste sowie bidirektionalem **CalDAV-Sync** (Aufgaben & Geburtstage) und **CardDAV-Sync** (Personen & Firmen) mit Nextcloud, Radicale oder Baïkal.
+- **Dual-KI-Assistent (Cloud + lokales Ollama) & lokaler MCP-Server:**
+  - Optionaler In-App-Assistent für **Google Gemini, OpenAI, Anthropic Claude oder lokales Ollama** mit strukturierten DB- & SQL-Auswertungstools (`query_type_facts`) und strikter Isolation sensibler Daten auf das lokale Modell.
   - Abhängigkeitsfreier lokaler stdio-**MCP-Server** (`tools/seshat-mcp/`) für externe AI-Agenten.
-- **100 % Local-First & kein Lock-in:** Funktioniert komplett offline auf SQLite — ohne Konto, ohne Tracking. Export jederzeit als **ZIP-Vollbackup (inkl. aller Original-Anhänge)**, JSON, Markdown oder CSV — plus eingebauter **Anytype-v1-Importer**.
-- **Sparsamer Multi-Device-Sync:** Ein einzelnes Rust-Binary (`seshat-server`, ~20–50 MB RAM) für HTTP-Op-Log-Sync, Live-WebSocket und die Web-UI/iPhone-PWA.
+- **100 % Local-First, Importer & kein Lock-in:** Funktioniert komplett offline auf SQLite — ohne Konto, ohne Tracking. Export jederzeit als **ZIP-Vollbackup (inkl. aller Original-Anhänge)**, JSON, Markdown oder CSV — plus eingebaute Importer für **Anytype**, **Obsidian**, **Bankdaten (CSV/CAMT.053)** und **WhatsApp (`.zip`/`.txt`)**.
+- **Sparsamer Multi-Device-Sync:** Ein einzelnes Rust-Binary (`seshat-server`, ~20–50 MB RAM) für HTTP-Op-Log-Sync, robusten Live-WebSocket inkl. Standby-Recovery und die Web-UI/iPhone-PWA.
 - **Zweisprachig & Tastatur-freundlich:** **Deutsch & Englisch** direkt eingebaut sowie **42 frei konfigurierbare Tastenkürzel** (`Strg+,`).
 
 ---

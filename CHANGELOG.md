@@ -4,6 +4,20 @@ Alle wesentlichen Änderungen an **Seshat** werden in dieser Datei dokumentiert.
 
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) und [Semantic Versioning](https://semver.org/).
 
+## [0.4.1] - 2026-12-28
+
+### Hinzugefügt
+- **CardDAV-Sync auch für `🏢 Firma` & konfigurierbare Kontakt-Typen:** Alle unter *Struktur & Journal* bzw. direkt am Typ als Kontakt-Typ markierten Typen (z. B. `Person`, `Firma`, `Verein`, `Praxis`) lassen sich nun mit Nextcloud / Pixel synchronisieren. Firmen werden als echte Firmen-vCards (`N:;;;;`, `ORG`, `X-ABShowAs:COMPANY`, `TEL;TYPE=WORK,VOICE`, `ADR;TYPE=WORK`) erzeugt und beim Bulk-Sync automatisch erkannt.
+- **Klickbare Typ-Badges & Rechtsklick-Schnellliste:** Ein Linksklick auf den Typ-Badge eines Objekts (z. B. `👤 Person 42`) öffnet direkt die vollständige Objektliste dieses Typs im eigenen Tab (`Strg+Klick`/Mittelklick öffnet sie in der Split-Ansicht); per Rechtsklick öffnet sich ein Kontextmenü mit durchsuchbarer Schnellliste aller Objekte dieses Typs.
+- **Typ-Rollen & Standard-Eigenschaften direkt im „Typ bearbeiten“-Dialog:** Kontakt-Typ, Journal-Tab, Tagesjournal-Typ, Kommunikations-Typ sowie alle Standard-Eigenschaften eines Typs können jetzt direkt beim Bearbeiten eines Typs (auch aus der Typ-Objektliste heraus) konfiguriert werden; Rollen-Badges zeigen aktive Rollen auf einen Blick.
+- **Direktes Anlegen aus der Workspace-Suche:** Wenn eine Suche keine (oder keine exakten) Treffer liefert, bietet der Suchdialog einen **„Anlegen“**-Button (und `Enter`-Auslösung bei 0 Treffern), der den Erstellen-Dialog mit Suchbegriff und aktivem Typ-Filter vorausfüllt.
+- **Inline-Typ-Filter beim Erstellen neuer Objekte:** Im „Neues Objekt erstellen“-Dialog steht direkt ein Typ-Filterfeld bereit (z. B. `fi` → `Enter` wählt sofort `🏢 Firma`).
+- **Ergonomische Tabellenzellen-Markierung im Editor:** Gestuftes `Strg+A` (1× Zelle → 2× ganze Tabelle → 3× ganze Notiz), `Alt+Klick` auf eine Zelle sowie Button **„Zelle markieren“** in der Tabellen-Toolbar.
+
+### Verbessert & Behoben
+- **Automatische Vorbelegung von Datum, Jahr & Monat beim Anlegen:** Neue Objekte belegen `Datum` (außer `Geburtsdatum`), `Jahr` und `Monat` sofort als echte Werte auf heute/aktuell vor und ziehen Jahr/Monat bei Datumsänderung automatisch mit (damit neue Kommunikations-/Datums-Objekte sofort im Tagesjournal erscheinen).
+- **Alle 5 Einstellungs-Tabs immer sichtbar:** Die Tab-Leiste im Dialog *Einstellungen & Integrationen* bricht nun sauber um, sodass *Fotos (Immich)* und *Struktur & Journal* nicht mehr abgeschnitten werden.
+
 ## [0.4.0] - 2026-12-28
 
 ### Hinzugefügt
