@@ -1,8 +1,8 @@
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use reqwest::Client;
 use seshat_core::db::SeshatDb;
 use seshat_core::sync::{
@@ -12,6 +12,12 @@ use seshat_core::sync::{
 use tauri::{AppHandle, Emitter};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
+
+static SYNC_RUN_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn sync_run_lock() -> &'static tokio::sync::Mutex<()> {
+    SYNC_RUN_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
 
 #[derive(Default)]
 pub struct SyncRuntimeState {
@@ -129,6 +135,9 @@ pub async fn run_sync(
     runtime: Arc<Mutex<SyncRuntimeState>>,
     app: Option<AppHandle>,
 ) -> Result<SyncRunResult, String> {
+    // Serialize concurrent sync triggers (WebSocket, periodic timer, window focus, manual click)
+    let _sync_guard = sync_run_lock().lock().await;
+
     let (cfg, device_id) = {
         let guard = db.lock().map_err(|e| format!("DB lock: {e}"))?;
         (
@@ -353,22 +362,73 @@ pub fn spawn_ws_listener(
                 continue;
             };
 
-            match tokio_tungstenite::connect_async(&ws_url).await {
-                Ok((mut ws_stream, _)) => {
+            let connect_res = tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio_tungstenite::connect_async(&ws_url),
+            )
+            .await;
+
+            match connect_res {
+                Ok(Ok((mut ws_stream, _))) => {
                     backoff_secs = 2;
+                    let mut last_pong = Instant::now();
+                    let mut last_wall = Utc::now();
+
+                    let mut ping_interval = tokio::time::interval(Duration::from_secs(30));
+                    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    ping_interval.tick().await; // consume immediate first tick
+
+                    // Periodic safety-net catch-up sync every 60s even while WebSocket is connected
+                    let mut fallback_sync_interval = tokio::time::interval(Duration::from_secs(60));
+                    fallback_sync_interval
+                        .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    fallback_sync_interval.tick().await; // consume immediate first tick
+
                     loop {
                         tokio::select! {
                             _ = restart_rx.changed() => {
                                 break;
                             }
+                            _ = ping_interval.tick() => {
+                                // Detect OS sleep/suspend via wall-clock jump (> 45s between 30s ticks)
+                                // or stale half-open TCP sockets (> 75s without any response/pong).
+                                let now_wall = Utc::now();
+                                let wall_jump_secs = (now_wall - last_wall).num_seconds();
+                                last_wall = now_wall;
+                                if wall_jump_secs > 45 || last_pong.elapsed() > Duration::from_secs(75) {
+                                    break;
+                                }
+                                if tokio::time::timeout(
+                                    Duration::from_secs(8),
+                                    ws_stream.send(Message::Ping(Vec::new().into())),
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            _ = fallback_sync_interval.tick() => {
+                                let _ = run_sync(db.clone(), runtime.clone(), Some(app.clone())).await;
+                            }
                             msg = ws_stream.next() => {
                                 match msg {
                                     Some(Ok(Message::Text(text))) => {
+                                        last_pong = Instant::now();
                                         if let Ok(notif) = serde_json::from_str::<WsNotification>(&text) {
                                             if notif.from_device != device_id {
                                                 let _ = run_sync(db.clone(), runtime.clone(), Some(app.clone())).await;
                                             }
                                         }
+                                    }
+                                    Some(Ok(Message::Ping(data))) => {
+                                        last_pong = Instant::now();
+                                        if ws_stream.send(Message::Pong(data)).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Some(Ok(Message::Pong(_))) => {
+                                        last_pong = Instant::now();
                                     }
                                     Some(Ok(Message::Close(_))) | None => break,
                                     Some(Err(_)) => break,
@@ -378,7 +438,7 @@ pub fn spawn_ws_listener(
                         }
                     }
                 }
-                Err(_) => {
+                Ok(Err(_)) | Err(_) => {
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
                         _ = restart_rx.changed() => { backoff_secs = 2; }

@@ -607,12 +607,26 @@ async fn ws_handler(
         return resp;
     }
     let rx = state.tx.subscribe();
-    ws.on_upgrade(move |socket| handle_ws(socket, rx))
+    let store = state.store.clone();
+    ws.on_upgrade(move |socket| handle_ws(socket, rx, store))
 }
 
-async fn handle_ws(mut socket: WebSocket, mut rx: broadcast::Receiver<WsNotification>) {
+async fn handle_ws(
+    mut socket: WebSocket,
+    mut rx: broadcast::Receiver<WsNotification>,
+    store: Arc<Mutex<ServerOpStore>>,
+) {
+    let mut ping_interval = tokio::time::interval(std::time::Duration::from_secs(30));
+    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping_interval.tick().await; // consume immediate first tick
+
     loop {
         tokio::select! {
+            _ = ping_interval.tick() => {
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
             msg = rx.recv() => {
                 match msg {
                     Ok(notif) => {
@@ -622,7 +636,23 @@ async fn handle_ws(mut socket: WebSocket, mut rx: broadcast::Receiver<WsNotifica
                             }
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // Notify client to catch up even if broadcast ring buffer lagged
+                        let latest_seq = store
+                            .lock()
+                            .ok()
+                            .and_then(|s| s.latest_seq().ok())
+                            .unwrap_or(0);
+                        let notif = WsNotification {
+                            latest_seq,
+                            from_device: "server-catchup".to_string(),
+                        };
+                        if let Ok(text) = serde_json::to_string(&notif) {
+                            if socket.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }

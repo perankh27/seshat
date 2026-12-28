@@ -58,6 +58,7 @@ import {
 import type {
   AddAttachmentInput,
   AppUpdateInfo,
+  SyncRunResult,
   AssistantStatus,
   CreateEntityInput,
   CreatePredicateInput,
@@ -959,8 +960,12 @@ export function App() {
     if (!webAuthed) return;
     if (isDesktop) {
       let unlisten: (() => void) | null = null;
-      listen("seshat:synced", () => {
-        reloadAll();
+      listen<SyncRunResult>("seshat:synced", (event) => {
+        if (!event.payload || event.payload.pulled > 0) {
+          reloadAll();
+        } else {
+          loadSyncStatus();
+        }
       })
         .then((fn) => {
           unlisten = fn;
@@ -974,7 +979,47 @@ export function App() {
         reloadAll();
       });
     }
-  }, [isDesktop, webAuthed, reloadAll]);
+  }, [isDesktop, webAuthed, reloadAll, loadSyncStatus]);
+
+  // Trigger a silent catch-up sync whenever the app returns from sleep/background, gains focus,
+  // or regains network connectivity (throttled to avoid spamming on rapid Alt-Tab).
+  const syncStatusRef = useRef(syncStatus);
+  syncStatusRef.current = syncStatus;
+  const lastFocusSyncMsRef = useRef(0);
+
+  useEffect(() => {
+    if (!webAuthed) return;
+    const triggerResumeSync = () => {
+      const now = Date.now();
+      if (now - lastFocusSyncMsRef.current < 5000) return;
+      lastFocusSyncMsRef.current = now;
+
+      if (isDesktop) {
+        const st = syncStatusRef.current;
+        if (st && st.autoSync && st.hasToken && (st.serverUrl || st.lanUrl)) {
+          api.triggerSync().catch(() => {
+            loadSyncStatus();
+          });
+        }
+      } else {
+        reloadAll();
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        triggerResumeSync();
+      }
+    };
+    window.addEventListener("focus", triggerResumeSync);
+    window.addEventListener("online", triggerResumeSync);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", triggerResumeSync);
+      window.removeEventListener("online", triggerResumeSync);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [isDesktop, webAuthed, reloadAll, loadSyncStatus]);
 
   const ensureJournalDay = useCallback(
     async (dayKey: string): Promise<Entity | null> => {

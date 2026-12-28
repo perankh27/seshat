@@ -154,6 +154,7 @@ async function webFetchText(path: string, init: RequestInit = {}): Promise<strin
 export function connectWebLiveSocket(onUpdate: () => void): () => void {
   if (isTauriRuntime()) return () => {};
   let closed = false;
+  let hasConnectedOnce = false;
   let ws: WebSocket | null = null;
   let retryTimer: number | null = null;
   let backoffMs = 2000;
@@ -167,6 +168,11 @@ export function connectWebLiveSocket(onUpdate: () => void): () => void {
     ws = new WebSocket(url);
     ws.onopen = () => {
       backoffMs = 2000;
+      if (hasConnectedOnce) {
+        // Catch up any changes missed while disconnected (e.g. overnight sleep)
+        onUpdate();
+      }
+      hasConnectedOnce = true;
     };
     ws.onmessage = () => {
       onUpdate();
