@@ -64,6 +64,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_dog.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        target_type_ids: None,
         formula: None,
     })?;
 
@@ -78,6 +79,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_dog.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        target_type_ids: None,
         formula: None,
     })?;
 
@@ -92,6 +94,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_dog.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        target_type_ids: None,
         formula: None,
     })?;
 
@@ -106,6 +109,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_dog.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        target_type_ids: None,
         formula: None,
     })?;
 
@@ -120,6 +124,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_being.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        target_type_ids: None,
         formula: None,
     })?;
 
@@ -134,6 +139,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_dog.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        target_type_ids: None,
         formula: None,
     })?;
 
@@ -148,6 +154,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: None,
         default_for_type_ids: None,
         target_type_id: None,
+        target_type_ids: None,
         formula: None,
     })?;
 
@@ -162,6 +169,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         default_for_type_id: Some(type_place.id.clone()),
         default_for_type_ids: None,
         target_type_id: None,
+        target_type_ids: None,
         formula: None,
     })?;
 

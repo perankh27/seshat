@@ -796,6 +796,7 @@ fn ensure_contact_pred(
         default_for_type_id: Some(person_type_id.to_string()),
         default_for_type_ids: Some(vec![person_type_id.to_string()]),
         target_type_id: None,
+        target_type_ids: None,
         formula: None,
     })
     .map_err(|e| e.to_string())

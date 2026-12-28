@@ -2197,10 +2197,15 @@ pub fn execute_db_tool(
                     display_value = if b { "Ja" } else { "Nein" }.to_string();
                 }
                 ValueType::EntityRef => {
+                    let target_ids: Vec<&str> = if !pred.target_type_ids.is_empty() {
+                        pred.target_type_ids.iter().map(String::as_str).collect()
+                    } else {
+                        pred.target_type_id.as_deref().into_iter().collect()
+                    };
                     let target_id = resolve_entity_ref(
                         db,
                         &raw_val,
-                        pred.target_type_id.as_deref(),
+                        &target_ids,
                         &sensitive_ids,
                         allow_sensitive,
                     )?;
@@ -2895,7 +2900,7 @@ fn resolve_entity_id(
 fn resolve_entity_ref(
     db: &SeshatDb,
     raw: &str,
-    target_type_id: Option<&str>,
+    target_type_ids: &[&str],
     sensitive_ids: &HashSet<String>,
     allow_sensitive: bool,
 ) -> Result<String, String> {
@@ -2913,9 +2918,13 @@ fn resolve_entity_ref(
         .iter()
         .filter(|e| allow_sensitive || !sensitive_ids.contains(&e.id))
         .filter(|e| {
-            target_type_id
-                .map(|tid| e.types.iter().any(|t| t.id == tid))
-                .unwrap_or(true)
+            if target_type_ids.is_empty() {
+                true
+            } else {
+                e.types
+                    .iter()
+                    .any(|t| target_type_ids.contains(&t.id.as_str()))
+            }
         })
         .collect();
     if let Some(exact) = candidates

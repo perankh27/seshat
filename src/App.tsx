@@ -864,11 +864,16 @@ export function App() {
     try {
       const wasEmpty = (overview?.entities.length ?? 0) === 0;
       const result = await api.triggerSync();
-      await Promise.all([
-        loadWorkspace(wasEmpty),
-        refreshActiveView(navRef.current, timelineFilterRef.current),
-        loadSyncStatus(),
-      ]);
+      if (wasEmpty || (result && result.pulled > 0)) {
+        await Promise.all([
+          loadWorkspace(wasEmpty),
+          refreshActiveView(navRef.current, timelineFilterRef.current),
+          refreshSplitView(splitNavRef.current),
+          loadSyncStatus(),
+        ]);
+      } else {
+        await loadSyncStatus();
+      }
       return result;
     } catch (err) {
       await loadSyncStatus();
@@ -882,6 +887,7 @@ export function App() {
     overview,
     loadWorkspace,
     refreshActiveView,
+    refreshSplitView,
     loadSyncStatus,
   ]);
 
@@ -1436,15 +1442,32 @@ export function App() {
     docJson?: Record<string, unknown>;
   }) => {
     if (nav.view !== "entity") return;
-    await api.updateEntity({ id: nav.entityId, ...patch });
+    const entityId = nav.entityId;
+    const reqId = ++viewReqIdRef.current;
+    const splitSyncReqId =
+      splitNavRef.current?.view === "entity" && splitNavRef.current.entityId === entityId
+        ? ++splitReqIdRef.current
+        : null;
+    await api.updateEntity({ id: entityId, ...patch });
     // Refresh detail so outgoing links/backlinks update right after doc save
     const [detail] = await Promise.all([
-      api.getEntityDetail(nav.entityId),
+      api.getEntityDetail(entityId),
       patch.title || patch.icon ? loadWorkspace(false) : Promise.resolve(),
       loadSyncStatus(),
     ]);
-    setEntityDetail(detail);
-    if (splitNav?.view === "entity" && splitNav.entityId === nav.entityId) {
+    if (
+      reqId === viewReqIdRef.current &&
+      navRef.current.view === "entity" &&
+      navRef.current.entityId === entityId
+    ) {
+      setEntityDetail(detail);
+    }
+    if (
+      splitSyncReqId !== null &&
+      splitSyncReqId === splitReqIdRef.current &&
+      splitNavRef.current?.view === "entity" &&
+      splitNavRef.current.entityId === entityId
+    ) {
       setSplitEntityDetail(detail);
     }
     scheduleAutoSync();
@@ -1456,14 +1479,31 @@ export function App() {
     docJson?: Record<string, unknown>;
   }) => {
     if (!splitNav || splitNav.view !== "entity") return;
-    await api.updateEntity({ id: splitNav.entityId, ...patch });
+    const entityId = splitNav.entityId;
+    const splitReqId = ++splitReqIdRef.current;
+    const mainSyncReqId =
+      navRef.current.view === "entity" && navRef.current.entityId === entityId
+        ? ++viewReqIdRef.current
+        : null;
+    await api.updateEntity({ id: entityId, ...patch });
     const [detail] = await Promise.all([
-      api.getEntityDetail(splitNav.entityId),
+      api.getEntityDetail(entityId),
       patch.title || patch.icon ? loadWorkspace(false) : Promise.resolve(),
       loadSyncStatus(),
     ]);
-    setSplitEntityDetail(detail);
-    if (nav.view === "entity" && nav.entityId === splitNav.entityId) {
+    if (
+      splitReqId === splitReqIdRef.current &&
+      splitNavRef.current?.view === "entity" &&
+      splitNavRef.current.entityId === entityId
+    ) {
+      setSplitEntityDetail(detail);
+    }
+    if (
+      mainSyncReqId !== null &&
+      mainSyncReqId === viewReqIdRef.current &&
+      navRef.current.view === "entity" &&
+      navRef.current.entityId === entityId
+    ) {
       setEntityDetail(detail);
     }
     scheduleAutoSync();

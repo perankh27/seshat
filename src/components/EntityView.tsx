@@ -183,6 +183,7 @@ export function EntityView({
   const [dayFacts, setDayFacts] = useState<TimelineEntry[]>([]);
   const [dayRelated, setDayRelated] = useState<DayRelatedEntity[]>([]);
   const [expandedDayEntityIds, setExpandedDayEntityIds] = useState<Record<string, boolean>>({});
+  const [expandedRelGroups, setExpandedRelGroups] = useState<Record<string, boolean>>({});
   const [dayTabConfigOpen, setDayTabConfigOpen] = useState(false);
   const [modelTick, setModelTick] = useState(0);
   const [bdayStatus, setBdayStatus] = useState<NextcloudBirthdayStatus | null>(null);
@@ -429,6 +430,7 @@ export function EntityView({
     setConflictOpen(false);
     setDocOverride(null);
     setExpandedDayEntityIds({});
+    setExpandedRelGroups({});
     setDayTabConfigOpen(false);
   }, [entity.id]);
 
@@ -1397,38 +1399,135 @@ export function EntityView({
                 </div>
               )}
 
-              {backlinks.length > 0 && (
-                <div className="links-group">
-                  <div className="links-group-label">
-                    <ArrowLeft size={13} /> {tx("Eingehende Backlinks", "Incoming backlinks")} ({backlinks.length})
-                  </div>
-                  <div className="backlinks-list">
-                    {backlinks.map((bl, idx) => (
-                      <button
-                        key={`${bl.sourceEntity.id}-${bl.factId ?? idx}`}
-                        type="button"
-                        className="backlink-row"
-                        onClick={() => onSelectEntity(bl.sourceEntity.id)}
-                      >
-                        <div className="backlink-head">
-                          <span className="backlink-source">
-                            {bl.sourceEntity.icon} {bl.sourceEntity.title}
-                          </span>
-                          <span className="mode-badge">
-                            {bl.sourceKind === "fact" && bl.predicate
-                              ? `${bl.predicate.icon} ${bl.predicate.title}`
-                              : tx("[[Erwähnung]]", "[[Mention]]")}
-                          </span>
-                          <span className="timeline-meta" style={{ marginInlineStart: "auto" }}>
-                            {formatDateTime(bl.timestamp)}
-                          </span>
+              {backlinks.length > 0 && (() => {
+                // Group incoming structured relations by predicate (e.g. "Besitzer", "Kontakt")
+                // and keep text mentions cleanly separated underneath.
+                const relGroupsMap = new Map<
+                  string,
+                  { predicate: PredicateDef; items: typeof backlinks }
+                >();
+                const docMentions: typeof backlinks = [];
+
+                for (const bl of backlinks) {
+                  if (bl.sourceKind === "fact" && bl.predicate) {
+                    const existing = relGroupsMap.get(bl.predicate.id);
+                    if (existing) {
+                      existing.items.push(bl);
+                    } else {
+                      relGroupsMap.set(bl.predicate.id, { predicate: bl.predicate, items: [bl] });
+                    }
+                  } else {
+                    docMentions.push(bl);
+                  }
+                }
+                const relGroups = Array.from(relGroupsMap.values()).sort((a, b) =>
+                  a.predicate.title.localeCompare(b.predicate.title, "de"),
+                );
+                const entityMap = new Map(allEntities.map((e) => [e.id, e]));
+
+                return (
+                  <>
+                    {relGroups.map((grp) => {
+                      const isExpanded = Boolean(expandedRelGroups[grp.predicate.id]);
+                      const visibleItems = isExpanded ? grp.items : grp.items.slice(0, 6);
+                      return (
+                        <div key={grp.predicate.id} className="links-group">
+                          <div className="links-group-label">
+                            <ArrowLeft size={13} />
+                            <span>
+                              {grp.predicate.icon} {tx("Relation", "Relation")}:{" "}
+                              <strong>{grp.predicate.title}</strong> ({grp.items.length})
+                            </span>
+                          </div>
+                          <div className="backlinks-list">
+                            {visibleItems.map((bl, idx) => {
+                              const fullEnt = entityMap.get(bl.sourceEntity.id);
+                              const primaryType = fullEnt?.types[0] ?? null;
+                              return (
+                                <button
+                                  key={`${bl.sourceEntity.id}-${bl.factId ?? idx}`}
+                                  type="button"
+                                  className="backlink-row"
+                                  onClick={() => onSelectEntity(bl.sourceEntity.id)}
+                                >
+                                  <div className="backlink-head">
+                                    <span className="backlink-source">
+                                      {bl.sourceEntity.icon} {bl.sourceEntity.title}
+                                    </span>
+                                    {primaryType && (
+                                      <span className="mode-badge">
+                                        {primaryType.icon} {primaryType.title}
+                                      </span>
+                                    )}
+                                    <span className="timeline-meta" style={{ marginInlineStart: "auto" }}>
+                                      {formatDateTime(bl.timestamp)}
+                                    </span>
+                                  </div>
+                                  {bl.snippet && bl.snippet !== grp.predicate.title && (
+                                    <div className="backlink-snippet">{bl.snippet}</div>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {grp.items.length > 6 && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ alignSelf: "flex-start", marginBlockStart: "0.35rem" }}
+                              onClick={() =>
+                                setExpandedRelGroups((prev) => ({
+                                  ...prev,
+                                  [grp.predicate.id]: !prev[grp.predicate.id],
+                                }))
+                              }
+                            >
+                              {isExpanded
+                                ? tx("Weniger anzeigen", "Show less")
+                                : tx(
+                                    `Alle ${grp.items.length} Einträge anzeigen`,
+                                    `Show all ${grp.items.length} entries`,
+                                  )}
+                            </button>
+                          )}
                         </div>
-                        <div className="backlink-snippet">{bl.snippet}</div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+                      );
+                    })}
+
+                    {docMentions.length > 0 && (
+                      <div className="links-group">
+                        <div className="links-group-label">
+                          <ArrowLeft size={13} />{" "}
+                          {tx("Erwähnt in Notizen", "Mentioned in notes")} ({docMentions.length})
+                        </div>
+                        <div className="backlinks-list">
+                          {docMentions.map((bl, idx) => (
+                            <button
+                              key={`${bl.sourceEntity.id}-doc-${idx}`}
+                              type="button"
+                              className="backlink-row"
+                              onClick={() => onSelectEntity(bl.sourceEntity.id)}
+                            >
+                              <div className="backlink-head">
+                                <span className="backlink-source">
+                                  {bl.sourceEntity.icon} {bl.sourceEntity.title}
+                                </span>
+                                <span className="mode-badge">
+                                  {tx("[[Erwähnung]]", "[[Mention]]")}
+                                </span>
+                                <span className="timeline-meta" style={{ marginInlineStart: "auto" }}>
+                                  {formatDateTime(bl.timestamp)}
+                                </span>
+                              </div>
+                              <div className="backlink-snippet">{bl.snippet}</div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           )}
         </section>

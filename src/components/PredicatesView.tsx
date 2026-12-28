@@ -71,7 +71,13 @@ export function PredicatesView({
                 ? [p.defaultForTypeId]
                 : [];
           const defTypes = types.filter((t) => defTypeIds.includes(t.id));
-          const targetType = types.find((t) => t.id === p.targetTypeId);
+          const tgtTypeIds =
+            p.targetTypeIds && p.targetTypeIds.length > 0
+              ? p.targetTypeIds
+              : p.targetTypeId
+                ? [p.targetTypeId]
+                : [];
+          const targetTypes = types.filter((t) => tgtTypeIds.includes(t.id));
           return (
             <article key={p.id} className="prop-card">
               <div className="prop-card-head">
@@ -124,11 +130,11 @@ export function PredicatesView({
                     {tx("Standard", "Default")}: {dt.icon} {dt.title}
                   </span>
                 ))}
-                {targetType && (
-                  <span className="pill">
-                    {tx("Ziel", "Target")}: {targetType.icon} {targetType.title}
+                {targetTypes.map((tt) => (
+                  <span key={tt.id} className="pill">
+                    {tx("Ziel", "Target")}: {tt.icon} {tt.title}
                   </span>
-                )}
+                ))}
               </div>
             </article>
           );

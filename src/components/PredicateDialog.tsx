@@ -11,6 +11,7 @@ import type {
 } from "../types";
 import { EmojiPicker } from "./EmojiPicker";
 import { ModalDialog } from "./ModalDialog";
+import { resolveWorkspaceModel } from "../utils/workspaceModel";
 
 interface PredicateDialogProps {
   open: boolean;
@@ -75,7 +76,7 @@ export function PredicateDialog({
   const [temporalMode, setTemporalMode] = useState<TemporalMode>("timeseries");
   const [unit, setUnit] = useState("");
   const [defaultTypeIds, setDefaultTypeIds] = useState<string[]>([]);
-  const [targetTypeId, setTargetTypeId] = useState("");
+  const [targetTypeIds, setTargetTypeIds] = useState<string[]>([]);
   const [isComputed, setIsComputed] = useState(false);
   const [formulaPreset, setFormulaPreset] = useState<FormulaPreset>("age");
   const [sourceSlug, setSourceSlug] = useState("geburtsdatum");
@@ -117,7 +118,13 @@ export function PredicateDialog({
             ? [editing.defaultForTypeId]
             : [];
       setDefaultTypeIds(existingIds);
-      setTargetTypeId(editing.targetTypeId ?? "");
+      const existingTargets =
+        editing.targetTypeIds && editing.targetTypeIds.length > 0
+          ? editing.targetTypeIds
+          : editing.targetTypeId
+            ? [editing.targetTypeId]
+            : [];
+      setTargetTypeIds(existingTargets);
 
       const existingFormula = editing.formula?.trim() ?? "";
       if (existingFormula) {
@@ -139,7 +146,7 @@ export function PredicateDialog({
       setTemporalMode("timeseries");
       setUnit("");
       setDefaultTypeIds(initialDefaultTypeId ? [initialDefaultTypeId] : []);
-      setTargetTypeId("");
+      setTargetTypeIds([]);
       setIsComputed(false);
       setFormulaPreset("age");
       setSourceSlug(pickDefaultDateSlug(allPredicates));
@@ -203,6 +210,14 @@ export function PredicateDialog({
     );
   };
 
+  const toggleTargetType = (typeId: string) => {
+    setTargetTypeIds((prev) =>
+      prev.includes(typeId) ? prev.filter((id) => id !== typeId) : [...prev, typeId],
+    );
+  };
+
+  const workspaceModel = useMemo(() => resolveWorkspaceModel(types), [types]);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!title.trim() || saving) return;
@@ -223,7 +238,7 @@ export function PredicateDialog({
           temporalMode: effectiveMode,
           unit: unit.trim(),
           defaultForTypeIds: defaultTypeIds,
-          targetTypeId: valueType === "entity_ref" && !isComputed ? targetTypeId : "",
+          targetTypeIds: valueType === "entity_ref" && !isComputed ? targetTypeIds : [],
           formula: isComputed ? formula.trim() : "",
         });
       } else {
@@ -234,7 +249,7 @@ export function PredicateDialog({
           temporalMode: effectiveMode,
           unit: unit.trim() || undefined,
           defaultForTypeIds: defaultTypeIds,
-          targetTypeId: valueType === "entity_ref" && !isComputed ? targetTypeId || undefined : undefined,
+          targetTypeIds: valueType === "entity_ref" && !isComputed ? targetTypeIds : undefined,
           formula: isComputed ? formula.trim() : undefined,
         });
       }
@@ -458,20 +473,52 @@ export function PredicateDialog({
             )}
             {!isComputed && valueType === "entity_ref" && (
               <div className="field field-full">
-                <label htmlFor="pred-target-type">{tx("Ziel-Typ für Verknüpfung (optional)", "Target type for relation (optional)")}</label>
-                <select
-                  id="pred-target-type"
-                  className="select"
-                  value={targetTypeId}
-                  onChange={(e) => setTargetTypeId(e.target.value)}
-                >
-                  <option value="">{tx("Alle Objekte anzeigen", "Show all objects")}</option>
-                  {types.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {tx("Nur", "Only")} {t.icon} {t.title}
-                    </option>
-                  ))}
-                </select>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                  <label>{tx("Ziel-Typen für Verknüpfung (leer = alle Objekte)", "Target types for relation (empty = all objects)")}</label>
+                  <div style={{ display: "flex", gap: "0.3rem" }}>
+                    {workspaceModel.contactTypeIds.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setTargetTypeIds(workspaceModel.contactTypeIds)}
+                        title={tx("Alle Kontakt-Typen (z. B. Person, Firma) übernehmen", "Select all contact types (e.g. Person, Company)")}
+                      >
+                        {tx("👤 Alle Kontakt-Typen", "👤 All contact types")}
+                      </button>
+                    )}
+                    {targetTypeIds.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setTargetTypeIds([])}
+                      >
+                        {tx("Alle erlauben", "Allow all")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {types.length === 0 ? (
+                  <span style={{ fontSize: "0.8rem", color: "var(--text-faint)" }}>
+                    {tx("Noch keine Typen angelegt.", "No types created yet.")}
+                  </span>
+                ) : (
+                  <div className="type-pills">
+                    {types.map((t) => {
+                      const active = targetTypeIds.includes(t.id);
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className={active ? "pill pill-active" : "pill pill-toggle"}
+                          onClick={() => toggleTargetType(t.id)}
+                        >
+                          <span>{t.icon}</span>
+                          <span>{t.title}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
             <div className="field field-full">

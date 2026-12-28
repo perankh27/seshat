@@ -1246,6 +1246,7 @@ fn ensure_predicate(
         default_for_type_id: Some(default_type_id.to_string()),
         default_for_type_ids: Some(vec![default_type_id.to_string()]),
         target_type_id: target_type_id.map(str::to_string),
+        target_type_ids: None,
         formula: None,
     })
 }

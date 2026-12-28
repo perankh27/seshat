@@ -1096,6 +1096,7 @@ impl SeshatDb {
                         default_for_type_id: None,
                         default_for_type_ids: Some(merged),
                         target_type_id: None,
+                        target_type_ids: None,
                         formula: None,
                         archived: None,
                     });
@@ -1116,6 +1117,7 @@ impl SeshatDb {
                     default_for_type_id: None,
                     default_for_type_ids: Some(default_tids.clone()),
                     target_type_id,
+                    target_type_ids: None,
                     formula: None,
                 })?;
                 self.set_import_mapping(IMPORT_SOURCE, &pred_key_map, &created.id)?;

@@ -343,7 +343,8 @@ export function RichEditor({
   const lastFindTickRef = useRef(findTriggerTick);
   const lastOverrideTickRef = useRef(externalDocOverride?.tick ?? 0);
   const lastSyncedDocStrRef = useRef<string>("");
-  const savingLocalRef = useRef(false);
+  const inFlightSavesRef = useRef(0);
+  const saveRunnerRef = useRef<Promise<void> | null>(null);
   const suppressNextUpdateSaveRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
   const autoJumpEndRef = useRef(autoJumpEnd);
@@ -397,26 +398,52 @@ export function RichEditor({
   onEmbeddedMutatedRef.current = onEmbeddedObjectMutated;
   const onEmbeddedRelocatedRef = useRef(onEmbeddedObjectRelocated);
   onEmbeddedRelocatedRef.current = onEmbeddedObjectRelocated;
+  const runSerializedSaveRef = useRef<() => Promise<void>>(async () => {});
+  runSerializedSaveRef.current = async () => {
+    while (saveRunnerRef.current) {
+      await saveRunnerRef.current;
+    }
+    if (dirtyDocRef.current === null || timerRef.current !== null) return;
+    const runner = (async () => {
+      while (dirtyDocRef.current !== null && timerRef.current === null) {
+        const payload = dirtyDocRef.current;
+        dirtyDocRef.current = null;
+        inFlightSavesRef.current += 1;
+        setSaveState("saving");
+        try {
+          await onSaveRef.current(payload);
+          lastSyncedDocStrRef.current = JSON.stringify(ensureTrailingParagraphJson(payload));
+          if (dirtyDocRef.current === null && timerRef.current === null) {
+            setSaveState("saved");
+          }
+        } catch {
+          if (dirtyDocRef.current === null) {
+            dirtyDocRef.current = payload;
+          }
+          setSaveState("dirty");
+          break;
+        } finally {
+          inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+        }
+      }
+    })();
+    saveRunnerRef.current = runner;
+    try {
+      await runner;
+    } finally {
+      if (saveRunnerRef.current === runner) {
+        saveRunnerRef.current = null;
+      }
+    }
+  };
+
   const flushPendingSaveNowRef = useRef<() => Promise<void>>(async () => {});
   flushPendingSaveNowRef.current = async () => {
     if (timerRef.current) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    const pending = dirtyDocRef.current;
-    if (!pending) return;
-    dirtyDocRef.current = null;
-    savingLocalRef.current = true;
-    setSaveState("saving");
-    try {
-      await onSaveRef.current(pending);
-      setSaveState("saved");
-    } catch {
-      dirtyDocRef.current = pending;
-      setSaveState("dirty");
-    } finally {
-      savingLocalRef.current = false;
-    }
+    await runSerializedSaveRef.current();
   };
   const onUploadImageRef = useRef(onUploadInlineImage);
   onUploadImageRef.current = onUploadInlineImage;
@@ -734,21 +761,9 @@ export function RichEditor({
         dirtyDocRef.current = latestJson;
         setSaveState("dirty");
         if (timerRef.current) window.clearTimeout(timerRef.current);
-        timerRef.current = window.setTimeout(async () => {
+        timerRef.current = window.setTimeout(() => {
           timerRef.current = null;
-          const payload = dirtyDocRef.current ?? (ed.getJSON() as Record<string, unknown>);
-          dirtyDocRef.current = null;
-          savingLocalRef.current = true;
-          setSaveState("saving");
-          try {
-            await onSaveRef.current(payload);
-            setSaveState("saved");
-          } catch {
-            dirtyDocRef.current = payload;
-            setSaveState("dirty");
-          } finally {
-            savingLocalRef.current = false;
-          }
+          void runSerializedSaveRef.current();
         }, 450);
       },
     },
@@ -766,26 +781,7 @@ export function RichEditor({
   // Allow parent views (e.g. before opening Note History / restoring a version) to flush unsaved edits immediately
   useEffect(() => {
     if (!flushSaveRef) return;
-    flushSaveRef.current = async () => {
-      if (timerRef.current) {
-        window.clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-      const pending = dirtyDocRef.current;
-      if (!pending) return;
-      dirtyDocRef.current = null;
-      savingLocalRef.current = true;
-      setSaveState("saving");
-      try {
-        await onSaveRef.current(pending);
-        setSaveState("saved");
-      } catch {
-        dirtyDocRef.current = pending;
-        setSaveState("dirty");
-      } finally {
-        savingLocalRef.current = false;
-      }
-    };
+    flushSaveRef.current = () => flushPendingSaveNowRef.current();
     return () => {
       flushSaveRef.current = null;
     };
@@ -834,7 +830,7 @@ export function RichEditor({
     lastSyncedDocStrRef.current = incomingStr;
 
     // Never clobber in-flight local edits waiting for debounce flush or save echo
-    if (savingLocalRef.current || dirtyDocRef.current !== null || timerRef.current !== null) return;
+    if (inFlightSavesRef.current > 0 || dirtyDocRef.current !== null || timerRef.current !== null) return;
 
     try {
       const nextNode = editor.schema.nodeFromJSON(normalizedIncoming);

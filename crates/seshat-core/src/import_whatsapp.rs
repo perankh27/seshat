@@ -706,6 +706,7 @@ fn ensure_comm_predicate(
         default_for_type_id: Some(comm_type_id.to_string()),
         default_for_type_ids: Some(vec![comm_type_id.to_string()]),
         target_type_id: None,
+        target_type_ids: None,
         formula: None,
     })
 }

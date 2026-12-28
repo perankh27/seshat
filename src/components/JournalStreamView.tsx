@@ -228,9 +228,12 @@ export function JournalStreamView({
   );
 
   const lastDailyRefreshTickRef = useRef(dailyRefreshTick);
+  const loadReqIdRef = useRef(0);
+  const inFlightDaySavesRef = useRef<Set<string>>(new Set());
 
   const loadNotes = useCallback(
     async (isOlderLoad = false, forceAcceptActiveDoc = false) => {
+      const reqId = ++loadReqIdRef.current;
       const fromKey = toLocalDayKey(addDays(new Date(), -daysBack));
       const toKey = toLocalDayKey(addDays(new Date(), 7));
       if (isOlderLoad) {
@@ -240,14 +243,23 @@ export function JournalStreamView({
       }
       try {
         const res = await api.listJournalNotes(fromKey, toKey);
+        if (reqId !== loadReqIdRef.current) return;
         hasLoadedOnceRef.current = true;
         if (forceAcceptActiveDoc) {
-          localSavedDocsRef.current.clear();
+          for (const key of Array.from(localSavedDocsRef.current.keys())) {
+            if (!inFlightDaySavesRef.current.has(key)) {
+              localSavedDocsRef.current.delete(key);
+            }
+          }
         }
         const now = Date.now();
         setNotes((prev) => {
           const prevById = new Map(prev.map((p) => [p.entityId, p]));
           return res.map((incoming) => {
+            if (inFlightDaySavesRef.current.has(incoming.entityId)) {
+              const existing = prevById.get(incoming.entityId);
+              if (existing) return { ...incoming, docJson: existing.docJson };
+            }
             if (!forceAcceptActiveDoc) {
               const localSaved = localSavedDocsRef.current.get(incoming.entityId);
               if (localSaved && now - localSaved.savedAt < 6000) {
@@ -266,8 +278,10 @@ export function JournalStreamView({
       } catch {
         // keep previous notes on transient error
       } finally {
-        setLoading(false);
-        setLoadingOlder(false);
+        if (reqId === loadReqIdRef.current) {
+          setLoading(false);
+          setLoadingOlder(false);
+        }
       }
     },
     [daysBack],
@@ -429,12 +443,19 @@ export function JournalStreamView({
 
   const handleSaveDayDoc = useCallback(
     async (entityId: string, docJson: Record<string, unknown>) => {
+      // Invalidate any in-flight listJournalNotes read that started before this save
+      loadReqIdRef.current += 1;
+      inFlightDaySavesRef.current.add(entityId);
       localSavedDocsRef.current.set(entityId, { docJson, savedAt: Date.now() });
       setNotes((prev) =>
         prev.map((n) => (n.entityId === entityId ? { ...n, docJson } : n)),
       );
-      await onSaveEntityDoc(entityId, docJson);
-      localSavedDocsRef.current.set(entityId, { docJson, savedAt: Date.now() });
+      try {
+        await onSaveEntityDoc(entityId, docJson);
+        localSavedDocsRef.current.set(entityId, { docJson, savedAt: Date.now() });
+      } finally {
+        inFlightDaySavesRef.current.delete(entityId);
+      }
     },
     [onSaveEntityDoc],
   );

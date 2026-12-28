@@ -721,6 +721,7 @@ fn find_or_create_pred(
         default_for_type_id: Some(type_id.to_string()),
         default_for_type_ids: Some(vec![type_id.to_string()]),
         target_type_id: target_type_id.map(str::to_string),
+        target_type_ids: None,
         formula: None,
     })
     .map_err(|e| e.to_string())

@@ -103,6 +103,12 @@ impl SeshatDb {
                 PRIMARY KEY (predicate_id, type_id)
             );
 
+            CREATE TABLE IF NOT EXISTS predicate_target_types (
+                predicate_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                type_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                PRIMARY KEY (predicate_id, type_id)
+            );
+
             CREATE TABLE IF NOT EXISTS facts (
                 id TEXT PRIMARY KEY,
                 subject_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
@@ -237,6 +243,16 @@ impl SeshatDb {
                AND default_for_type_id IN (SELECT id FROM entities)",
             [],
         )?;
+        // Backfill M:N target types from legacy single target_type_id column
+        self.conn.execute(
+            "INSERT OR IGNORE INTO predicate_target_types (predicate_id, type_id)
+             SELECT predicate_id, target_type_id
+             FROM predicate_defs
+             WHERE target_type_id IS NOT NULL
+               AND TRIM(target_type_id) != ''
+               AND target_type_id IN (SELECT id FROM entities)",
+            [],
+        )?;
         // Partial expression index for fast per-entity note revision history queries over sync_ops
         self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_sync_ops_entity_revisions
@@ -277,6 +293,37 @@ impl SeshatDb {
             if !trimmed.is_empty() {
                 self.conn.execute(
                     "INSERT OR IGNORE INTO predicate_default_types (predicate_id, type_id) VALUES (?1, ?2)",
+                    params![predicate_id, trimmed],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn get_target_types_for_predicate(&self, predicate_id: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ptt.type_id
+             FROM predicate_target_types ptt
+             JOIN entities t ON t.id = ptt.type_id
+             WHERE ptt.predicate_id = ?1 AND t.archived = 0
+             ORDER BY t.title ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![predicate_id], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    fn set_target_types_for_predicate(&self, predicate_id: &str, type_ids: &[String]) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM predicate_target_types WHERE predicate_id = ?1",
+            params![predicate_id],
+        )?;
+        for tid in type_ids {
+            let trimmed = tid.trim();
+            if !trimmed.is_empty() {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO predicate_target_types (predicate_id, type_id) VALUES (?1, ?2)",
                     params![predicate_id, trimmed],
                 )?;
             }
@@ -451,6 +498,7 @@ impl SeshatDb {
                     default_for_type_id: r.get(8)?,
                     default_for_type_ids: Vec::new(),
                     target_type_id: r.get(9)?,
+                    target_type_ids: Vec::new(),
                     formula: r.get(10)?,
                 })
             })?
@@ -459,6 +507,8 @@ impl SeshatDb {
         for p in &mut rows {
             p.default_for_type_ids = self.get_default_types_for_predicate(&p.id)?;
             p.default_for_type_id = p.default_for_type_ids.first().cloned();
+            p.target_type_ids = self.get_target_types_for_predicate(&p.id)?;
+            p.target_type_id = p.target_type_ids.first().cloned();
         }
         Ok(rows)
     }
@@ -961,6 +1011,7 @@ impl SeshatDb {
                     default_for_type_id: r.get(8)?,
                     default_for_type_ids: Vec::new(),
                     target_type_id: r.get(9)?,
+                    target_type_ids: Vec::new(),
                     formula: r.get(10)?,
                 })
             })?
@@ -969,6 +1020,8 @@ impl SeshatDb {
         for p in &mut rows {
             p.default_for_type_ids = self.get_default_types_for_predicate(&p.id)?;
             p.default_for_type_id = p.default_for_type_ids.first().cloned();
+            p.target_type_ids = self.get_target_types_for_predicate(&p.id)?;
+            p.target_type_id = p.target_type_ids.first().cloned();
         }
         Ok(rows)
     }
@@ -1595,10 +1648,12 @@ impl SeshatDb {
                 .unwrap_or_else(|| input.default_for_type_id.into_iter().collect()),
         );
         let primary_default_type_id = default_for_type_ids.first().cloned();
-        let target_type_id = input.target_type_id.and_then(|t| {
-            let trimmed = t.trim().to_string();
-            if trimmed.is_empty() { None } else { Some(trimmed) }
-        });
+        let target_type_ids = normalize_id_list(
+            input
+                .target_type_ids
+                .unwrap_or_else(|| input.target_type_id.into_iter().collect()),
+        );
+        let primary_target_type_id = target_type_ids.first().cloned();
         let formula = match input.formula {
             None => None,
             Some(f) => {
@@ -1622,11 +1677,12 @@ impl SeshatDb {
                 input.temporal_mode.as_str(),
                 input.unit,
                 primary_default_type_id,
-                target_type_id,
+                primary_target_type_id,
                 formula
             ],
         )?;
         self.set_default_types_for_predicate(&entity.id, &default_for_type_ids)?;
+        self.set_target_types_for_predicate(&entity.id, &target_type_ids)?;
 
         self.append_local_op(SyncOpPayload::UpsertPredicate {
             predicate_id: entity.id.clone(),
@@ -1636,7 +1692,8 @@ impl SeshatDb {
             unit: input.unit,
             default_for_type_id: primary_default_type_id,
             default_for_type_ids: Some(default_for_type_ids),
-            target_type_id,
+            target_type_id: primary_target_type_id,
+            target_type_ids: Some(target_type_ids),
             formula,
         })?;
 
@@ -1690,17 +1747,19 @@ impl SeshatDb {
             current_pred.default_for_type_ids
         };
         let primary_default_type_id = default_for_type_ids.first().cloned();
-        let target_type_id = match input.target_type_id {
-            None => current_pred.target_type_id,
-            Some(t) => {
-                let trimmed = t.trim().to_string();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed)
-                }
+        let target_type_ids = if let Some(ids) = input.target_type_ids {
+            normalize_id_list(ids)
+        } else if let Some(single) = input.target_type_id {
+            let trimmed = single.trim().to_string();
+            if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![trimmed]
             }
+        } else {
+            current_pred.target_type_ids
         };
+        let primary_target_type_id = target_type_ids.first().cloned();
         let formula = match input.formula {
             None => current_pred.formula,
             Some(f) => {
@@ -1729,12 +1788,13 @@ impl SeshatDb {
                 temporal_mode.as_str(),
                 unit,
                 primary_default_type_id,
-                target_type_id,
+                primary_target_type_id,
                 formula,
                 input.id
             ],
         )?;
         self.set_default_types_for_predicate(&input.id, &default_for_type_ids)?;
+        self.set_target_types_for_predicate(&input.id, &target_type_ids)?;
 
         let updated_entity = self.get_entity(&input.id)?;
         let parent_op_ids = self.current_active_head_op_ids(&input.id)?;
@@ -1758,7 +1818,8 @@ impl SeshatDb {
             unit,
             default_for_type_id: primary_default_type_id,
             default_for_type_ids: Some(default_for_type_ids),
-            target_type_id,
+            target_type_id: primary_target_type_id,
+            target_type_ids: Some(target_type_ids),
             formula,
         })?;
 
@@ -1948,6 +2009,7 @@ impl SeshatDb {
                         default_for_type_id: r.get(8)?,
                         default_for_type_ids: Vec::new(),
                         target_type_id: r.get(9)?,
+                        target_type_ids: Vec::new(),
                         formula: r.get(10)?,
                     })
                 },
@@ -1956,6 +2018,8 @@ impl SeshatDb {
             .ok_or_else(|| CoreError::NotFound(format!("Predicate {id}")))?;
         pred.default_for_type_ids = self.get_default_types_for_predicate(&pred.id)?;
         pred.default_for_type_id = pred.default_for_type_ids.first().cloned();
+        pred.target_type_ids = self.get_target_types_for_predicate(&pred.id)?;
+        pred.target_type_id = pred.target_type_ids.first().cloned();
         Ok(pred)
     }
 
@@ -3145,6 +3209,7 @@ impl SeshatDb {
                 default_for_type_id: p.default_for_type_id,
                 default_for_type_ids: Some(p.default_for_type_ids),
                 target_type_id: p.target_type_id,
+                target_type_ids: Some(p.target_type_ids),
                 formula: p.formula,
             })?;
         }
@@ -3407,6 +3472,7 @@ impl SeshatDb {
                 default_for_type_id,
                 default_for_type_ids,
                 target_type_id,
+                target_type_ids,
                 formula,
             } => {
                 let effective_ids = normalize_id_list(
@@ -3415,6 +3481,12 @@ impl SeshatDb {
                         .unwrap_or_else(|| default_for_type_id.clone().into_iter().collect()),
                 );
                 let primary_id = effective_ids.first().cloned();
+                let effective_target_ids = normalize_id_list(
+                    target_type_ids
+                        .clone()
+                        .unwrap_or_else(|| target_type_id.clone().into_iter().collect()),
+                );
+                let primary_target_id = effective_target_ids.first().cloned();
                 self.conn.execute(
                     "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -3433,11 +3505,12 @@ impl SeshatDb {
                         temporal_mode.as_str(),
                         unit,
                         primary_id,
-                        target_type_id,
+                        primary_target_id,
                         formula
                     ],
                 )?;
                 self.set_default_types_for_predicate(predicate_id, &effective_ids)?;
+                self.set_target_types_for_predicate(predicate_id, &effective_target_ids)?;
             }
             SyncOpPayload::RecordFact {
                 id,
@@ -4214,6 +4287,7 @@ impl SeshatDb {
             default_for_type_id: None,
             default_for_type_ids: Some(Vec::new()),
             target_type_id: None,
+            target_type_ids: Some(Vec::new()),
             formula: None,
         })?;
 
@@ -4314,6 +4388,7 @@ impl SeshatDb {
             default_for_type_id: primary_type_id,
             default_for_type_ids: Some(default_type_ids),
             target_type_id: None,
+            target_type_ids: Some(Vec::new()),
             formula,
         })?;
 
@@ -4345,6 +4420,7 @@ impl SeshatDb {
             default_for_type_id: None,
             default_for_type_ids: Some(ids),
             target_type_id: None,
+            target_type_ids: None,
             formula: None,
             archived: None,
         })?;
@@ -5365,6 +5441,7 @@ mod tests {
                 default_for_type_id: None,
                 default_for_type_ids: None,
                 target_type_id: None,
+                target_type_ids: None,
                 formula: None,
             })
             .unwrap();
@@ -5473,6 +5550,7 @@ mod tests {
                 default_for_type_id: None,
                 default_for_type_ids: None,
                 target_type_id: None,
+                target_type_ids: None,
                 formula: None,
                 archived: None,
             })
@@ -5689,10 +5767,13 @@ mod tests {
                 default_for_type_id: Some(type_article.id.clone()),
                 default_for_type_ids: None,
                 target_type_id: Some(type_seller.id.clone()),
+                target_type_ids: Some(vec![type_seller.id.clone(), type_article.id.clone()]),
                 formula: None,
             })
             .unwrap();
-        assert_eq!(seller_pred.target_type_id.as_deref(), Some(type_seller.id.as_str()));
+        assert_eq!(seller_pred.target_type_ids.len(), 2);
+        assert!(seller_pred.target_type_ids.contains(&type_seller.id));
+        assert!(seller_pred.target_type_ids.contains(&type_article.id));
 
         let mut seq = 0i64;
         let ops: Vec<SyncOp> = dev_a
@@ -5708,7 +5789,9 @@ mod tests {
         dev_b.apply_remote_ops(&ops).unwrap();
 
         let synced_pred = dev_b.get_predicate(&seller_pred.id).unwrap();
-        assert_eq!(synced_pred.target_type_id.as_deref(), Some(type_seller.id.as_str()));
+        assert_eq!(synced_pred.target_type_ids.len(), 2);
+        assert!(synced_pred.target_type_ids.contains(&type_seller.id));
+        assert!(synced_pred.target_type_ids.contains(&type_article.id));
     }
 
     #[test]
@@ -5736,6 +5819,7 @@ mod tests {
                 default_for_type_id: None,
                 default_for_type_ids: None,
                 target_type_id: None,
+                target_type_ids: None,
                 formula: None,
             })
             .unwrap();
@@ -5821,6 +5905,7 @@ mod tests {
                 default_for_type_id: None,
                 default_for_type_ids: Some(vec![t_seller.id.clone(), t_place.id.clone()]),
                 target_type_id: None,
+                target_type_ids: None,
                 formula: None,
             })
             .unwrap();
@@ -6262,6 +6347,7 @@ mod tests {
                 default_for_type_id: Some(t_item.id.clone()),
                 default_for_type_ids: None,
                 target_type_id: None,
+                target_type_ids: None,
                 formula: None,
             })
             .unwrap();
@@ -6277,6 +6363,7 @@ mod tests {
                 default_for_type_id: Some(t_item.id.clone()),
                 default_for_type_ids: None,
                 target_type_id: None,
+                target_type_ids: None,
                 formula: None,
             })
             .unwrap();
@@ -6432,6 +6519,7 @@ mod tests {
                 default_for_type_id: Some(t_person.id.clone()),
                 default_for_type_ids: Some(vec![t_person.id.clone()]),
                 target_type_id: None,
+                target_type_ids: None,
                 formula: None,
             })
             .unwrap();
@@ -6455,6 +6543,7 @@ mod tests {
                 default_for_type_id: Some(t_person.id.clone()),
                 default_for_type_ids: Some(vec![t_person.id.clone()]),
                 target_type_id: None,
+                target_type_ids: None,
                 formula: Some("days_until_anniversary(geburtsdatum)".into()),
             })
             .unwrap();
@@ -6472,6 +6561,7 @@ mod tests {
                 default_for_type_id: None,
                 default_for_type_ids: None,
                 target_type_id: None,
+                target_type_ids: None,
                 formula: Some("not_a_func(x)".into()),
             })
             .is_err());
@@ -6615,6 +6705,7 @@ mod tests {
                 default_for_type_id: Some(t_comm.id.clone()),
                 default_for_type_ids: Some(vec![t_comm.id.clone(), t_journal.id.clone()]),
                 target_type_id: None,
+                target_type_ids: None,
                 formula: None,
             })
             .unwrap();
@@ -6630,6 +6721,7 @@ mod tests {
                 default_for_type_id: Some(t_comm.id.clone()),
                 default_for_type_ids: Some(vec![t_comm.id.clone(), t_journal.id.clone()]),
                 target_type_id: None,
+                target_type_ids: None,
                 formula: None,
             })
             .unwrap();
@@ -6645,6 +6737,7 @@ mod tests {
                 default_for_type_id: Some(t_comm.id.clone()),
                 default_for_type_ids: Some(vec![t_comm.id.clone(), t_journal.id.clone()]),
                 target_type_id: None,
+                target_type_ids: None,
                 formula: None,
             })
             .unwrap();
@@ -6660,6 +6753,7 @@ mod tests {
                 default_for_type_id: None,
                 default_for_type_ids: None,
                 target_type_id: None,
+                target_type_ids: None,
                 formula: None,
             })
             .unwrap();

@@ -615,14 +615,22 @@ export function NewEntityDialog({
                     const val = propDrafts[p.id] ?? "";
                     const isExtra = extraPredIds.includes(p.id);
                     const smartPicker = getSmartPickerKind(p);
-                    const targetType = p.targetTypeId
-                      ? types.find((t) => t.id === p.targetTypeId) ?? null
-                      : null;
+                    const effectiveTargetTypeIds =
+                      p.targetTypeIds && p.targetTypeIds.length > 0
+                        ? p.targetTypeIds
+                        : p.targetTypeId
+                          ? [p.targetTypeId]
+                          : [];
+                    const targetTypes = types.filter((t) => effectiveTargetTypeIds.includes(t.id));
+                    const targetType =
+                      targetTypes.length > 0
+                        ? { title: targetTypes.map((t) => t.title).join(" / ") }
+                        : null;
                     const selectableEntities =
                       p.valueType === "entity_ref"
                         ? entities.filter((ent) =>
-                            p.targetTypeId
-                              ? ent.types.some((t) => t.id === p.targetTypeId)
+                            effectiveTargetTypeIds.length > 0
+                              ? ent.types.some((t) => effectiveTargetTypeIds.includes(t.id))
                               : true,
                           )
                         : [];

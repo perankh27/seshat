@@ -108,13 +108,19 @@ export function TimeSeriesDialog({
     );
   }
 
-  const targetType = predicate.targetTypeId
-    ? allTypes.find((t) => t.id === predicate.targetTypeId) ?? null
-    : null;
+  const effectiveTargetTypeIds =
+    predicate.targetTypeIds && predicate.targetTypeIds.length > 0
+      ? predicate.targetTypeIds
+      : predicate.targetTypeId
+        ? [predicate.targetTypeId]
+        : [];
+  const targetTypes = allTypes.filter((t) => effectiveTargetTypeIds.includes(t.id));
+  const targetType =
+    targetTypes.length > 0 ? { title: targetTypes.map((t) => t.title).join(" / ") } : null;
   const selectableEntities = allEntities.filter((e) => {
     if (e.id === subjectId) return false;
-    if (predicate.targetTypeId) {
-      return e.types.some((t) => t.id === predicate.targetTypeId);
+    if (effectiveTargetTypeIds.length > 0) {
+      return e.types.some((t) => effectiveTargetTypeIds.includes(t.id));
     }
     return true;
   });

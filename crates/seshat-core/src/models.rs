@@ -190,6 +190,8 @@ pub struct PredicateDef {
     #[serde(default)]
     pub target_type_id: Option<String>,
     #[serde(default)]
+    pub target_type_ids: Vec<String>,
+    #[serde(default)]
     pub formula: Option<String>,
 }
 
@@ -310,6 +312,8 @@ pub struct CreatePredicateInput {
     #[serde(default)]
     pub target_type_id: Option<String>,
     #[serde(default)]
+    pub target_type_ids: Option<Vec<String>>,
+    #[serde(default)]
     pub formula: Option<String>,
 }
 
@@ -333,6 +337,9 @@ pub struct UpdatePredicateInput {
     /// Empty string clears target_type_id; None keeps the current value.
     #[serde(default)]
     pub target_type_id: Option<String>,
+    /// When set, replaces the full list of target types for this entity_ref predicate.
+    #[serde(default)]
+    pub target_type_ids: Option<Vec<String>>,
     /// Empty string clears formula (switches back to manual property); None keeps the current value.
     #[serde(default)]
     pub formula: Option<String>,
