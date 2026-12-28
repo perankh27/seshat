@@ -156,9 +156,14 @@ export function MobileNav({
         archivedEntities.find((e) => e.id === nav.entityId)
       : null;
 
+  const todayKey = toLocalDayKey(new Date());
+  const isTodayEntityActive =
+    nav.view === "entity" &&
+    Boolean(activeEntity && activeEntity.title.trim() === todayKey);
+
   const headerTitle =
     nav.view === "journal"
-      ? tx("Journal", "Journal")
+      ? tx("Fließ-Journal", "Journal stream")
       : nav.view === "entity" && activeEntity
         ? `${activeEntity.icon} ${activeEntity.title}`
         : nav.view === "recent"
@@ -229,7 +234,7 @@ export function MobileNav({
         <button
           type="button"
           className="mobile-tab"
-          data-active={nav.view === "journal"}
+          data-active={isTodayEntityActive || nav.view === "journal"}
           onClick={onOpenTodayJournal}
         >
           <CalendarDays size={20} />
@@ -259,7 +264,7 @@ export function MobileNav({
           className="mobile-tab"
           data-active={
             objectsOpen ||
-            nav.view === "entity" ||
+            (nav.view === "entity" && !isTodayEntityActive) ||
             nav.view === "timeline" ||
             nav.view === "recent" ||
             nav.view === "types" ||
@@ -325,6 +330,17 @@ export function MobileNav({
             >
               <CalendarPlus size={15} />
               {tx("Morgen-Journal", "Tomorrow")}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setObjectsOpen(false);
+                onSelectNav({ view: "journal" });
+              }}
+            >
+              <CalendarDays size={15} />
+              {tx("Fließ-Journal", "Journal stream")}
             </button>
             <button
               type="button"

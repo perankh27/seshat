@@ -89,6 +89,7 @@ interface EntityViewProps {
     opts?: { inTaskItem?: boolean },
   ) => Promise<Entity | null>;
   onOpenJournalDay?: (dayKey: string) => void;
+  onOpenJournalStream?: () => void;
   onSyncJournalNextcloud?: () => Promise<void>;
   journalNextcloudSyncing?: boolean;
   journalNextcloudFeedback?: { ok: boolean; text: string } | null;
@@ -164,6 +165,7 @@ export function EntityView({
   onDeleteAttachment,
   onQuickCreateEntity,
   onOpenJournalDay,
+  onOpenJournalStream,
   onSyncJournalNextcloud,
   journalNextcloudSyncing = false,
   journalNextcloudFeedback = null,
@@ -1063,6 +1065,16 @@ export function EntityView({
                   if (e.target.value) onOpenJournalDay(e.target.value);
                 }}
               />
+              {onOpenJournalStream && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={onOpenJournalStream}
+                  title={tx("Fortlaufendes Fließ-Journal über mehrere Tage öffnen", "Open continuous multi-day journal stream")}
+                >
+                  {tx("Fließ-Journal", "Stream")}
+                </button>
+              )}
             </div>
           </div>
         )}

@@ -200,9 +200,8 @@ export function Sidebar({
   const remainingCount = Math.max(0, filteredEntities.length - visibleEntities.length);
   const todayKey = toLocalDayKey(new Date());
   const isTodayActive =
-    nav.view === "journal" ||
-    (nav.view === "entity" &&
-      entities.some((e) => e.id === nav.entityId && e.title.trim() === todayKey));
+    nav.view === "entity" &&
+    entities.some((e) => e.id === nav.entityId && e.title.trim() === todayKey);
 
   return (
     <aside className="sidebar" aria-label="Navigation">
@@ -284,7 +283,7 @@ export function Sidebar({
             className="nav-item nav-item-today"
             data-active={isTodayActive}
             onClick={onOpenTodayJournal}
-            title={tx("Fortlaufendes Tages-Journal öffnen (Ctrl+Shift+D)", "Open continuous daily journal (Ctrl+Shift+D)")}
+            title={tx("Heutiges Tages-Journal öffnen (Ctrl+Shift+D)", "Open today's daily journal (Ctrl+Shift+D)")}
           >
             <CalendarDays size={15} />
             <span className="nav-item-label">{tx("Journal", "Journal")}</span>

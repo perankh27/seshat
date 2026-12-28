@@ -310,6 +310,21 @@ export function App() {
         : loadSavedTabs()[0]?.nav ?? { view: "journal" };
     return { entries: [initial], index: 0 };
   });
+  const autoOpenTodayOnStartupRef = useRef<boolean>(
+    (() => {
+      try {
+        if (new URLSearchParams(window.location.search).get("entity")?.trim()) {
+          return false;
+        }
+      } catch {
+        // ignore
+      }
+      if (typeof window !== "undefined" && window.innerWidth <= 820) {
+        return true;
+      }
+      return loadSavedTabs().length === 0;
+    })(),
+  );
   const [recentVisits, setRecentVisits] = useState<VisitHistoryEntry[]>(loadSavedHistory);
   const [favoriteIds, setFavoriteIds] = useState<string[]>(loadSavedFavorites);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -1189,9 +1204,19 @@ export function App() {
   );
 
   const handleOpenTodayJournal = useCallback(() => {
-    openInTab({ view: "journal" });
-    setJournalJumpTodayTick((t) => t + 1);
-  }, [openInTab]);
+    autoOpenTodayOnStartupRef.current = false;
+    openJournalForDay(toLocalDayKey(new Date())).catch(() => {});
+  }, [openJournalForDay]);
+
+  // On fresh startup / mobile startup, land directly on today's daily journal object
+  // (with notes, links, properties, media tabs) instead of the continuous journal stream.
+  useEffect(() => {
+    if (!autoOpenTodayOnStartupRef.current || !overview) return;
+    if (overview.entities.length === 0 && overview.archivedEntities.length === 0) return;
+    autoOpenTodayOnStartupRef.current = false;
+    if (navRef.current.view !== "journal") return;
+    openJournalForDay(toLocalDayKey(new Date())).catch(() => {});
+  }, [overview, openJournalForDay]);
 
   const handleOpenTasks = useCallback(() => {
     setTimelineInitialMode("tasks");
@@ -2167,6 +2192,10 @@ export function App() {
             onOpenJournalDay={(dayKey) => {
               openJournalForDay(dayKey).catch(() => {});
             }}
+            onOpenJournalStream={() => {
+              openInTab({ view: "journal" });
+              setJournalJumpTodayTick((t) => t + 1);
+            }}
             onSyncJournalNextcloud={handleSyncJournalNextcloud}
             journalNextcloudSyncing={journalNextcloudSyncing}
             journalNextcloudFeedback={journalNextcloudFeedback}
@@ -2310,7 +2339,7 @@ export function App() {
                   }}
                 >
                   <optgroup label={tx("Ansichten", "Views")}>
-                    <option value="journal">📓 {tx("Journal (fortlaufend)", "Journal (continuous)")}</option>
+                    <option value="journal">📓 {tx("Fließ-Journal (fortlaufend)", "Journal stream (continuous)")}</option>
                     <option value="timeline">📅 {tx("Tagesprotokoll & Aufgaben", "Daily log & Tasks")}</option>
                     <option value="recent">🕒 {tx("Zuletzt geändert", "Recently modified")}</option>
                     <option value="types">🏷️ {tx("Typen / Datenbanken", "Types / Databases")}</option>
@@ -2445,6 +2474,7 @@ export function App() {
                         })
                         .catch(() => {});
                     }}
+                    onOpenJournalStream={() => setSplitNav({ view: "journal" })}
                     onSyncJournalNextcloud={handleSyncJournalNextcloud}
                     journalNextcloudSyncing={journalNextcloudSyncing}
                     journalNextcloudFeedback={journalNextcloudFeedback}

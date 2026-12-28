@@ -97,7 +97,7 @@ export function TabBar({
     if (nav.view === "journal") {
       return {
         icon: <CalendarDays size={13} />,
-        label: tx("Journal", "Journal"),
+        label: tx("Fließ-Journal", "Journal stream"),
       };
     }
     if (nav.view === "entity") {

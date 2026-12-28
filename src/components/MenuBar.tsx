@@ -335,9 +335,15 @@ export function MenuBar({
         {
           type: "item",
           id: "view-journal",
-          label: tx("Journal (fortlaufend)", "Journal (continuous)"),
+          label: tx("Heute (Daily Journal)", "Today (Daily Journal)"),
           shortcut: sc(shortcuts.todayJournal),
           onSelect: onOpenTodayJournal,
+        },
+        {
+          type: "item",
+          id: "view-journal-stream",
+          label: tx("Fließ-Journal (fortlaufend)", "Journal stream (continuous)"),
+          onSelect: () => onSelectNav({ view: "journal" }),
         },
         {
           type: "item",
