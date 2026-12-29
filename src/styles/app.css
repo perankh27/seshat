@@ -11699,3 +11699,57 @@ button.assistant-action-chip:hover {
     padding: 0.5rem;
   }
 }
+
+
+/* ==================== Subtle Object Timestamp Footer & Menu Meta ==================== */
+
+.entity-meta-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+  margin-block-start: 0.5rem;
+  padding-block-start: 0.65rem;
+  border-block-start: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  font-size: 0.76rem;
+  color: var(--text-faint);
+}
+
+.entity-meta-footer time {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.entity-meta-dot {
+  opacity: 0.55;
+}
+
+.entity-meta-history-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.12rem 0.42rem;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+
+.entity-meta-history-btn:hover {
+  background: var(--bg-hover);
+  color: var(--accent);
+}
+
+.journal-more-meta {
+  padding: 0.3rem 0.65rem 0.35rem;
+  font-size: 0.73rem;
+  line-height: 1.45;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-more-meta time {
+  color: var(--text-muted);
+}

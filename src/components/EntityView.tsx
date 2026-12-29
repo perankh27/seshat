@@ -18,6 +18,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  History,
   Image as ImageIcon,
   LayoutGrid,
   Link2,
@@ -184,6 +185,18 @@ function formatIsoDayCompactMobile(dayKey: string, locale: Locale): string {
     weekday: "short",
     day: "2-digit",
     month: "2-digit",
+  }).format(d);
+}
+
+function formatFullTimestamp(iso: string, locale: Locale): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return new Intl.DateTimeFormat(getIntlLocale(locale), {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
   }).format(d);
 }
 
@@ -1214,6 +1227,18 @@ export function EntityView({
                       <Trash2 size={14} />
                       <span>{tx("Endgültig löschen", "Permanently delete")}</span>
                     </button>
+
+                    <div className="journal-more-sep" role="separator" />
+                    <div className="journal-more-meta">
+                      <div>
+                        <span>{tx("Erstellt:", "Created:")}</span>{" "}
+                        <time dateTime={entity.createdAt}>{formatFullTimestamp(entity.createdAt, locale)}</time>
+                      </div>
+                      <div>
+                        <span>{tx("Geändert:", "Updated:")}</span>{" "}
+                        <time dateTime={entity.updatedAt}>{formatFullTimestamp(entity.updatedAt, locale)}</time>
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -2839,6 +2864,29 @@ export function EntityView({
           )}
         </section>
       </div>
+
+      {/* Subtle Object Metadata Footer (Created / Updated / Revision History) */}
+      <footer className="entity-meta-footer" aria-label={tx("Objekt-Zeitstempel", "Object timestamps")}>
+        <span>
+          {tx("Erstellt:", "Created:")}{" "}
+          <time dateTime={entity.createdAt}>{formatFullTimestamp(entity.createdAt, locale)}</time>
+        </span>
+        <span className="entity-meta-dot" aria-hidden="true">·</span>
+        <span>
+          {tx("Zuletzt geändert:", "Last modified:")}{" "}
+          <time dateTime={entity.updatedAt}>{formatFullTimestamp(entity.updatedAt, locale)}</time>
+        </span>
+        <span className="entity-meta-dot" aria-hidden="true">·</span>
+        <button
+          type="button"
+          className="entity-meta-history-btn"
+          onClick={() => setHistoryOpen(true)}
+          title={tx("Änderungshistorie & frühere Versionen anzeigen", "View revision history & previous versions")}
+        >
+          <History size={12} />
+          <span>{tx("Historie", "History")}</span>
+        </button>
+      </footer>
 
       {/* Interactive Time-Series / Fact History Modal */}
       <TimeSeriesDialog
