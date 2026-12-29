@@ -4,6 +4,22 @@ Alle wesentlichen Änderungen an **Seshat** werden in dieser Datei dokumentiert.
 
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) und [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-29
+
+### Hinzugefügt
+- **Interaktives, editierbares ERD-Schema & benannte 1:1-/1:N-Relationen:** Eigenschaften vom Typ *Objekt-Verweis (Relation)* unterstützen jetzt `inverseLabel` (z. B. „ist Besitzer von“), Kardinalität (`1:1` / `1:N`) und `showAsTab` (inkl. SQLite-Migration & Multi-Device-Sync). Unter *Typen → ERD-Schema* lässt sich das gesamte Metamodell visuell betrachten, per Drag & Drop anordnen, zoomen und über blaue `+`-Handles direkt um neue Relationen erweitern.
+- **Automatische Relations-Tabs an allen Objekten:** Sowohl ausgehende als auch eingehende strukturierte Relationen (1:1 & 1:N) erscheinen automatisch als eigene Tabs am Objekt mit aufklappbaren Live-Embed-Karten, Inline-Verknüpfung, Quick-Create (`+ Neu`) und 1-Klick-Lösen.
+- **Inline-Messwert-Chips (`@Objekt #Eigenschaft`) & Journal-Quick-Create:** In Aufgaben und Notizen schlägt `#` direkt nach einer `@`-Erwähnung (z. B. `@Luna #Gewicht`) die Eigenschaften des Objekts vor und fügt ein interaktives Eingabefeld ein, das den Fact per `Enter` zum Journal-Tag speichert und die zugehörige Checkbox automatisch abhakt. Tagesjournal-Tabs bieten zudem `+ Neu` mit vorbelegtem Typ & Tagesdatum.
+- **Blitzschneller MRU-Seitenwechsel (Desktop & Smartphone):** `Alt+Q` (kurz antippen = Ping-Pong letzte 2 Seiten; `Alt` halten + `Q`/`1–5` = letzte 5 Seiten), Desktop-TabBar-Button `⇄` sowie Smartphone-Tab `⇄ Zuletzt` (Tippen = Ping-Pong, Gedrückthalten = Daumen-Sheet der letzten 5 Seiten).
+- **Offene Journal-Aufgaben & Carryover-Panel:** Sammelt offene Checkbox-Aufgaben aus vergangenen Tagesjournalen (3 / 7 / 14 / 30 Tage), zeigt sie als kompaktes Carryover-Banner im Journal sowie im Aufgaben-Tab und erlaubt Abhaken, Verschieben auf heute/morgen/Wunschdatum sowie Undo.
+- **1-Klick KI-Chat-Archivierung:** Die Browser-Extension (v1.2.0) erkennt **Gemini**, **ChatGPT**, **Claude** und **Perplexity** automatisch und archiviert Unterhaltungen bereinigt als `🤖 KI-Chat` (inkl. URL-Deduplizierung); der eingebaute Seshat KI-Assistent bietet zudem **„Chat als Objekt speichern“** (inkl. automatischer `Sensible Daten`-Markierung im Privat-Modus).
+- **Audio-Transkription (Whisper lokal + Gemini Multimodal):** Audio-Anhänge (`.ogg`, `.opus` z. B. WhatsApp-Sprachnachrichten, `.mp3`, `.m4a`, `.wav`, `.webm`, `.flac`) erhalten einen Inline-Audioplayer und einen **Transkribieren**-Button mit Volltextindexierung — wahlweise über einen lokalen OpenAI-kompatiblen Whisper-Server (`Einstellungen → Audio (Whisper)`), lokales `whisper`-CLI oder Gemini Multimodal (bei sensiblen Objekten strikt nur lokal).
+- **Selektiver E-Mail-Import (`.eml` & IMAP-Ordner):** Neuer Dialog *Datei → Importieren (E-Mail .eml / IMAP)…* zum Drag-&-Drop-Import von `.eml`-Dateien (inkl. RFC-2047-Header, Anhängen, Message-ID-Deduplizierung & automatischer Kontakt-Zuordnung) sowie selektiver IMAPS-Abruf aus einem eigenen Mail-Ordner (z. B. `Seshat`, konfigurierbar unter *Einstellungen → E-Mail (IMAP)*).
+
+### Verbessert & Behoben
+- **Tagesjournal als Startansicht & Blöcke zwischen Tagen verschieben:** Seshat öffnet standardmäßig direkt das heutige Tagesjournal; einzelne Blöcke und Checkboxen lassen sich per Menü/Toolbar auf morgen oder ein beliebiges Datum verschieben.
+- **Robuste Release-Pipeline:** Vorab-Prüfung des Tauri-Updater-Signier-Keys in `release.yml` mit sauberem Fallback und Diagnose-Warnung, damit Desktop-Releases für Linux, Windows und macOS zuverlässig durchlaufen.
+
 ## [0.4.1] - 2026-12-28
 
 ### Hinzugefügt

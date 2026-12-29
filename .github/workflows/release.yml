@@ -101,11 +101,23 @@ jobs:
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > src-tauri/tauri.updater.conf.json
-            echo "config_args=-c src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
-            echo "include_updater_json=true" >> "$GITHUB_OUTPUT"
+            echo "preflight" > tauri-preflight.txt
+            if pnpm tauri signer sign tauri-preflight.txt >/dev/null 2>tauri-preflight.err; then
+              rm -f tauri-preflight.txt tauri-preflight.txt.sig tauri-preflight.err
+              printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > src-tauri/tauri.updater.conf.json
+              echo "config_args=-c src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
+              echo "include_updater_json=true" >> "$GITHUB_OUTPUT"
+              echo "Updater signing key verified successfully."
+            else
+              ERR_MSG="$(tr '\r\n' ' ' < tauri-preflight.err | head -c 400)"
+              echo "::warning::Tauri updater signing preflight failed (${ERR_MSG}) — building unsigned desktop installers so release succeeds."
+              rm -f tauri-preflight.txt tauri-preflight.txt.sig tauri-preflight.err
+              echo "config_args=" >> "$GITHUB_OUTPUT"
+              echo "include_updater_json=false" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "config_args=" >> "$GITHUB_OUTPUT"
             echo "include_updater_json=false" >> "$GITHUB_OUTPUT"
@@ -116,8 +128,8 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ steps.updater.outputs.include_updater_json == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ steps.updater.outputs.include_updater_json == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           includeUpdaterJson: ${{ steps.updater.outputs.include_updater_json == 'true' }}
