@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftRight, Maximize2, X } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -29,6 +29,7 @@ import { MobileNav } from "./components/MobileNav";
 import { NewEntityDialog, type InitialFactDraft } from "./components/NewEntityDialog";
 import { PredicatesView } from "./components/PredicatesView";
 import { QuickCaptureDialog } from "./components/QuickCaptureDialog";
+import { QuickSwitchOverlay, resolveMruItems } from "./components/QuickSwitchOverlay";
 import { RecentModifiedView } from "./components/RecentModifiedView";
 import { SearchDialog } from "./components/SearchDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -486,6 +487,8 @@ export function App() {
   const [newDialogInitialTitle, setNewDialogInitialTitle] = useState("");
   const [newDialogPrioritizedTypeIds, setNewDialogPrioritizedTypeIds] = useState<string[]>([]);
   const [newDialogSubmitLabel, setNewDialogSubmitLabel] = useState<string | undefined>(undefined);
+  const [newDialogInitialDate, setNewDialogInitialDate] = useState<string | undefined>(undefined);
+  const [newDialogStayOnCurrent, setNewDialogStayOnCurrent] = useState(false);
   const pendingQuickCreateResolveRef = useRef<((entity: Entity | null) => void) | null>(null);
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
@@ -496,6 +499,13 @@ export function App() {
   );
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
+  const [quickSwitchIdx, setQuickSwitchIdx] = useState(1);
+  const quickSwitchOpenRef = useRef(false);
+  quickSwitchOpenRef.current = quickSwitchOpen;
+  const quickSwitchIdxRef = useRef(1);
+  quickSwitchIdxRef.current = quickSwitchIdx;
+  const quickSwitchHoldAltRef = useRef(false);
   const [journalNextcloudSyncing, setJournalNextcloudSyncing] = useState(false);
   const [journalNextcloudFeedback, setJournalNextcloudFeedback] = useState<{
     ok: boolean;
@@ -602,6 +612,82 @@ export function App() {
     setNavStack((prev) => ({ ...prev, index: nextIdx }));
     openInTab(target, { recordInStack: false });
   }, [navStack, openInTab]);
+
+  const mruItems = useMemo(
+    () =>
+      resolveMruItems({
+        recentVisits,
+        openTabs,
+        currentNav: nav,
+        entities: overview?.entities ?? [],
+        archivedEntities: overview?.archivedEntities ?? [],
+        types: overview?.types ?? [],
+        archivedTypes: overview?.archivedTypes ?? [],
+        tx,
+        limit: 5,
+      }),
+    [recentVisits, openTabs, nav, overview, tx],
+  );
+  const mruItemsRef = useRef(mruItems);
+  mruItemsRef.current = mruItems;
+  const previousMruItem = mruItems.length > 1 ? mruItems[1] : null;
+
+  const handleQuickSwitchPrevious = useCallback(() => {
+    const items = mruItemsRef.current;
+    if (items.length > 1) {
+      openInTab(items[1].nav);
+    }
+  }, [openInTab]);
+
+  const handleOpenQuickSwitch = useCallback(() => {
+    const items = mruItemsRef.current;
+    quickSwitchHoldAltRef.current = false;
+    setQuickSwitchIdx(items.length > 1 ? 1 : 0);
+    setQuickSwitchOpen(true);
+  }, []);
+
+  // Alt+Q MRU quick-switcher (works like OS Alt+Tab: quick tap = ping-pong last 2 pages,
+  // hold Alt + tap Q = cycle through last 5 pages and release Alt to jump).
+  useEffect(() => {
+    if (!webAuthed || shortcutsOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "q") {
+        const items = mruItemsRef.current;
+        if (items.length <= 1) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!quickSwitchOpenRef.current) {
+          quickSwitchHoldAltRef.current = true;
+          const nextIdx = e.shiftKey ? items.length - 1 : 1;
+          quickSwitchIdxRef.current = nextIdx;
+          setQuickSwitchIdx(nextIdx);
+          setQuickSwitchOpen(true);
+        } else {
+          const step = e.shiftKey ? -1 : 1;
+          const nextIdx = (quickSwitchIdxRef.current + step + items.length) % items.length;
+          quickSwitchIdxRef.current = nextIdx;
+          setQuickSwitchIdx(nextIdx);
+        }
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === "Alt" && quickSwitchOpenRef.current && quickSwitchHoldAltRef.current) {
+        quickSwitchHoldAltRef.current = false;
+        const items = mruItemsRef.current;
+        const chosen = items[Math.min(quickSwitchIdxRef.current, Math.max(0, items.length - 1))];
+        setQuickSwitchOpen(false);
+        if (chosen && !chosen.isCurrent) {
+          openInTab(chosen.nav);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+    };
+  }, [webAuthed, shortcutsOpen, openInTab]);
 
   const toggleFavorite = useCallback((entityId: string) => {
     setFavoriteIds((prev) =>
@@ -1635,11 +1721,15 @@ export function App() {
       }
     }
     await Promise.all([loadWorkspace(false), loadSyncStatus()]);
+    const stayHere = newDialogStayOnCurrent;
+    if (stayHere) {
+      setDailyRefreshTick((t) => t + 1);
+    }
     if (pendingQuickCreateResolveRef.current) {
       const resolve = pendingQuickCreateResolveRef.current;
       pendingQuickCreateResolveRef.current = null;
       resolve(created);
-    } else if (created.kind === "object") {
+    } else if (created.kind === "object" && !stayHere) {
       openInTab({ view: "entity", entityId: created.id });
     }
     scheduleAutoSync();
@@ -1971,6 +2061,9 @@ export function App() {
         onOpenJournalDay={(dayKey) => {
           openJournalForDay(dayKey).catch(() => {});
         }}
+        previousPageLabel={previousMruItem?.title ?? null}
+        onQuickSwitchPrevious={handleQuickSwitchPrevious}
+        onOpenQuickSwitch={handleOpenQuickSwitch}
         onOpenTasks={handleOpenTasks}
         onOpenQuickCapture={() => {
           inlineCommitCallbackRef.current = null;
@@ -2074,8 +2167,11 @@ export function App() {
           archivedTypes={overview?.archivedTypes ?? []}
           canGoBack={canGoBack}
           canGoForward={canGoForward}
+          previousPageLabel={previousMruItem?.title ?? null}
           onGoBack={handleGoBack}
           onGoForward={handleGoForward}
+          onQuickSwitchPrevious={handleQuickSwitchPrevious}
+          onOpenQuickSwitch={handleOpenQuickSwitch}
           onOpenHistory={() => setHistoryOpen(true)}
           onSelectTab={(tab) => openInTab(tab.nav)}
           onCloseTab={closeTab}
@@ -2205,8 +2301,10 @@ export function App() {
             onSelectEntity={(id) => openInTab({ view: "entity", entityId: id })}
             onOpenType={(typeId) => openInTab({ view: "types", typeId })}
             onOpenTypeInSplit={(typeId) => setSplitNav({ view: "types", typeId })}
-            onNewObjectForType={(typeId) => {
+            onNewObjectForType={(typeId, opts) => {
               setNewDialogTypeIds([typeId]);
+              setNewDialogInitialDate(opts?.initialDate);
+              setNewDialogStayOnCurrent(Boolean(opts?.stayOnCurrent));
               setNewDialogKind("object");
             }}
             onWorkspaceMutated={() => {
@@ -2289,6 +2387,8 @@ export function App() {
             onDeletePredicate={handleDeletePredicate}
             onNewObjectForType={(typeId) => {
               setNewDialogTypeIds([typeId]);
+              setNewDialogInitialDate(undefined);
+              setNewDialogStayOnCurrent(false);
               setNewDialogKind("object");
             }}
             onSelectEntity={(id) => openInTab({ view: "entity", entityId: id })}
@@ -2625,6 +2725,22 @@ export function App() {
         }}
       />
 
+      <QuickSwitchOverlay
+        open={quickSwitchOpen}
+        items={mruItems}
+        selectedIndex={quickSwitchIdx}
+        onChangeIndex={setQuickSwitchIdx}
+        onSelect={(targetNav) => {
+          quickSwitchHoldAltRef.current = false;
+          setQuickSwitchOpen(false);
+          openInTab(targetNav);
+        }}
+        onClose={() => {
+          quickSwitchHoldAltRef.current = false;
+          setQuickSwitchOpen(false);
+        }}
+      />
+
       <HistoryDialog
         open={historyOpen}
         entries={recentVisits}
@@ -2657,12 +2773,15 @@ export function App() {
           entities={overview.entities}
           initialTypeIds={newDialogTypeIds}
           initialTitle={newDialogInitialTitle}
+          initialDate={newDialogInitialDate}
           prioritizedTypeIds={newDialogPrioritizedTypeIds}
           submitLabel={newDialogSubmitLabel}
           onClose={() => {
             setNewDialogKind(null);
             setNewDialogTypeIds([]);
             setNewDialogInitialTitle("");
+            setNewDialogInitialDate(undefined);
+            setNewDialogStayOnCurrent(false);
             setNewDialogPrioritizedTypeIds([]);
             setNewDialogSubmitLabel(undefined);
             if (pendingQuickCreateResolveRef.current) {

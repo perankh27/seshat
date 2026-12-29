@@ -18,14 +18,17 @@ import {
   Image as ImageIcon,
   Loader2,
   Maximize2,
+  Pencil,
   ScanText,
   Sparkles,
   Trash2,
   X,
+  Zap,
 } from "lucide-react";
 import { api, isTauriRuntime } from "../api";
 import { useI18n } from "../i18n";
-import type { AttachmentMeta, EntityListItem, OcrAttachmentResult } from "../types";
+import type { AttachmentMeta, EntityListItem, OcrAttachmentResult, PredicateDef } from "../types";
+import { parseLocalizedNumber, toLocalDayKey } from "../utils/format";
 import { EmbedObjectCard } from "./EmbedObjectCard";
 
 // In-memory cache for Tauri base64 data URLs so inline images don't flicker on re-render
@@ -928,5 +931,379 @@ export const SeshatEmbedNode = Node.create<SeshatEmbedOptions>({
 
   addNodeView() {
     return ReactNodeViewRenderer(EmbedNodeView);
+  },
+});
+
+// ==================== Inline Planned Measurement / Fact Input Node (@Obj #Prop) ====================
+
+export interface SeshatFactInputOptions {
+  getEntities?: () => EntityListItem[];
+  getPredicates?: () => PredicateDef[];
+  getContextDayKey?: () => string | null;
+  onSelectEntity?: (entityId: string) => void;
+  onFactRecorded?: () => void;
+}
+
+function buildObservedAtForDay(dayKey: string | null | undefined): string {
+  const now = new Date();
+  if (dayKey && /^\d{4}-\d{2}-\d{2}$/.test(dayKey.trim())) {
+    const trimmed = dayKey.trim();
+    if (trimmed === toLocalDayKey(now)) {
+      return now.toISOString();
+    }
+    const [y, m, d] = trimmed.split("-").map(Number);
+    const noon = new Date(y, m - 1, d, 12, 0, 0);
+    if (!Number.isNaN(noon.getTime())) {
+      return noon.toISOString();
+    }
+  }
+  return now.toISOString();
+}
+
+function FactInputNodeView({
+  node,
+  extension,
+  editor,
+  getPos,
+  updateAttributes,
+}: NodeViewProps) {
+  const { tx } = useI18n();
+  const opts = extension.options as SeshatFactInputOptions;
+  const entityId = String(node.attrs.entityId ?? "");
+  const predicateId = String(node.attrs.predicateId ?? "");
+  const liveEntity = opts.getEntities?.().find((e) => e.id === entityId);
+  const livePred = opts.getPredicates?.().find((p) => p.id === predicateId);
+
+  const entityTitle = liveEntity?.title ?? String(node.attrs.entityTitle ?? "");
+  const entityIcon = liveEntity?.icon ?? String(node.attrs.entityIcon ?? "📄");
+  const predicateTitle = livePred?.title ?? String(node.attrs.predicateTitle ?? tx("Wert", "Value"));
+  const predicateIcon = livePred?.icon ?? String(node.attrs.predicateIcon ?? "⚡");
+  const unit = livePred?.unit ?? String(node.attrs.unit ?? "");
+  const valueType = livePred?.valueType ?? String(node.attrs.valueType ?? "number");
+  const recordedValue = String(node.attrs.recordedValue ?? "");
+  const recordedFactId = String(node.attrs.recordedFactId ?? "");
+
+  const [editing, setEditing] = useState(!recordedValue);
+  const [draft, setDraft] = useState(recordedValue);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
+
+  useEffect(() => {
+    if (!recordedValue) {
+      setEditing(true);
+    } else {
+      setDraft(recordedValue);
+    }
+  }, [recordedValue]);
+
+  const handleCommit = async () => {
+    const trimmed = draft.trim();
+    if (!trimmed || saving || !entityId || !predicateId) return;
+    setErr(null);
+
+    let valueNumber: number | undefined;
+    let valueText: string | undefined;
+    let valueBool: boolean | undefined;
+    let displayValue = trimmed;
+
+    if (valueType === "number") {
+      const parsed = parseLocalizedNumber(trimmed);
+      if (parsed === null) {
+        setErr(tx("Ungültige Zahl", "Invalid number"));
+        return;
+      }
+      valueNumber = parsed;
+      displayValue = trimmed;
+    } else if (valueType === "boolean") {
+      if (trimmed !== "true" && trimmed !== "false") return;
+      valueBool = trimmed === "true";
+      displayValue = valueBool ? tx("Ja", "Yes") : tx("Nein", "No");
+    } else {
+      valueText = trimmed;
+    }
+
+    setSaving(true);
+    try {
+      const dayKey = opts.getContextDayKey?.() ?? null;
+      const observedAt = buildObservedAtForDay(dayKey);
+      const created = await api.recordFact({
+        subjectId: entityId,
+        predicateId,
+        valueNumber,
+        valueText,
+        valueBool,
+        observedAt,
+        supersedesFactId: recordedFactId || undefined,
+      });
+
+      updateAttributes({
+        recordedValue: displayValue,
+        recordedFactId: created.id,
+        recordedAt: observedAt,
+      });
+      setEditing(false);
+
+      // Auto-check enclosing taskItem checkbox if still unchecked
+      if (typeof getPos === "function") {
+        const pos = getPos();
+        if (typeof pos === "number") {
+          try {
+            const $pos = editor.state.doc.resolve(pos);
+            for (let d = $pos.depth; d >= 1; d -= 1) {
+              const ancestor = $pos.node(d);
+              if (ancestor.type.name === "taskItem") {
+                if (!ancestor.attrs.checked) {
+                  const taskPos = $pos.before(d);
+                  const tr = editor.state.tr.setNodeMarkup(taskPos, undefined, {
+                    ...ancestor.attrs,
+                    checked: true,
+                  });
+                  editor.view.dispatch(tr);
+                }
+                break;
+              }
+            }
+          } catch {
+            // ignore if node moved concurrently
+          }
+        }
+      }
+
+      opts.onFactRecorded?.();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (recordedValue && !editing) {
+    return (
+      <NodeViewWrapper as="span" className="editor-fact-chip-wrap" contentEditable={false}>
+        <span
+          className="editor-fact-chip editor-fact-chip-done"
+          title={tx(
+            `${predicateTitle} für ${entityIcon} ${entityTitle}: ${recordedValue}${unit ? ` ${unit}` : ""} · Klick auf Stift zum Ändern`,
+            `${predicateTitle} for ${entityIcon} ${entityTitle}: ${recordedValue}${unit ? ` ${unit}` : ""} · Click pencil to edit`,
+          )}
+          onDoubleClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setDraft(recordedValue);
+            setEditing(true);
+            requestAnimationFrame(() => inputRef.current?.focus());
+          }}
+        >
+          <Check size={12} className="editor-fact-chip-check" />
+          <span>{predicateIcon}</span>
+          <span className="editor-fact-chip-label">{predicateTitle}:</span>
+          <strong className="editor-fact-chip-val">
+            {recordedValue}
+            {unit ? ` ${unit}` : ""}
+          </strong>
+          <button
+            type="button"
+            className="editor-fact-chip-edit"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setDraft(
+                valueType === "boolean"
+                  ? recordedValue === tx("Ja", "Yes") || recordedValue === "true"
+                    ? "true"
+                    : "false"
+                  : recordedValue,
+              );
+              setEditing(true);
+              requestAnimationFrame(() => inputRef.current?.focus());
+            }}
+            title={tx("Wert korrigieren", "Edit recorded value")}
+            aria-label={tx("Wert korrigieren", "Edit recorded value")}
+          >
+            <Pencil size={11} />
+          </button>
+        </span>
+      </NodeViewWrapper>
+    );
+  }
+
+  return (
+    <NodeViewWrapper as="span" className="editor-fact-chip-wrap" contentEditable={false}>
+      <span
+        className="editor-fact-chip editor-fact-chip-pending"
+        title={
+          err ??
+          tx(
+            `Messwert „${predicateTitle}“ für ${entityIcon} ${entityTitle} direkt erfassen (Enter zum Speichern)`,
+            `Record "${predicateTitle}" for ${entityIcon} ${entityTitle} directly (Enter to save)`,
+          )
+        }
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <Zap size={12} className="editor-fact-chip-zap" />
+        <span>{predicateIcon}</span>
+        <span className="editor-fact-chip-label">{predicateTitle}:</span>
+        {valueType === "boolean" ? (
+          <select
+            ref={(el) => {
+              inputRef.current = el;
+            }}
+            className="editor-fact-chip-input"
+            value={draft}
+            disabled={saving}
+            onMouseDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void handleCommit();
+              } else if (e.key === "Escape" && recordedValue) {
+                e.preventDefault();
+                setEditing(false);
+              }
+            }}
+            onChange={(e) => setDraft(e.target.value)}
+            aria-label={`${predicateTitle} (${entityTitle})`}
+          >
+            <option value="">—</option>
+            <option value="true">{tx("Ja", "Yes")}</option>
+            <option value="false">{tx("Nein", "No")}</option>
+          </select>
+        ) : (
+          <input
+            ref={(el) => {
+              inputRef.current = el;
+            }}
+            type={valueType === "date" ? "date" : "text"}
+            inputMode={valueType === "number" ? "decimal" : "text"}
+            className="editor-fact-chip-input"
+            data-wide={valueType === "text" || valueType === "date" ? "true" : undefined}
+            value={draft}
+            disabled={saving}
+            placeholder={valueType === "number" ? (unit ? `0 ${unit}` : tx("Wert…", "Value…")) : tx("Eingeben…", "Enter…")}
+            aria-label={`${predicateTitle} (${entityTitle})`}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              if (err) setErr(null);
+            }}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void handleCommit();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                if (recordedValue) {
+                  setEditing(false);
+                } else {
+                  (e.currentTarget as HTMLInputElement).blur();
+                }
+              }
+            }}
+          />
+        )}
+        {unit && valueType === "number" && (
+          <span className="editor-fact-chip-unit">{unit}</span>
+        )}
+        <button
+          type="button"
+          className="editor-fact-chip-save"
+          disabled={saving || !draft.trim()}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void handleCommit();
+          }}
+          title={tx("Protokollieren (Enter)", "Record fact (Enter)")}
+          aria-label={tx("Protokollieren", "Record fact")}
+        >
+          {saving ? <Loader2 size={11} className="spin" /> : <Check size={12} />}
+        </button>
+        {recordedValue && (
+          <button
+            type="button"
+            className="editor-fact-chip-cancel"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setEditing(false);
+            }}
+            aria-label={tx("Abbrechen", "Cancel")}
+          >
+            <X size={11} />
+          </button>
+        )}
+        {err && <span className="editor-fact-chip-err">{err}</span>}
+      </span>
+    </NodeViewWrapper>
+  );
+}
+
+export const SeshatFactInputNode = Node.create<SeshatFactInputOptions>({
+  name: "seshatFactInput",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+
+  addOptions() {
+    return {
+      getEntities: undefined,
+      getPredicates: undefined,
+      getContextDayKey: undefined,
+      onSelectEntity: undefined,
+      onFactRecorded: undefined,
+    };
+  },
+
+  addAttributes() {
+    return {
+      entityId: { default: "" },
+      entityTitle: { default: "" },
+      entityIcon: { default: "📄" },
+      predicateId: { default: "" },
+      predicateTitle: { default: "" },
+      predicateIcon: { default: "⚡" },
+      unit: { default: "" },
+      valueType: { default: "number" },
+      recordedValue: { default: "" },
+      recordedFactId: { default: "" },
+      recordedAt: { default: "" },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: 'span[data-type="seshat-fact-input"]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    const val = HTMLAttributes.recordedValue
+      ? `: ${HTMLAttributes.recordedValue}${HTMLAttributes.unit ? ` ${HTMLAttributes.unit}` : ""}`
+      : "";
+    return [
+      "span",
+      mergeAttributes(HTMLAttributes, { "data-type": "seshat-fact-input" }),
+      `${HTMLAttributes.predicateIcon ?? "⚡"} ${HTMLAttributes.predicateTitle ?? ""}${val}`,
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(FactInputNodeView);
   },
 });

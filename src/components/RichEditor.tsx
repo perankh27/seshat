@@ -139,6 +139,7 @@ import {
   primeInlineImageCache,
   SeshatCalloutNode,
   SeshatEmbedNode,
+  SeshatFactInputNode,
   SeshatImageNode,
   SeshatMentionNode,
   SeshatToggleNode,
@@ -253,11 +254,12 @@ interface RichEditorProps {
 }
 
 interface TriggerState {
-  kind: "slash" | "mention";
+  kind: "slash" | "mention" | "property";
   from: number;
   to: number;
   query: string;
   coords: { top: number; left: number };
+  targetEntityId?: string;
 }
 
 interface SlashCommandItem {
@@ -645,6 +647,62 @@ export function RichEditor({
       return;
     }
 
+    // 4. Inline property / measurement trigger `#` (e.g. `@Luna #Gewicht` or `#gew`)
+    const propMatch = textBefore.match(/(?:^|[\s(])#([a-zA-Z0-9äöüß_-]*)$/);
+    if (propMatch) {
+      const queryStr = propMatch[1];
+      // Look backwards inside the current block (and enclosing taskItem) for the latest @-mention
+      let contextTargetId: string | undefined;
+      try {
+        const $from = ed.state.selection.$from;
+        const parent = $from.parent;
+        let offset = 0;
+        parent.forEach((child) => {
+          const childEnd = offset + child.nodeSize;
+          if (childEnd <= $from.parentOffset && child.type.name === "seshatMention") {
+            const cid = String(child.attrs.id ?? "");
+            if (cid) contextTargetId = cid;
+          }
+          offset = childEnd;
+        });
+        if (!contextTargetId) {
+          for (let d = $from.depth; d >= 1; d -= 1) {
+            if ($from.node(d).type.name === "taskItem") {
+              $from.node(d).descendants((child, relPos) => {
+                const absPos = $from.start(d) + relPos;
+                if (absPos < from && child.type.name === "seshatMention") {
+                  const cid = String(child.attrs.id ?? "");
+                  if (cid) contextTargetId = cid;
+                }
+                return true;
+              });
+              break;
+            }
+          }
+        }
+      } catch {
+        // fallback below
+      }
+
+      // Avoid hijacking Markdown `# ` H1 shortcut at line start when no @-mention & no letters yet
+      const atLineStartEmpty =
+        queryStr.length === 0 && !contextTargetId && /(?:^|\n)#$/.test(textBefore);
+
+      if (!atLineStartEmpty) {
+        const tokenLen = queryStr.length + 1;
+        setTrigger({
+          kind: "property",
+          from: from - tokenLen,
+          to: from,
+          query: queryStr,
+          coords: computeCoords(ed, from),
+          targetEntityId: contextTargetId ?? entityId,
+        });
+        setSelectedIdx(0);
+        return;
+      }
+    }
+
     setTrigger(null);
   };
 
@@ -676,6 +734,13 @@ export function RichEditor({
         SeshatMentionNode.configure({
           onSelectEntity: (id) => onSelectRef.current?.(id),
           getEntities: () => entitiesRef.current,
+        }),
+        SeshatFactInputNode.configure({
+          getEntities: () => entitiesRef.current,
+          getPredicates: () => predicatesRef.current,
+          getContextDayKey: () => contextDayKeyRef.current ?? null,
+          onSelectEntity: (id) => onSelectRef.current?.(id),
+          onFactRecorded: () => onEmbeddedMutatedRef.current?.(),
         }),
         SeshatEmbedNode.configure({
           onSelectEntity: (id) => onSelectRef.current?.(id),
@@ -2324,6 +2389,93 @@ export function RichEditor({
     trigger.query.trim().length > 0 &&
     allEntities.some((e) => e.title.toLowerCase() === trigger.query.trim().toLowerCase());
 
+  const propertyTriggerTarget = useMemo(() => {
+    if (trigger?.kind !== "property") return null;
+    const tid = trigger.targetEntityId ?? entityId;
+    return allEntities.find((e) => e.id === tid) ?? null;
+  }, [trigger, allEntities, entityId]);
+
+  const filteredProperties = useMemo(() => {
+    if (trigger?.kind !== "property") return [];
+    const q = trigger.query.trim().toLowerCase();
+    const targetTypeIds = new Set((propertyTriggerTarget?.types ?? []).map((t) => t.id));
+    const predMatchesTarget = (p: PredicateDef) => {
+      if (targetTypeIds.size === 0) return false;
+      const pTypes =
+        p.defaultForTypeIds && p.defaultForTypeIds.length > 0
+          ? p.defaultForTypeIds
+          : p.defaultForTypeId
+            ? [p.defaultForTypeId]
+            : [];
+      return pTypes.some((id) => targetTypeIds.has(id));
+    };
+
+    return allPredicates
+      .filter((p) => {
+        if (p.formula?.trim()) return false;
+        if (p.valueType === "entity_ref") return false;
+        const slug = p.slug.toLowerCase();
+        if (slug === "sensible-daten" || slug === "carddav-uid" || slug === "kontakt-uid") {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          p.title.toLowerCase().includes(q) ||
+          slug.includes(q) ||
+          (p.unit ?? "").toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aType = predMatchesTarget(a) ? 0 : 1;
+        const bType = predMatchesTarget(b) ? 0 : 1;
+        if (aType !== bType) return aType - bType;
+        if (q) {
+          const aPre = a.title.toLowerCase().startsWith(q) ? 0 : 1;
+          const bPre = b.title.toLowerCase().startsWith(q) ? 0 : 1;
+          if (aPre !== bPre) return aPre - bPre;
+        }
+        return a.title.localeCompare(b.title, "de");
+      })
+      .slice(0, 12);
+  }, [trigger, allPredicates, propertyTriggerTarget]);
+
+  const insertFactInput = (pred: PredicateDef) => {
+    const ed = editorRef.current ?? editor;
+    if (!ed || ed.isDestroyed || !trigger) return;
+    const target = propertyTriggerTarget;
+    const targetId = target?.id ?? trigger.targetEntityId ?? entityId;
+    const targetTitle = target?.title ?? "";
+    const targetIcon = target?.icon ?? "📄";
+
+    const maxPos = ed.state.doc.content.size;
+    const safeFrom = Math.max(0, Math.min(trigger.from, maxPos));
+    const safeTo = Math.max(safeFrom, Math.min(trigger.to, maxPos));
+    ed.chain()
+      .focus()
+      .deleteRange({ from: safeFrom, to: safeTo })
+      .insertContent([
+        {
+          type: "seshatFactInput",
+          attrs: {
+            entityId: targetId,
+            entityTitle: targetTitle,
+            entityIcon: targetIcon,
+            predicateId: pred.id,
+            predicateTitle: pred.title,
+            predicateIcon: pred.icon,
+            unit: pred.unit ?? "",
+            valueType: pred.valueType,
+            recordedValue: "",
+            recordedFactId: "",
+            recordedAt: "",
+          },
+        },
+        { type: "text", text: " " },
+      ])
+      .run();
+    setTrigger(null);
+  };
+
   const canQuickCreate =
     trigger?.kind === "mention" &&
     Boolean(onQuickCreateEntity) &&
@@ -2413,7 +2565,9 @@ export function RichEditor({
       ? filteredSlash.length
       : trigger?.kind === "mention"
         ? filteredMentions.length + (canQuickCreate ? 1 : 0)
-        : 0;
+        : trigger?.kind === "property"
+          ? filteredProperties.length
+          : 0;
 
   return (
     <div
@@ -3560,6 +3714,9 @@ export function RichEditor({
               } else if (canQuickCreate) {
                 handleQuickCreateAndMention();
               }
+            } else if (trigger.kind === "property") {
+              const pred = filteredProperties[selectedIdx] ?? filteredProperties[0];
+              if (pred) insertFactInput(pred);
             }
           }
         }}
@@ -3895,17 +4052,74 @@ export function RichEditor({
           aria-label={
             trigger.kind === "slash"
               ? tx("Befehle", "Commands")
-              : tx("Objekt verlinken", "Link object")
+              : trigger.kind === "property"
+                ? tx("Eigenschaft erfassen", "Insert property input")
+                : tx("Objekt verlinken", "Link object")
           }
           style={{ top: trigger.coords.top, left: trigger.coords.left }}
         >
           <div className="editor-popover-head">
             {trigger.kind === "slash"
               ? `${tx("Block einfügen", "Insert block")}${trigger.query ? ` · /${trigger.query}` : ""}`
-              : `${tx("Objekt verlinken", "Link object")}${trigger.query ? ` · @${trigger.query}` : ""}`}
+              : trigger.kind === "property"
+                ? propertyTriggerTarget
+                  ? `${tx("Eigenschaft für", "Property for")} ${propertyTriggerTarget.icon} ${propertyTriggerTarget.title}${trigger.query ? ` · #${trigger.query}` : ""}`
+                  : `${tx("Eigenschaft erfassen", "Property input")}${trigger.query ? ` · #${trigger.query}` : ""}`
+                : `${tx("Objekt verlinken", "Link object")}${trigger.query ? ` · @${trigger.query}` : ""}`}
           </div>
 
-          {trigger.kind === "slash" ? (
+          {trigger.kind === "property" ? (
+            filteredProperties.length === 0 ? (
+              <div className="editor-popover-empty">
+                {tx(
+                  `Keine passende Eigenschaft für „#${trigger.query}“`,
+                  `No matching property for "#${trigger.query}"`,
+                )}
+              </div>
+            ) : (
+              filteredProperties.map((pred, idx) => {
+                const targetTypeIds = new Set(
+                  (propertyTriggerTarget?.types ?? []).map((t) => t.id),
+                );
+                const pTypes =
+                  pred.defaultForTypeIds && pred.defaultForTypeIds.length > 0
+                    ? pred.defaultForTypeIds
+                    : pred.defaultForTypeId
+                      ? [pred.defaultForTypeId]
+                      : [];
+                const isForTarget = pTypes.some((id) => targetTypeIds.has(id));
+                return (
+                  <button
+                    key={pred.id}
+                    type="button"
+                    className="editor-popover-item"
+                    data-selected={idx === selectedIdx}
+                    onMouseEnter={() => setSelectedIdx(idx)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                    }}
+                    onClick={() => insertFactInput(pred)}
+                  >
+                    <span className="editor-popover-emoji">{pred.icon}</span>
+                    <span className="editor-popover-text">
+                      <strong>
+                        {pred.title}
+                        {pred.unit ? ` (${pred.unit})` : ""}
+                      </strong>
+                      <small>
+                        {isForTarget && propertyTriggerTarget
+                          ? tx(
+                              `Eigenschaft von ${propertyTriggerTarget.title} · Direkt-Eingabefeld`,
+                              `Property of ${propertyTriggerTarget.title} · Inline input`,
+                            )
+                          : tx("Direkt-Eingabefeld einfügen", "Insert inline measurement input")}
+                      </small>
+                    </span>
+                  </button>
+                );
+              })
+            )
+          ) : trigger.kind === "slash" ? (
             filteredSlash.length === 0 ? (
               <div className="editor-popover-empty">
                 {tx(

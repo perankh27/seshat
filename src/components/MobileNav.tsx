@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Archive,
+  ArrowLeftRight,
   CalendarClock,
   CalendarDays,
   CalendarPlus,
@@ -46,6 +47,9 @@ interface MobileNavProps {
   onToggleFavorite: (entityId: string) => void;
   onOpenTodayJournal: () => void;
   onOpenJournalDay: (dayKey: string) => void;
+  onQuickSwitchPrevious?: () => void;
+  onOpenQuickSwitch?: () => void;
+  previousPageLabel?: string | null;
   onOpenTasks?: () => void;
   onOpenQuickCapture: () => void;
   onOpenSearch: () => void;
@@ -80,6 +84,9 @@ export function MobileNav({
   onToggleFavorite,
   onOpenTodayJournal,
   onOpenJournalDay,
+  onQuickSwitchPrevious,
+  onOpenQuickSwitch,
+  previousPageLabel = null,
   onOpenTasks,
   onOpenQuickCapture,
   onOpenSearch,
@@ -107,6 +114,8 @@ export function MobileNav({
   const [typeQuery, setTypeQuery] = useState("");
   const [objectQuery, setObjectQuery] = useState("");
   const [visibleLimit, setVisibleLimit] = useState(60);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressFiredRef = useRef(false);
   const isDesktop = isTauriRuntime();
 
   const typeCounts = useMemo(() => {
@@ -188,6 +197,17 @@ export function MobileNav({
         </button>
 
         <div style={{ display: "flex", alignItems: "center", gap: "0.3rem" }}>
+          {onOpenQuickSwitch && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onOpenQuickSwitch}
+              title={tx("Letzte 5 Seiten (Schnellwechsel)", "Last 5 pages (Quick switch)")}
+              aria-label={tx("Letzte 5 Seiten öffnen", "Open last 5 pages")}
+            >
+              <ArrowLeftRight size={17} />
+            </button>
+          )}
           {onOpenAssistant && (
             <button
               type="button"
@@ -258,6 +278,65 @@ export function MobileNav({
           <Zap size={20} />
           <span>{tx("Erfassen", "Capture")}</span>
         </button>
+
+        {onQuickSwitchPrevious && (
+          <button
+            type="button"
+            className="mobile-tab"
+            disabled={!previousPageLabel && !onOpenQuickSwitch}
+            title={
+              previousPageLabel
+                ? tx(
+                    `Tippen: ${previousPageLabel} · Lang drücken: letzte 5`,
+                    `Tap: ${previousPageLabel} · Long press: last 5`,
+                  )
+                : tx("Letzte Seiten", "Recent pages")
+            }
+            onPointerDown={() => {
+              longPressFiredRef.current = false;
+              if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+              if (onOpenQuickSwitch) {
+                longPressTimerRef.current = window.setTimeout(() => {
+                  longPressFiredRef.current = true;
+                  onOpenQuickSwitch();
+                }, 320);
+              }
+            }}
+            onPointerUp={() => {
+              if (longPressTimerRef.current) {
+                window.clearTimeout(longPressTimerRef.current);
+                longPressTimerRef.current = null;
+              }
+            }}
+            onPointerCancel={() => {
+              if (longPressTimerRef.current) {
+                window.clearTimeout(longPressTimerRef.current);
+                longPressTimerRef.current = null;
+              }
+            }}
+            onContextMenu={(e) => {
+              if (onOpenQuickSwitch) {
+                e.preventDefault();
+                longPressFiredRef.current = true;
+                onOpenQuickSwitch();
+              }
+            }}
+            onClick={() => {
+              if (longPressFiredRef.current) {
+                longPressFiredRef.current = false;
+                return;
+              }
+              if (previousPageLabel) {
+                onQuickSwitchPrevious();
+              } else {
+                onOpenQuickSwitch?.();
+              }
+            }}
+          >
+            <ArrowLeftRight size={20} />
+            <span>{tx("Zuletzt", "Switch")}</span>
+          </button>
+        )}
 
         <button
           type="button"

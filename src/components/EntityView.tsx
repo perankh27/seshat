@@ -100,7 +100,10 @@ interface EntityViewProps {
   onSelectEntity: (entityId: string) => void;
   onOpenType?: (typeId: string) => void;
   onOpenTypeInSplit?: (typeId: string) => void;
-  onNewObjectForType?: (typeId: string) => void;
+  onNewObjectForType?: (
+    typeId: string,
+    opts?: { initialDate?: string; stayOnCurrent?: boolean },
+  ) => void;
   onWorkspaceMutated?: () => void;
   onEmbeddedObjectRelocated?: (newDayKey: string) => void;
   onMoveBlocksToJournalDay?: (
@@ -1272,12 +1275,53 @@ export function EntityView({
                   <h2 className="section-title">
                     {jt.icon} {jt.title} · {formatIsoDayLong(journalDayKey, locale)} ({items.length})
                   </h2>
+                  {onNewObjectForType && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() =>
+                        onNewObjectForType(jt.id, {
+                          initialDate: journalDayKey,
+                          stayOnCurrent: true,
+                        })
+                      }
+                      title={tx(
+                        `Neues Objekt vom Typ „${jt.title}“ für den ${journalDayKey} anlegen`,
+                        `Create new "${jt.title}" object for ${journalDayKey}`,
+                      )}
+                    >
+                      <Plus size={14} />
+                      <span>{tx(`Neue ${jt.title}`, `New ${jt.title}`)}</span>
+                    </button>
+                  )}
                 </div>
                 {items.length === 0 ? (
-                  <div className="empty-state">
-                    {tx(
-                      `Keine Objekte vom Typ „${jt.title}“ mit Datum ${journalDayKey} vorhanden.`,
-                      `No "${jt.title}" objects matching date ${journalDayKey} yet.`,
+                  <div className="empty-state search-empty-state">
+                    <div>
+                      {tx(
+                        `Keine Objekte vom Typ „${jt.title}“ mit Datum ${journalDayKey} vorhanden.`,
+                        `No "${jt.title}" objects matching date ${journalDayKey} yet.`,
+                      )}
+                    </div>
+                    {onNewObjectForType && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() =>
+                          onNewObjectForType(jt.id, {
+                            initialDate: journalDayKey,
+                            stayOnCurrent: true,
+                          })
+                        }
+                      >
+                        <Plus size={14} />
+                        <span>
+                          {tx(
+                            `${jt.icon} ${jt.title} für diesen Tag anlegen`,
+                            `Create ${jt.icon} ${jt.title} for this day`,
+                          )}
+                        </span>
+                      </button>
                     )}
                   </div>
                 ) : (

@@ -3146,6 +3146,324 @@ dialog::backdrop {
   font-size: 0.75rem;
 }
 
+/* ==================== MRU Quick-Switch Overlay (Desktop + Mobile Bottom Sheet) ==================== */
+.mru-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1400;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(15, 23, 42, 0.32);
+  backdrop-filter: blur(2px);
+}
+
+.mru-card {
+  inline-size: min(440px, 100%);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 14px);
+  box-shadow: var(--shadow-lg, 0 18px 42px rgba(0, 0, 0, 0.26));
+  overflow: hidden;
+}
+
+.mru-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.65rem 0.85rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.mru-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.86rem;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.mru-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.45rem;
+}
+
+.mru-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  inline-size: 100%;
+  padding: 0.58rem 0.65rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+  cursor: pointer;
+  transition: background 100ms ease, border-color 100ms ease;
+}
+
+.mru-item:hover,
+.mru-item[data-selected="true"] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.mru-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 20px;
+  block-size: 20px;
+  flex-shrink: 0;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.mru-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 22px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.mru-item-emoji {
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.mru-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.mru-item-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mru-item-sub {
+  font-size: 0.73rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mru-badge {
+  flex-shrink: 0;
+  font-size: 0.69rem;
+  font-weight: 600;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.mru-badge-prev {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--accent);
+}
+
+.mru-empty {
+  padding: 1rem;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.mru-footer {
+  padding: 0.45rem 0.85rem;
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 0.73rem;
+  color: var(--text-faint);
+}
+
+.mru-footer kbd {
+  padding: 0.05rem 0.3rem;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  color: var(--text-muted);
+}
+
+@media (max-width: 760px) {
+  .mru-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .mru-card {
+    inline-size: 100%;
+    border-radius: 18px 18px 0 0;
+    border-inline: none;
+    border-bottom: none;
+    padding-block-end: env(safe-area-inset-bottom, 0.5rem);
+  }
+
+  .mru-item {
+    padding: 0.78rem 0.85rem;
+  }
+
+  .mru-kbd,
+  .mru-footer {
+    display: none;
+  }
+}
+
+/* ==================== Inline Planned Measurement / Fact Input Chip (@Obj #Prop) ==================== */
+.editor-fact-chip-wrap {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-inline: 0.15rem;
+}
+
+.editor-fact-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.14rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  line-height: 1.3;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text);
+  vertical-align: middle;
+}
+
+.editor-fact-chip-pending {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-elevated));
+}
+
+.editor-fact-chip-done {
+  border-color: color-mix(in srgb, var(--success) 42%, transparent);
+  background: color-mix(in srgb, var(--success) 12%, var(--bg-elevated));
+  color: var(--success);
+}
+
+.editor-fact-chip-zap {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.editor-fact-chip-check {
+  color: var(--success);
+  flex-shrink: 0;
+}
+
+.editor-fact-chip-label {
+  font-weight: 550;
+  color: var(--text-muted);
+}
+
+.editor-fact-chip-done .editor-fact-chip-label {
+  color: inherit;
+  opacity: 0.85;
+}
+
+.editor-fact-chip-val {
+  font-weight: 650;
+}
+
+.editor-fact-chip-input {
+  inline-size: 4.8rem;
+  padding: 0.1rem 0.35rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-family: inherit;
+  line-height: 1.2;
+}
+
+.editor-fact-chip-input[data-wide="true"] {
+  inline-size: 8.5rem;
+}
+
+.editor-fact-chip-input:focus {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-color: var(--accent);
+}
+
+.editor-fact-chip-unit {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.editor-fact-chip-save {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: 999px;
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 110ms ease;
+}
+
+.editor-fact-chip-save:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.editor-fact-chip-edit,
+.editor-fact-chip-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 18px;
+  block-size: 18px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.editor-fact-chip-edit:hover,
+.editor-fact-chip-cancel:hover {
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.editor-fact-chip-err {
+  font-size: 0.72rem;
+  color: var(--danger);
+}
+
 .search-dialog-footer kbd {
   padding: 0.05rem 0.32rem;
   border-radius: 4px;

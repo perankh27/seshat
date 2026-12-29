@@ -37,6 +37,7 @@ interface NewEntityDialogProps {
   entities?: EntityListItem[];
   initialTypeIds?: string[];
   initialTitle?: string;
+  initialDate?: string;
   prioritizedTypeIds?: string[];
   submitLabel?: string;
   onClose: () => void;
@@ -65,6 +66,7 @@ export function NewEntityDialog({
   entities = [],
   initialTypeIds = [],
   initialTitle = "",
+  initialDate,
   prioritizedTypeIds = [],
   submitLabel,
   onClose,
@@ -91,7 +93,14 @@ export function NewEntityDialog({
   const autoPrefilledPredIdsRef = useRef<Set<string>>(new Set());
   const manualEditedPredIdsRef = useRef<Set<string>>(new Set());
 
-  const now = useMemo(() => new Date(), [open]);
+  const now = useMemo(() => {
+    if (initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate.trim())) {
+      const [y, m, d] = initialDate.trim().split("-").map(Number);
+      const parsed = new Date(y, m - 1, d, 12, 0, 0);
+      if (!Number.isNaN(parsed.getTime())) return parsed;
+    }
+    return new Date();
+  }, [open, initialDate]);
   const currentYear = now.getFullYear();
   const currentMonthIdx = now.getMonth();
   const yearOptions = useMemo(() => getYearOptions(currentYear), [currentYear]);

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   CalendarClock,
   CalendarDays,
@@ -47,8 +48,11 @@ interface TabBarProps {
   archivedTypes?: EntityRefBadge[];
   canGoBack: boolean;
   canGoForward: boolean;
+  previousPageLabel?: string | null;
   onGoBack: () => void;
   onGoForward: () => void;
+  onQuickSwitchPrevious?: () => void;
+  onOpenQuickSwitch?: () => void;
   onOpenHistory: () => void;
   onSelectTab: (tab: WorkspaceTab) => void;
   onCloseTab: (tabId: string) => void;
@@ -68,8 +72,11 @@ export function TabBar({
   archivedTypes = [],
   canGoBack,
   canGoForward,
+  previousPageLabel = null,
   onGoBack,
   onGoForward,
+  onQuickSwitchPrevious,
+  onOpenQuickSwitch,
   onOpenHistory,
   onSelectTab,
   onCloseTab,
@@ -169,6 +176,31 @@ export function TabBar({
         >
           <ArrowRight size={15} />
         </button>
+        {onQuickSwitchPrevious && (
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={!previousPageLabel}
+            onClick={onQuickSwitchPrevious}
+            onContextMenu={(e) => {
+              if (onOpenQuickSwitch) {
+                e.preventDefault();
+                onOpenQuickSwitch();
+              }
+            }}
+            title={
+              previousPageLabel
+                ? tx(
+                    `Sofort wechseln zu: ${previousPageLabel} (Alt+Q · Rechtsklick für letzte 5 Seiten)`,
+                    `Quick switch to: ${previousPageLabel} (Alt+Q · Right-click for last 5 pages)`,
+                  )
+                : tx("Schnellwechsel letzte Seiten (Alt+Q)", "Quick switch recent pages (Alt+Q)")
+            }
+            aria-label={tx("Zur vorherigen Seite wechseln", "Switch to previous page")}
+          >
+            <ArrowLeftRight size={15} />
+          </button>
+        )}
         <button
           type="button"
           className="icon-btn"

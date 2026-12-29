@@ -32,6 +32,15 @@ function collectNodeText(node: TipTapNode, parts: string[]): void {
     if (label) parts.push(label);
     return;
   }
+  if (node.type === "seshatFactInput") {
+    const pTitle = typeof node.attrs?.predicateTitle === "string" ? node.attrs.predicateTitle : "";
+    const val = typeof node.attrs?.recordedValue === "string" ? node.attrs.recordedValue : "";
+    const unit = typeof node.attrs?.unit === "string" ? node.attrs.unit : "";
+    if (pTitle) {
+      parts.push(val ? `${pTitle}: ${val}${unit ? ` ${unit}` : ""}` : pTitle);
+    }
+    return;
+  }
   if (node.type === "seshatToggle") {
     const summary = typeof node.attrs?.summary === "string" ? node.attrs.summary : "";
     if (summary) parts.push(summary);
@@ -341,6 +350,34 @@ export function ReadOnlyDocView({
       }
       case "horizontalRule":
         return <hr key={key} />;
+      case "seshatFactInput": {
+        const pTitle =
+          typeof node.attrs?.predicateTitle === "string" ? node.attrs.predicateTitle : "";
+        const pIcon =
+          typeof node.attrs?.predicateIcon === "string" ? node.attrs.predicateIcon : "⚡";
+        const val =
+          typeof node.attrs?.recordedValue === "string" ? node.attrs.recordedValue : "";
+        const unit = typeof node.attrs?.unit === "string" ? node.attrs.unit : "";
+        return (
+          <span
+            key={key}
+            className={
+              val
+                ? "editor-fact-chip editor-fact-chip-done"
+                : "editor-fact-chip editor-fact-chip-pending"
+            }
+          >
+            <span>{pIcon}</span>
+            <span className="editor-fact-chip-label">{pTitle}</span>
+            {val && (
+              <strong className="editor-fact-chip-val">
+                : {val}
+                {unit ? ` ${unit}` : ""}
+              </strong>
+            )}
+          </span>
+        );
+      }
       case "seshatMention": {
         const id = typeof node.attrs?.id === "string" ? node.attrs.id : "";
         const label = typeof node.attrs?.label === "string" ? node.attrs.label : tx("Objekt", "Object");
