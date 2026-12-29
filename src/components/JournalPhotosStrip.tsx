@@ -101,15 +101,77 @@ function ImmichThumbImage({ photo }: { photo: ImmichPhotoItem }) {
 interface JournalPhotosStripProps {
   dayKey: string;
   entityId: string;
+  layout?: "strip" | "grid";
   onAddAttachment?: (input: AddAttachmentInput) => Promise<AttachmentMeta>;
   onInsertInlineImage?: (meta: AttachmentMeta, caption?: string) => void;
+  onPhotosLoaded?: (count: number, configured: boolean) => void;
+}
+
+/**
+ * Lightweight metadata hook for showing the Immich day photo count badge on the Journal "Fotos" tab
+ * without downloading any thumbnail images until the user actually opens the Fotos tab.
+ */
+export function useImmichDayPhotoMeta(dayKey: string | null): {
+  configured: boolean;
+  count: number;
+  loading: boolean;
+} {
+  const [data, setData] = useState<ImmichDayPhotosResponse | null>(() =>
+    dayKey ? dayPhotosCache.get(dayKey) ?? null : null,
+  );
+  const [loading, setLoading] = useState(false);
+
+  const load = useCallback(
+    async (force = false) => {
+      if (!dayKey) {
+        setData(null);
+        return;
+      }
+      if (!force && dayPhotosCache.has(dayKey)) {
+        setData(dayPhotosCache.get(dayKey)!);
+        return;
+      }
+      setLoading(true);
+      try {
+        const res = await api.getImmichDayPhotos(dayKey, buildLocalDayIsoRange(dayKey));
+        dayPhotosCache.set(dayKey, res);
+        setData(res);
+      } catch {
+        // stay silent when offline
+      } finally {
+        setLoading(false);
+      }
+    },
+    [dayKey],
+  );
+
+  useEffect(() => {
+    load(false).catch(() => {});
+  }, [load]);
+
+  useEffect(() => {
+    const onSettingsChanged = () => {
+      dayPhotosCache.clear();
+      load(true).catch(() => {});
+    };
+    window.addEventListener("seshat:immich-settings-changed", onSettingsChanged);
+    return () => window.removeEventListener("seshat:immich-settings-changed", onSettingsChanged);
+  }, [load]);
+
+  return {
+    configured: Boolean(data?.configured),
+    count: data?.photos.length ?? 0,
+    loading,
+  };
 }
 
 export function JournalPhotosStrip({
   dayKey,
   entityId,
+  layout = "strip",
   onAddAttachment,
   onInsertInlineImage,
+  onPhotosLoaded,
 }: JournalPhotosStripProps) {
   const { tx } = useI18n();
   const [data, setData] = useState<ImmichDayPhotosResponse | null>(
@@ -135,6 +197,7 @@ export function JournalPhotosStrip({
         const res = await api.getImmichDayPhotos(dayKey, buildLocalDayIsoRange(dayKey));
         dayPhotosCache.set(dayKey, res);
         setData(res);
+        onPhotosLoaded?.(res.photos.length, res.configured);
       } catch {
         // Stay unobtrusive when Immich is temporarily unreachable or offline
       } finally {
@@ -247,10 +310,16 @@ export function JournalPhotosStrip({
     }
   };
 
-  // Unobtrusive: render nothing if Immich is not configured or this day has no photos
-  if (!data || !data.configured || photos.length === 0) {
+  // Unobtrusive in strip mode; in dedicated tab grid mode show empty state when configured
+  if (!data || !data.configured) {
     return null;
   }
+  if (layout !== "grid" && photos.length === 0) {
+    return null;
+  }
+
+  const isGrid = layout === "grid";
+  const isCollapsed = isGrid ? false : collapsed;
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -266,28 +335,44 @@ export function JournalPhotosStrip({
 
   return (
     <section
-      className="immich-day-strip"
-      data-collapsed={collapsed ? "true" : "false"}
+      className={isGrid ? "immich-day-strip immich-day-grid-panel" : "immich-day-strip"}
+      data-collapsed={isCollapsed ? "true" : "false"}
       aria-label={tx("Immich-Fotos dieses Tages", "Immich photos from this day")}
     >
       <div className="immich-day-strip-head">
-        <button
-          type="button"
-          className="immich-day-strip-toggle"
-          onClick={toggleCollapsed}
-          aria-expanded={!collapsed}
-        >
-          {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-          <Camera size={14} />
-          <span>
-            {photos.length === 1
-              ? tx("1 Foto von diesem Tag (Immich)", "1 photo from this day (Immich)")
-              : tx(
-                  `${photos.length} Fotos von diesem Tag (Immich)`,
-                  `${photos.length} photos from this day (Immich)`,
-                )}
-          </span>
-        </button>
+        {isGrid ? (
+          <div className="immich-day-strip-toggle" style={{ cursor: "default" }}>
+            <Camera size={15} />
+            <span>
+              {photos.length === 0
+                ? tx("Keine Fotos von diesem Tag (Immich)", "No photos from this day (Immich)")
+                : photos.length === 1
+                  ? tx("1 Foto von diesem Tag (Immich)", "1 photo from this day (Immich)")
+                  : tx(
+                      `${photos.length} Fotos von diesem Tag (Immich)`,
+                      `${photos.length} photos from this day (Immich)`,
+                    )}
+            </span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="immich-day-strip-toggle"
+            onClick={toggleCollapsed}
+            aria-expanded={!isCollapsed}
+          >
+            {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+            <Camera size={14} />
+            <span>
+              {photos.length === 1
+                ? tx("1 Foto von diesem Tag (Immich)", "1 photo from this day (Immich)")
+                : tx(
+                    `${photos.length} Fotos von diesem Tag (Immich)`,
+                    `${photos.length} photos from this day (Immich)`,
+                  )}
+            </span>
+          </button>
+        )}
 
         <div className="immich-day-strip-actions">
           <button
@@ -314,8 +399,16 @@ export function JournalPhotosStrip({
         </div>
       </div>
 
-      {!collapsed && (
-        <div className="immich-thumb-scroller">
+      {!isCollapsed && (
+        photos.length === 0 ? (
+          <div className="empty-state" style={{ padding: "1.5rem 1rem" }}>
+            {tx(
+              "Für diesen Tag wurden in Immich keine Aufnahmen gefunden.",
+              "No photos or videos found in Immich for this day.",
+            )}
+          </div>
+        ) : (
+        <div className={isGrid ? "immich-thumb-grid" : "immich-thumb-scroller"}>
           {photos.map((photo, idx) => (
             <button
               key={photo.id}
@@ -337,6 +430,7 @@ export function JournalPhotosStrip({
             </button>
           ))}
         </div>
+        )
       )}
 
       <ModalDialog

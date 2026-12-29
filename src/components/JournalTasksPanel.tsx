@@ -60,6 +60,52 @@ export interface JournalTasksPanelProps {
   onJournalDocsMutated?: (updatedEntities: Entity[]) => Promise<void> | void;
   /** Reports open task count for tab badges */
   onCountChange?: (count: number) => void;
+  /** When true, keeps banner variant expanded by default (e.g. inside a dedicated tab) */
+  forceExpanded?: boolean;
+}
+
+/**
+ * Lightweight background hook returning the number of open carryover tasks from previous
+ * journal days (using the persisted daysBack window) so the Journal "Offen" tab can show a badge
+ * without rendering the banner above the editor.
+ */
+export function useCarryoverTasksCount(
+  contextDayKey: string | null | undefined,
+  dailyRefreshTick = 0,
+): number {
+  const [count, setCount] = useState(0);
+  const [daysBack, setDaysBack] = useState<number>(loadJournalTasksDaysBack);
+
+  useEffect(() => {
+    const onDaysChanged = () => setDaysBack(loadJournalTasksDaysBack());
+    window.addEventListener(DAYS_CHANGED_EVENT, onDaysChanged);
+    return () => window.removeEventListener(DAYS_CHANGED_EVENT, onDaysChanged);
+  }, []);
+
+  useEffect(() => {
+    if (!contextDayKey) {
+      setCount(0);
+      return;
+    }
+    let cancelled = false;
+    const fromKey = shiftDayKey(contextDayKey, -daysBack);
+    const toKey = shiftDayKey(contextDayKey, -1);
+    api
+      .listJournalNotes(fromKey, toKey)
+      .then((notes) => {
+        if (cancelled) return;
+        const extracted = extractOpenJournalTasks(notes, new Map());
+        setCount(extracted.length);
+      })
+      .catch(() => {
+        if (!cancelled) setCount(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [contextDayKey, daysBack, dailyRefreshTick]);
+
+  return count;
 }
 
 function formatShortDayLabel(dayKey: string, todayKey: string, locale: "de" | "en"): string {
@@ -121,6 +167,7 @@ export function JournalTasksPanel({
   onBeforeMutate,
   onJournalDocsMutated,
   onCountChange,
+  forceExpanded = false,
 }: JournalTasksPanelProps) {
   const { locale, tx } = useI18n();
   const todayKey = toLocalDayKey(new Date());
@@ -133,13 +180,14 @@ export function JournalTasksPanel({
     String(loadJournalTasksDaysBack()),
   );
   const [expanded, setExpanded] = useState<boolean>(() => {
-    if (variant === "page") return true;
+    if (variant === "page" || forceExpanded) return true;
     try {
       return localStorage.getItem(BANNER_EXPANDED_STORAGE_KEY) === "true";
     } catch {
       return false;
     }
   });
+  const isExpanded = forceExpanded || expanded;
 
   const [tasks, setTasks] = useState<OpenJournalTask[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1203,20 +1251,20 @@ export function JournalTasksPanel({
         <section
           className="jt-carryover-banner"
           data-has-tasks={tasks.length > 0}
-          data-expanded={expanded && tasks.length > 0}
+          data-expanded={isExpanded && tasks.length > 0}
           aria-label={tx("Offene Aufgaben aus vorherigen Tagen", "Open tasks from previous days")}
         >
           <div className="jt-carryover-head">
             <button
               type="button"
               className="jt-carryover-toggle"
-              disabled={tasks.length === 0 && !loading}
+              disabled={forceExpanded || (tasks.length === 0 && !loading)}
               onClick={() => {
-                if (tasks.length > 0) toggleBannerExpanded();
+                if (!forceExpanded && tasks.length > 0) toggleBannerExpanded();
               }}
             >
-              {tasks.length > 0 ? (
-                expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />
+              {tasks.length > 0 && !forceExpanded ? (
+                isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />
               ) : (
                 <ListChecks size={15} className="jt-carryover-empty-icon" />
               )}
@@ -1285,7 +1333,7 @@ export function JournalTasksPanel({
             </div>
           )}
 
-          {expanded && tasks.length > 0 && (
+          {isExpanded && tasks.length > 0 && (
             <div className="jt-carryover-body">
               {tasks.length >= 6 && (
                 <div className="jt-carryover-filter-row">

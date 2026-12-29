@@ -9,6 +9,7 @@ import {
   CalendarClock,
   CalendarDays,
   CalendarPlus,
+  Camera,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -21,8 +22,11 @@ import {
   LayoutGrid,
   Link2,
   List,
+  ListChecks,
+  MoreHorizontal,
   Plus,
   RefreshCw,
+  ScrollText,
   Settings,
   SlidersHorizontal,
   Star,
@@ -65,8 +69,8 @@ import { PropertyTable, type BirthdayCalendarControl } from "./PropertyTable";
 import { RichEditor } from "./RichEditor";
 import { ConflictResolveDialog } from "./ConflictResolveDialog";
 import { EntityContactSyncDialog } from "./EntityContactSyncDialog";
-import { JournalPhotosStrip } from "./JournalPhotosStrip";
-import { JournalTasksPanel } from "./JournalTasksPanel";
+import { JournalPhotosStrip, useImmichDayPhotoMeta } from "./JournalPhotosStrip";
+import { JournalTasksPanel, useCarryoverTasksCount } from "./JournalTasksPanel";
 import { NoteHistoryDialog } from "./NoteHistoryDialog";
 import { TimeSeriesDialog } from "./TimeSeriesDialog";
 
@@ -154,6 +158,29 @@ function formatIsoDayLong(dayKey: string, locale: Locale): string {
   }).format(d);
 }
 
+function formatIsoDayShort(dayKey: string, locale: Locale): string {
+  const m = ISO_DAY_RE.exec(dayKey);
+  if (!m) return dayKey;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Intl.DateTimeFormat(getIntlLocale(locale), {
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).format(d);
+}
+
+function formatIsoDayCompactMobile(dayKey: string, locale: Locale): string {
+  const m = ISO_DAY_RE.exec(dayKey);
+  if (!m) return dayKey;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Intl.DateTimeFormat(getIntlLocale(locale), {
+    weekday: "short",
+    day: "2-digit",
+    month: "2-digit",
+  }).format(d);
+}
+
 export function EntityView({
   detail,
   allEntities,
@@ -218,6 +245,10 @@ export function EntityView({
   const [relLinkDrafts, setRelLinkDrafts] = useState<Record<string, string>>({});
   const [relBusyKey, setRelBusyKey] = useState<string | null>(null);
   const [dayTabConfigOpen, setDayTabConfigOpen] = useState(false);
+  const [journalMenuOpen, setJournalMenuOpen] = useState(false);
+  const [carryoverCountOverride, setCarryoverCountOverride] = useState<number | null>(null);
+  const journalMenuRef = useRef<HTMLDivElement | null>(null);
+  const journalDateInputRef = useRef<HTMLInputElement | null>(null);
   const [modelTick, setModelTick] = useState(0);
   const [bdayStatus, setBdayStatus] = useState<NextcloudBirthdayStatus | null>(null);
   const [bdayBusy, setBdayBusy] = useState(false);
@@ -670,10 +701,41 @@ export function EntityView({
     }
   }, [activeTab, objectRelationTabs]);
 
+  const immichMeta = useImmichDayPhotoMeta(journalDayKey);
+  const carryoverCountRaw = useCarryoverTasksCount(
+    journalDayKey && onEnsureJournalDay ? journalDayKey : null,
+    dailyRefreshTick,
+  );
+  const carryoverCount = carryoverCountOverride ?? carryoverCountRaw;
+
+  useEffect(() => {
+    setCarryoverCountOverride(null);
+  }, [journalDayKey, dailyRefreshTick]);
+
+  useEffect(() => {
+    if (!journalMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (journalMenuRef.current && !journalMenuRef.current.contains(e.target as Node)) {
+        setJournalMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setJournalMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [journalMenuOpen]);
+
   const tabOrder: string[] = journalDayKey
     ? [
         "notes",
         ...journalTabTypes.map((t) => `daytype:${t.id}`),
+        ...(immichMeta.configured ? ["photos"] : []),
+        ...(onEnsureJournalDay ? ["carryover"] : []),
         ...objectRelationTabs.map((r) => r.key),
         "media",
         "properties",
@@ -703,6 +765,7 @@ export function EntityView({
     setExpandedDayEntityIds({});
     setExpandedRelGroups({});
     setDayTabConfigOpen(false);
+    setJournalMenuOpen(false);
   }, [entity.id]);
 
   useEffect(() => {
@@ -824,8 +887,11 @@ export function EntityView({
     downloadTextFile(`${slug}-${today}.md`, md, "text/markdown;charset=utf-8");
   };
 
+  const isCompactJournal = Boolean(journalDayKey && onOpenJournalDay);
+  const primaryJournalType = isCompactJournal ? types[0] ?? null : null;
+
   return (
-    <div className="main-inner">
+    <div className="main-inner" data-journal={isCompactJournal ? "true" : undefined}>
       {entity.archived && (
         <div className="sync-banner" data-kind="info" style={{ justifyContent: "space-between" }}>
           <span>
@@ -845,9 +911,332 @@ export function EntityView({
         </div>
       )}
 
-      {/* Header: Icon, Title, Actions, Multi-Typing Traits */}
+      {/* Header: Ultra-compact 1-row sticky bar for Daily Journals; full header for regular objects */}
+      {isCompactJournal && journalDayKey && onOpenJournalDay ? (
+        <header className="entity-header entity-header-journal-sticky">
+          <div className="journal-sticky-row">
+            {primaryJournalType && (
+              <button
+                type="button"
+                className="pill pill-type-link journal-sticky-type-pill"
+                onClick={(e) => {
+                  setTypeMenu(null);
+                  if ((e.ctrlKey || e.metaKey) && onOpenTypeInSplit) {
+                    onOpenTypeInSplit(primaryJournalType.id);
+                  } else if (onOpenType) {
+                    onOpenType(primaryJournalType.id);
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setTypeMenuFilter("");
+                  setTypeMenu({
+                    type: primaryJournalType,
+                    x: Math.max(12, Math.min(e.clientX, window.innerWidth - 310)),
+                    y: Math.max(12, Math.min(e.clientY, window.innerHeight - 380)),
+                  });
+                }}
+                title={tx(
+                  `Alle ${typeCounts.get(primaryJournalType.id) ?? 0} Objekte vom Typ „${primaryJournalType.title}“ anzeigen · Rechtsklick für Schnellliste`,
+                  `Show all ${typeCounts.get(primaryJournalType.id) ?? 0} objects of type "${primaryJournalType.title}" · Right-click for quick list`,
+                )}
+              >
+                <span>{primaryJournalType.icon}</span>
+                <span>{primaryJournalType.title}</span>
+                {(typeCounts.get(primaryJournalType.id) ?? 0) > 0 && (
+                  <span className="pill-type-count">{typeCounts.get(primaryJournalType.id)}</span>
+                )}
+              </button>
+            )}
+
+            <div className="journal-sticky-nav-group">
+              <button
+                type="button"
+                className="icon-btn journal-nav-arrow-btn"
+                onClick={() => onOpenJournalDay(shiftIsoDay(journalDayKey, -1))}
+                title={tx("Vortag öffnen", "Previous day")}
+                aria-label={tx("Vortag", "Previous day")}
+              >
+                <ChevronLeft size={16} />
+              </button>
+
+              <div
+                className="journal-date-trigger"
+                title={tx(
+                  `${formatIsoDayLong(journalDayKey, locale)} — Klicken für Datumsauswahl`,
+                  `${formatIsoDayLong(journalDayKey, locale)} — click to pick date`,
+                )}
+                onClick={() => {
+                  try {
+                    journalDateInputRef.current?.showPicker?.();
+                  } catch {
+                    journalDateInputRef.current?.focus();
+                  }
+                }}
+              >
+                <CalendarDays size={15} className="journal-date-trigger-icon" />
+                <span className="journal-date-desktop">{formatIsoDayShort(journalDayKey, locale)}</span>
+                <span className="journal-date-mobile">{formatIsoDayCompactMobile(journalDayKey, locale)}</span>
+                {journalDayKey === todayKey && (
+                  <span
+                    className="journal-today-dot"
+                    title={tx("Heute", "Today")}
+                    aria-label={tx("Heute", "Today")}
+                  />
+                )}
+                <input
+                  ref={journalDateInputRef}
+                  type="date"
+                  className="journal-date-native-overlay"
+                  value={journalDayKey}
+                  aria-label={tx("Zu beliebigem Tag wechseln", "Jump to any day")}
+                  onChange={(e) => {
+                    if (e.target.value) onOpenJournalDay(e.target.value);
+                  }}
+                />
+              </div>
+
+              <button
+                type="button"
+                className="icon-btn journal-nav-arrow-btn"
+                onClick={() => onOpenJournalDay(shiftIsoDay(journalDayKey, 1))}
+                title={tx("Nächster Tag öffnen", "Next day")}
+                aria-label={tx("Nächster Tag", "Next day")}
+              >
+                <ChevronRight size={16} />
+              </button>
+
+              {journalDayKey !== todayKey && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary journal-today-jump-btn"
+                  onClick={() => onOpenJournalDay(todayKey)}
+                  title={tx("Zurück zu Heute springen", "Jump back to today")}
+                >
+                  {tx("Heute", "Today")}
+                </button>
+              )}
+            </div>
+
+            <div className="journal-sticky-right">
+              {onToggleFavorite && (
+                <button
+                  type="button"
+                  className="icon-btn favorite-btn journal-sticky-fav-btn"
+                  data-active={isFavorite}
+                  title={
+                    isFavorite
+                      ? tx("Aus Favoriten entfernen", "Remove from favorites")
+                      : tx("Zu Favoriten hinzufügen", "Add to favorites")
+                  }
+                  aria-label={
+                    isFavorite
+                      ? tx("Aus Favoriten entfernen", "Remove from favorites")
+                      : tx("Zu Favoriten hinzufügen", "Add to favorites")
+                  }
+                  aria-pressed={isFavorite}
+                  onClick={onToggleFavorite}
+                >
+                  <Star size={15} fill={isFavorite ? "currentColor" : "none"} />
+                </button>
+              )}
+
+              <div className="journal-more-wrap" ref={journalMenuRef}>
+                <button
+                  type="button"
+                  className="icon-btn journal-more-btn"
+                  data-open={journalMenuOpen}
+                  aria-haspopup="menu"
+                  aria-expanded={journalMenuOpen}
+                  title={tx("Journal-Aktionen & Menü", "Journal actions & menu")}
+                  aria-label={tx("Journal-Aktionen & Menü", "Journal actions & menu")}
+                  onClick={() => setJournalMenuOpen((v) => !v)}
+                >
+                  {journalNextcloudSyncing ? (
+                    <RefreshCw size={15} className="spin" />
+                  ) : (
+                    <MoreHorizontal size={16} />
+                  )}
+                </button>
+
+                {journalMenuOpen && (
+                  <div className="journal-more-menu" role="menu">
+                    {primaryJournalType && onOpenType && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="journal-more-item"
+                        onClick={() => {
+                          setJournalMenuOpen(false);
+                          onOpenType(primaryJournalType.id);
+                        }}
+                      >
+                        <CalendarDays size={14} />
+                        <span>
+                          {tx(
+                            `Alle ${primaryJournalType.title}-Tage (${typeCounts.get(primaryJournalType.id) ?? 0})`,
+                            `All ${primaryJournalType.title} days (${typeCounts.get(primaryJournalType.id) ?? 0})`,
+                          )}
+                        </span>
+                      </button>
+                    )}
+
+                    {journalDayKey !== tomorrowKey && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="journal-more-item"
+                        onClick={() => {
+                          setJournalMenuOpen(false);
+                          onOpenJournalDay(tomorrowKey);
+                        }}
+                      >
+                        <ArrowRight size={14} />
+                        <span>{tx("Morgen öffnen / vorplanen", "Open / plan tomorrow")}</span>
+                      </button>
+                    )}
+
+                    {onOpenJournalStream && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="journal-more-item"
+                        onClick={() => {
+                          setJournalMenuOpen(false);
+                          onOpenJournalStream();
+                        }}
+                      >
+                        <ScrollText size={14} />
+                        <span>{tx("Fließ-Journal öffnen", "Open journal stream")}</span>
+                      </button>
+                    )}
+
+                    {onSyncJournalNextcloud && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="journal-more-item"
+                        disabled={journalNextcloudSyncing}
+                        onClick={() => {
+                          setJournalMenuOpen(false);
+                          onSyncJournalNextcloud().catch(() => {});
+                        }}
+                      >
+                        <RefreshCw size={14} className={journalNextcloudSyncing ? "spin" : undefined} />
+                        <span>
+                          {journalNextcloudSyncing
+                            ? tx("Gleiche mit Kalender ab…", "Syncing with calendar…")
+                            : tx("Mit Kalender abgleichen", "Sync with calendar")}
+                        </span>
+                      </button>
+                    )}
+
+                    <div className="journal-more-sep" role="separator" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
+                        setTypeSearch("");
+                        setTypesModalOpen(true);
+                      }}
+                    >
+                      <Tags size={14} />
+                      <span>{tx("Typ ändern", "Edit types")}</span>
+                    </button>
+
+                    {onToggleFavorite && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="journal-more-item"
+                        onClick={() => {
+                          setJournalMenuOpen(false);
+                          onToggleFavorite();
+                        }}
+                      >
+                        <Star size={14} fill={isFavorite ? "currentColor" : "none"} />
+                        <span>
+                          {isFavorite
+                            ? tx("Aus Favoriten entfernen", "Remove from favorites")
+                            : tx("Zu Favoriten hinzufügen", "Add to favorites")}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
+                        handleExportMarkdown().catch(() => {});
+                      }}
+                    >
+                      <Download size={14} />
+                      <span>{tx("Als Markdown exportieren", "Export as Markdown")}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
+                        onArchiveEntity(entity.id, !entity.archived);
+                      }}
+                    >
+                      {entity.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+                      <span>
+                        {entity.archived
+                          ? tx("Objekt wiederherstellen", "Restore object")
+                          : tx("Objekt archivieren", "Archive object")}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item journal-more-item-danger"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
+                        setDeleteConfirmOpen(true);
+                      }}
+                    >
+                      <Trash2 size={14} />
+                      <span>{tx("Endgültig löschen", "Permanently delete")}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {journalNextcloudFeedback && (
+            <div
+              className={
+                journalNextcloudFeedback.ok ? "bday-cal-feedback" : "bday-cal-error"
+              }
+              role="status"
+            >
+              <span>{journalNextcloudFeedback.text}</span>
+              {onDismissJournalNextcloudFeedback && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={onDismissJournalNextcloudFeedback}
+                  aria-label={tx("Hinweis schließen", "Dismiss notice")}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+          )}
+        </header>
+      ) : (
       <header className="entity-header">
-        {!(journalDayKey && onOpenJournalDay) && (
         <div className="entity-header-top">
           <div className="entity-title-row" style={{ flex: 1 }}>
             <input
@@ -921,7 +1310,6 @@ export function EntityView({
             </button>
           </div>
         </div>
-        )}
 
         <div className="entity-types-bar" aria-label={tx("Zugewiesene Typen", "Assigned types")}>
           {types.length === 0 ? (
@@ -1109,51 +1497,6 @@ export function EntityView({
               </span>
             </button>
           )}
-
-          {journalDayKey && onOpenJournalDay && (
-            <div className="entity-header-actions" style={{ marginInlineStart: "auto" }}>
-              {onToggleFavorite && (
-                <button
-                  type="button"
-                  className="icon-btn favorite-btn"
-                  data-active={isFavorite}
-                  title={isFavorite ? tx("Aus Favoriten entfernen", "Remove from favorites") : tx("Zu Favoriten hinzufügen", "Add to favorites")}
-                  aria-label={isFavorite ? tx("Aus Favoriten entfernen", "Remove from favorites") : tx("Zu Favoriten hinzufügen", "Add to favorites")}
-                  aria-pressed={isFavorite}
-                  onClick={onToggleFavorite}
-                >
-                  <Star size={16} fill={isFavorite ? "currentColor" : "none"} />
-                </button>
-              )}
-              <button
-                type="button"
-                className="icon-btn"
-                title={tx("Als Markdown exportieren", "Export as Markdown")}
-                aria-label={tx("Als Markdown exportieren", "Export as Markdown")}
-                onClick={handleExportMarkdown}
-              >
-                <Download size={16} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                title={entity.archived ? tx("Objekt wiederherstellen", "Restore object") : tx("Objekt archivieren", "Archive object")}
-                aria-label={entity.archived ? tx("Objekt wiederherstellen", "Restore object") : tx("Objekt archivieren", "Archive object")}
-                onClick={() => onArchiveEntity(entity.id, !entity.archived)}
-              >
-                {entity.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
-              </button>
-              <button
-                type="button"
-                className="icon-btn btn-danger"
-                title={tx("Objekt endgültig löschen", "Permanently delete object")}
-                aria-label={tx("Objekt endgültig löschen", "Permanently delete object")}
-                onClick={() => setDeleteConfirmOpen(true)}
-              >
-                <Trash2 size={16} />
-              </button>
-            </div>
-          )}
         </div>
 
         {isJournalEntity && journalNextcloudFeedback && (
@@ -1190,73 +1533,8 @@ export function EntityView({
             </button>
           </div>
         )}
-
-        {journalDayKey && onOpenJournalDay && (
-          <div className="journal-day-bar">
-            <div className="journal-day-label">
-              <CalendarDays size={15} />
-              <span>{formatIsoDayLong(journalDayKey, locale)}</span>
-            </div>
-            <div className="journal-day-nav">
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => onOpenJournalDay(shiftIsoDay(journalDayKey, -1))}
-              >
-                <ChevronLeft size={14} />
-                {tx("Vortag", "Prev day")}
-              </button>
-              {journalDayKey !== todayKey && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={() => onOpenJournalDay(todayKey)}
-                >
-                  {tx("Heute", "Today")}
-                </button>
-              )}
-              {journalDayKey !== tomorrowKey && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => onOpenJournalDay(tomorrowKey)}
-                  title={tx("Tages-Journal für morgen anlegen oder öffnen", "Open or create tomorrow's daily journal")}
-                >
-                  {tx("Morgen", "Tomorrow")}
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => onOpenJournalDay(shiftIsoDay(journalDayKey, 1))}
-              >
-                {tx("Nächster Tag", "Next day")}
-                <ChevronRight size={14} />
-              </button>
-              <input
-                type="date"
-                className="journal-date-input"
-                value={journalDayKey}
-                aria-label={tx("Zu beliebigem Tag wechseln", "Jump to any day")}
-                title={tx("Beliebigen Tag als Journal öffnen oder anlegen", "Open or create journal for any date")}
-                onChange={(e) => {
-                  if (e.target.value) onOpenJournalDay(e.target.value);
-                }}
-              />
-              {onOpenJournalStream && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={onOpenJournalStream}
-                  title={tx("Fortlaufendes Fließ-Journal über mehrere Tage öffnen", "Open continuous multi-day journal stream")}
-                >
-                  {tx("Fließ-Journal", "Stream")}
-                </button>
-              )}
-            </div>
-          </div>
-        )}
       </header>
+      )}
 
       {/* Object View Tabs */}
       <div
@@ -1306,6 +1584,50 @@ export function EntityView({
               </button>
             );
           })}
+        {journalDayKey && immichMeta.configured && (
+          <button
+            ref={(el) => {
+              tabRefs.current.photos = el;
+            }}
+            type="button"
+            role="tab"
+            id="entity-tab-photos"
+            aria-selected={activeTab === "photos"}
+            tabIndex={activeTab === "photos" ? 0 : -1}
+            className="entity-tab"
+            data-active={activeTab === "photos"}
+            onClick={() => setActiveTab("photos")}
+            title={tx("Immich-Fotos von diesem Tag anzeigen", "View Immich photos from this day")}
+          >
+            <Camera size={15} />
+            <span>{tx("Fotos", "Photos")}</span>
+            <span className="entity-tab-count">{immichMeta.count}</span>
+          </button>
+        )}
+        {journalDayKey && onEnsureJournalDay && (
+          <button
+            ref={(el) => {
+              tabRefs.current.carryover = el;
+            }}
+            type="button"
+            role="tab"
+            id="entity-tab-carryover"
+            aria-selected={activeTab === "carryover"}
+            tabIndex={activeTab === "carryover" ? 0 : -1}
+            className="entity-tab"
+            data-active={activeTab === "carryover"}
+            data-has-open={carryoverCount > 0 ? "true" : undefined}
+            onClick={() => setActiveTab("carryover")}
+            title={tx(
+              "Offene Aufgaben aus vorherigen Tagen einblenden & übernehmen",
+              "Show & carry over open tasks from previous days",
+            )}
+          >
+            <ListChecks size={15} />
+            <span>{tx("Offen", "Open")}</span>
+            <span className="entity-tab-count">{carryoverCount}</span>
+          </button>
+        )}
         {objectRelationTabs.map((relTab) => (
           <button
             key={relTab.key}
@@ -1455,6 +1777,64 @@ export function EntityView({
           </div>
         )}
       </div>
+
+      {/* Dedicated On-Demand Immich Photos Tab (lazy-loads thumbnails only when opened) */}
+      {journalDayKey && immichMeta.configured && (
+        <div
+          id="entity-panel-photos"
+          role="tabpanel"
+          aria-labelledby="entity-tab-photos"
+          className="entity-tab-panel"
+          hidden={activeTab !== "photos"}
+        >
+          {activeTab === "photos" && (
+            <JournalPhotosStrip
+              layout="grid"
+              dayKey={journalDayKey}
+              entityId={entity.id}
+              onAddAttachment={onAddAttachment}
+              onInsertInlineImage={(meta, caption) => {
+                insertImageRef.current?.(meta, caption);
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Dedicated On-Demand Open Journal Tasks (Carryover) Tab */}
+      {journalDayKey && onEnsureJournalDay && (
+        <div
+          id="entity-panel-carryover"
+          role="tabpanel"
+          aria-labelledby="entity-tab-carryover"
+          className="entity-tab-panel"
+          hidden={activeTab !== "carryover"}
+        >
+          {activeTab === "carryover" && (
+            <JournalTasksPanel
+              variant="banner"
+              forceExpanded
+              contextDayKey={journalDayKey}
+              allEntities={allEntities}
+              dailyRefreshTick={dailyRefreshTick}
+              onEnsureJournalDay={onEnsureJournalDay}
+              onOpenJournalDay={onOpenJournalDay}
+              onSelectEntity={onSelectEntity}
+              onCountChange={setCarryoverCountOverride}
+              onBeforeMutate={async () => {
+                await flushSaveRef.current?.();
+              }}
+              onJournalDocsMutated={async (updatedEntities) => {
+                const updatedCurrent = updatedEntities.find((u) => u.id === entity.id);
+                if (updatedCurrent) {
+                  setDocOverride({ tick: Date.now(), docJson: updatedCurrent.docJson });
+                }
+                await onJournalDocsMutated?.(updatedEntities);
+              }}
+            />
+          )}
+        </div>
+      )}
 
       {/* Dynamic Journal Day-Relation Type Tabs (e.g. Kommunikation, Überweisungen) */}
       {journalDayKey &&
@@ -1922,39 +2302,6 @@ export function EntityView({
                 </button>
               </div>
             </div>
-          )}
-
-          {journalDayKey && onEnsureJournalDay && (
-            <JournalTasksPanel
-              variant="banner"
-              contextDayKey={journalDayKey}
-              allEntities={allEntities}
-              dailyRefreshTick={dailyRefreshTick}
-              onEnsureJournalDay={onEnsureJournalDay}
-              onOpenJournalDay={onOpenJournalDay}
-              onSelectEntity={onSelectEntity}
-              onBeforeMutate={async () => {
-                await flushSaveRef.current?.();
-              }}
-              onJournalDocsMutated={async (updatedEntities) => {
-                const updatedCurrent = updatedEntities.find((u) => u.id === entity.id);
-                if (updatedCurrent) {
-                  setDocOverride({ tick: Date.now(), docJson: updatedCurrent.docJson });
-                }
-                await onJournalDocsMutated?.(updatedEntities);
-              }}
-            />
-          )}
-
-          {journalDayKey && (
-            <JournalPhotosStrip
-              dayKey={journalDayKey}
-              entityId={entity.id}
-              onAddAttachment={onAddAttachment}
-              onInsertInlineImage={(meta, caption) => {
-                insertImageRef.current?.(meta, caption);
-              }}
-            />
           )}
 
           <RichEditor
