@@ -18,6 +18,7 @@ interface PropertyCardProps {
   allEntities?: EntityListItem[];
   allTypes?: EntityRefBadge[];
   onRecordFact: (input: RecordFactInput) => Promise<void>;
+  onRetractFact?: (factId: string) => Promise<void>;
   onOpenDetail: (summary: PropertySummary) => void;
   onSelectEntity?: (entityId: string) => void;
 }
@@ -28,6 +29,7 @@ export function PropertyCard({
   allEntities = [],
   allTypes = [],
   onRecordFact,
+  onRetractFact,
   onOpenDetail,
   onSelectEntity,
 }: PropertyCardProps) {
@@ -41,14 +43,27 @@ export function PropertyCard({
 
   const isNumeric = predicate.valueType === "number";
   const isEntityRef = predicate.valueType === "entity_ref";
+  const isMultiEntityRef = isEntityRef && predicate.cardinality === "many";
   const isBoolean = predicate.valueType === "boolean";
   const isComputed = Boolean(predicate.formula?.trim());
   const isFixed = predicate.temporalMode === "fixed";
 
   const linkedEntity =
-    isEntityRef && latestFact?.valueEntityId
+    isEntityRef && !isMultiEntityRef && latestFact?.valueEntityId
       ? allEntities.find((e) => e.id === latestFact.valueEntityId) ?? null
       : null;
+
+  const linkedEntities: { entity: EntityListItem; factId: string }[] = [];
+  const linkedEntityIdSet = new Set<string>();
+  if (isMultiEntityRef) {
+    for (const f of summary.recentFacts) {
+      if (!f.valueEntityId || f.retractedAt || linkedEntityIdSet.has(f.valueEntityId)) continue;
+      const found = allEntities.find((e) => e.id === f.valueEntityId);
+      if (!found) continue;
+      linkedEntityIdSet.add(found.id);
+      linkedEntities.push({ entity: found, factId: f.id });
+    }
+  }
 
   const effectiveTargetTypeIds =
     predicate.targetTypeIds && predicate.targetTypeIds.length > 0
@@ -62,6 +77,7 @@ export function PropertyCard({
 
   const selectableEntities = allEntities.filter((e) => {
     if (e.id === subjectId) return false;
+    if (isMultiEntityRef && linkedEntityIdSet.has(e.id)) return false;
     if (effectiveTargetTypeIds.length > 0) {
       return e.types.some((t) => effectiveTargetTypeIds.includes(t.id));
     }
@@ -138,7 +154,12 @@ export function PropertyCard({
       ? tx("Noch nicht gesetzt", "Not set yet")
       : tx(`${totalCount} Einträge`, `${totalCount} entries`);
 
-  if (!isComputed && predicate.temporalMode === "cumulative" && todaySum !== null) {
+  if (isMultiEntityRef) {
+    subLabel =
+      linkedEntities.length === 0
+        ? tx("Noch keine Verknüpfungen", "No links yet")
+        : tx(`${linkedEntities.length} verknüpft (1:N)`, `${linkedEntities.length} linked (1:N)`);
+  } else if (!isComputed && predicate.temporalMode === "cumulative" && todaySum !== null) {
     primaryDisplay = predicate.unit
       ? `${formatNumber(todaySum)} ${predicate.unit}`
       : formatNumber(todaySum);
@@ -183,6 +204,13 @@ export function PropertyCard({
               >
                 ƒx
               </span>
+            ) : isMultiEntityRef ? (
+              <span
+                className="mode-badge"
+                title={tx("Mehrfachverknüpfung (1:N)", "Multi-link relation (1:N)")}
+              >
+                1:N
+              </span>
             ) : (
               <span className="mode-badge" style={{ display: "inline-flex", alignItems: "center", gap: "0.22rem" }}>
                 {isFixed && <Lock size={10} />}
@@ -204,7 +232,53 @@ export function PropertyCard({
         </div>
 
         <div className="prop-value-row">
-          {linkedEntity && onSelectEntity ? (
+          {isMultiEntityRef ? (
+            linkedEntities.length > 0 ? (
+              <div className="prop-multi-ref-list">
+                {linkedEntities.map((item) => (
+                  <span key={item.factId} className="prop-multi-ref-chip">
+                    {onSelectEntity ? (
+                      <button
+                        type="button"
+                        className="prop-entity-link"
+                        onClick={() => onSelectEntity(item.entity.id)}
+                        title={tx(`Zu ${item.entity.title} wechseln`, `Go to ${item.entity.title}`)}
+                      >
+                        <span>{item.entity.icon}</span>
+                        <span>{item.entity.title}</span>
+                      </button>
+                    ) : (
+                      <span className="prop-entity-link">
+                        <span>{item.entity.icon}</span>
+                        <span>{item.entity.title}</span>
+                      </span>
+                    )}
+                    {onRetractFact && (
+                      <button
+                        type="button"
+                        className="prop-multi-ref-remove"
+                        onClick={() => {
+                          void onRetractFact(item.factId);
+                        }}
+                        title={tx(
+                          `Verknüpfung zu „${item.entity.title}“ lösen`,
+                          `Remove link to "${item.entity.title}"`,
+                        )}
+                        aria-label={tx(
+                          `Verknüpfung zu ${item.entity.title} lösen`,
+                          `Remove link to ${item.entity.title}`,
+                        )}
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <div className="prop-big-value">—</div>
+            )
+          ) : linkedEntity && onSelectEntity ? (
             <button
               type="button"
               className="prop-entity-link"

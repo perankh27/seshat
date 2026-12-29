@@ -1762,7 +1762,7 @@ export function App() {
 
   const handleQuickCreateEntity = (
     title: string,
-    opts?: { inTaskItem?: boolean },
+    opts?: { inTaskItem?: boolean; typeIds?: string[] },
   ): Promise<Entity | null> => {
     // Cancel any previous pending quick-create dialog cleanly
     if (pendingQuickCreateResolveRef.current) {
@@ -1770,8 +1770,9 @@ export function App() {
       pendingQuickCreateResolveRef.current = null;
     }
 
-    const prioritized: string[] = [];
-    if (opts?.inTaskItem && overview) {
+    const explicitTypes = (opts?.typeIds ?? []).filter(Boolean);
+    const prioritized: string[] = [...explicitTypes];
+    if (explicitTypes.length === 0 && opts?.inTaskItem && overview) {
       const taskType = overview.types.find((t) => {
         const low = t.title.trim().toLowerCase();
         return low === "task" || low === "aufgabe" || low === "todo";
@@ -1781,7 +1782,7 @@ export function App() {
 
     return new Promise<Entity | null>((resolve) => {
       pendingQuickCreateResolveRef.current = resolve;
-      setNewDialogTypeIds([]);
+      setNewDialogTypeIds(explicitTypes.length === 1 ? explicitTypes : []);
       setNewDialogInitialTitle(title);
       setNewDialogPrioritizedTypeIds(prioritized);
       setNewDialogSubmitLabel(tx("Anlegen & verlinken", "Create & link"));

@@ -87,7 +87,7 @@ interface EntityViewProps {
   onDeleteAttachment: (attachmentId: string) => Promise<void>;
   onQuickCreateEntity: (
     title: string,
-    opts?: { inTaskItem?: boolean },
+    opts?: { inTaskItem?: boolean; typeIds?: string[] },
   ) => Promise<Entity | null>;
   onOpenJournalDay?: (dayKey: string) => void;
   onOpenJournalStream?: () => void;
@@ -500,6 +500,7 @@ export function EntityView({
   const totalLinksCount = outgoingLinks.length + backlinks.length;
 
   // Dynamic relation tabs for ALL objects (both outgoing 1:1 / 1:N and incoming reverse relations)
+  // Strictly respects each predicate's `showAsTab` flag so non-tab entity_ref fields don't clutter tabs.
   const objectRelationTabs = useMemo(() => {
     const out: {
       key: string;
@@ -510,6 +511,8 @@ export function EntityView({
       cardinalityLabel: string;
       items: { entity: EntityRefBadge; factId: string | null }[];
       selectableEntities: EntityListItem[];
+      createTypeIds: string[];
+      createTypeLabel: string | null;
     }[] = [];
 
     const entityById = new Map<string, EntityListItem>();
@@ -518,10 +521,10 @@ export function EntityView({
     for (const t of allTypes) typeById.set(t.id, t);
     const myTypeIds = new Set(types.map((t) => t.id));
 
-    // 1. Outgoing entity_ref relations on this object
+    // 1. Outgoing entity_ref relations on this object (only when `showAsTab` is enabled)
     for (const prop of properties) {
       const pred = prop.predicate;
-      if (pred.valueType !== "entity_ref") continue;
+      if (pred.valueType !== "entity_ref" || !pred.showAsTab) continue;
       const isMany = pred.cardinality === "many";
       const items: { entity: EntityRefBadge; factId: string | null }[] = [];
       const seenTargetIds = new Set<string>();
@@ -554,6 +557,8 @@ export function EntityView({
           : pred.targetTypeId
             ? [pred.targetTypeId]
             : [];
+      const primaryTargetType =
+        targetTypeIds.length === 1 ? typeById.get(targetTypeIds[0]) : undefined;
       const selectableEntities = allEntities.filter((cand) => {
         if (cand.id === entity.id) return false;
         if (isMany && seenTargetIds.has(cand.id)) return false;
@@ -572,16 +577,18 @@ export function EntityView({
         cardinalityLabel: isMany ? "1:N" : "1:1",
         items,
         selectableEntities,
+        createTypeIds: targetTypeIds,
+        createTypeLabel: primaryTargetType ? primaryTargetType.title : null,
       });
     }
 
-    // 2. Incoming structured fact relations pointing TO this object
+    // 2. Incoming structured fact relations pointing TO this object (only when `showAsTab` is enabled)
     const incomingByPred = new Map<
       string,
       { predicate: PredicateDef; items: { entity: EntityRefBadge; factId: string | null }[] }
     >();
     for (const bl of backlinks) {
-      if (bl.sourceKind !== "fact" || !bl.predicate) continue;
+      if (bl.sourceKind !== "fact" || !bl.predicate || !bl.predicate.showAsTab) continue;
       const pid = bl.predicate.id;
       let bucket = incomingByPred.get(pid);
       if (!bucket) {
@@ -616,6 +623,8 @@ export function EntityView({
             ? [pred.defaultForTypeId]
             : [];
       const primarySourceType = sourceTypeIds.length > 0 ? typeById.get(sourceTypeIds[0]) : undefined;
+      const singleSourceType =
+        sourceTypeIds.length === 1 ? typeById.get(sourceTypeIds[0]) : undefined;
       const label =
         pred.inverseLabel?.trim() ||
         (primarySourceType ? primarySourceType.title : pred.title);
@@ -638,11 +647,23 @@ export function EntityView({
         cardinalityLabel: "1:N",
         items,
         selectableEntities,
+        createTypeIds: sourceTypeIds,
+        createTypeLabel: singleSourceType ? singleSourceType.title : null,
       });
     }
 
     return out;
   }, [properties, backlinks, allPredicates, allEntities, allTypes, types, entity.id]);
+
+  // If the currently open relation tab gets hidden (e.g. showAsTab disabled), return safely to notes
+  useEffect(() => {
+    if (
+      (activeTab.startsWith("relout:") || activeTab.startsWith("relin:")) &&
+      !objectRelationTabs.some((t) => t.key === activeTab)
+    ) {
+      setActiveTab("notes");
+    }
+  }, [activeTab, objectRelationTabs]);
 
   const tabOrder: string[] = journalDayKey
     ? [
@@ -1681,6 +1702,57 @@ export function EntityView({
                       : tx("Verknüpfen", "Link")}
                   </span>
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busy}
+                  onClick={async () => {
+                    if (busy) return;
+                    const created = await onQuickCreateEntity("", {
+                      typeIds: relTab.createTypeIds,
+                    });
+                    if (!created) return;
+                    setRelBusyKey(relTab.key);
+                    try {
+                      if (relTab.direction === "out") {
+                        const prevFactId =
+                          isOutSingle && relTab.items[0]?.factId ? relTab.items[0].factId : undefined;
+                        await onRecordFact({
+                          subjectId: entity.id,
+                          predicateId: relTab.predicate.id,
+                          valueEntityId: created.id,
+                          supersedesFactId: prevFactId,
+                        });
+                      } else {
+                        await onRecordFact({
+                          subjectId: created.id,
+                          predicateId: relTab.predicate.id,
+                          valueEntityId: entity.id,
+                        });
+                      }
+                    } finally {
+                      setRelBusyKey(null);
+                    }
+                  }}
+                  title={
+                    relTab.createTypeLabel
+                      ? tx(
+                          `Neues Objekt vom Typ „${relTab.createTypeLabel}“ anlegen und direkt über „${relTab.label}“ verknüpfen`,
+                          `Create new "${relTab.createTypeLabel}" and link via "${relTab.label}"`,
+                        )
+                      : tx(
+                          `Neues Objekt anlegen und direkt über „${relTab.label}“ verknüpfen`,
+                          `Create new object and link via "${relTab.label}"`,
+                        )
+                  }
+                >
+                  <Plus size={14} />
+                  <span>
+                    {relTab.createTypeLabel
+                      ? tx(`Neu: ${relTab.createTypeLabel}`, `New: ${relTab.createTypeLabel}`)
+                      : tx("Neu anlegen", "Create new")}
+                  </span>
+                </button>
               </div>
 
               {relTab.items.length === 0 ? (
@@ -1982,8 +2054,21 @@ export function EntityView({
                           <div className="links-group-label">
                             <ArrowLeft size={13} />
                             <span>
-                              {grp.predicate.icon} {tx("Relation", "Relation")}:{" "}
-                              <strong>{grp.predicate.title}</strong> ({grp.items.length})
+                              {grp.predicate.inverseLabel?.trim() ? (
+                                <>
+                                  {grp.predicate.icon}{" "}
+                                  <strong>{grp.predicate.inverseLabel.trim()}</strong>{" "}
+                                  <span style={{ opacity: 0.7 }}>
+                                    (← {grp.predicate.title})
+                                  </span>{" "}
+                                  ({grp.items.length})
+                                </>
+                              ) : (
+                                <>
+                                  {grp.predicate.icon} {tx("Relation", "Relation")}:{" "}
+                                  <strong>{grp.predicate.title}</strong> ({grp.items.length})
+                                </>
+                              )}
                             </span>
                           </div>
                           <div className="backlinks-list">
@@ -2258,6 +2343,7 @@ export function EntityView({
               allTypes={allTypes}
               birthdayCalendar={birthdayCalendarControl}
               onRecordFact={onRecordFact}
+              onRetractFact={onRetractFact}
               onOpenDetail={(s) => setActivePredId(s.predicate.id)}
               onSelectEntity={onSelectEntity}
             />
@@ -2271,6 +2357,7 @@ export function EntityView({
                   allEntities={allEntities}
                   allTypes={allTypes}
                   onRecordFact={onRecordFact}
+                  onRetractFact={onRetractFact}
                   onOpenDetail={(s) => setActivePredId(s.predicate.id)}
                   onSelectEntity={onSelectEntity}
                 />

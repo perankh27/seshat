@@ -2134,6 +2134,38 @@ textarea {
   font-weight: 500;
 }
 
+.prop-multi-ref-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.prop-multi-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.12rem;
+}
+
+.prop-multi-ref-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 20px;
+  block-size: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.prop-multi-ref-remove:hover {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+
 @media (max-width: 820px) {
   .editor-toolbar {
     flex-wrap: nowrap;

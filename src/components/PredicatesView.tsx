@@ -124,6 +124,37 @@ export function PredicatesView({
                   </span>
                 )}
                 <span className="pill">{tx("Typ", "Type")}: {p.valueType}</span>
+                {p.valueType === "entity_ref" && (
+                  <span
+                    className="pill"
+                    title={
+                      p.cardinality === "many"
+                        ? tx("Mehrfachverknüpfung (1:N)", "Multi-link relation (1:N)")
+                        : tx("Einzelverweis (1:1 / N:1)", "Single-link relation (1:1 / N:1)")
+                    }
+                  >
+                    {p.cardinality === "many" ? "1:N" : "1:1"}
+                  </span>
+                )}
+                {p.valueType === "entity_ref" && p.inverseLabel?.trim() && (
+                  <span
+                    className="pill"
+                    title={tx("Inverses Label (Rückrichtung)", "Inverse label (reverse direction)")}
+                  >
+                    ← {p.inverseLabel.trim()}
+                  </span>
+                )}
+                {p.valueType === "entity_ref" && p.showAsTab && (
+                  <span
+                    className="pill pill-active"
+                    title={tx(
+                      "Wird als eigener Tab auf Quell- & Ziel-Objekten angezeigt",
+                      "Shown as dedicated tab on source & target objects",
+                    )}
+                  >
+                    📑 Tab
+                  </span>
+                )}
                 {p.unit && <span className="pill">{tx("Einheit", "Unit")}: {p.unit}</span>}
                 {defTypes.map((dt) => (
                   <span key={dt.id} className="pill">

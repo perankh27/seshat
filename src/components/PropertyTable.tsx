@@ -35,6 +35,7 @@ interface PropertyTableProps {
   allTypes?: EntityRefBadge[];
   birthdayCalendar?: BirthdayCalendarControl;
   onRecordFact: (input: RecordFactInput) => Promise<void>;
+  onRetractFact?: (factId: string) => Promise<void>;
   onOpenDetail: (summary: PropertySummary) => void;
   onSelectEntity?: (entityId: string) => void;
 }
@@ -46,6 +47,7 @@ interface PropertyTableRowProps {
   allTypes: EntityRefBadge[];
   birthdayCalendar?: BirthdayCalendarControl;
   onRecordFact: (input: RecordFactInput) => Promise<void>;
+  onRetractFact?: (factId: string) => Promise<void>;
   onOpenDetail: (summary: PropertySummary) => void;
   onSelectEntity?: (entityId: string) => void;
 }
@@ -72,6 +74,7 @@ function PropertyTableRow({
   allTypes,
   birthdayCalendar,
   onRecordFact,
+  onRetractFact,
   onOpenDetail,
   onSelectEntity,
 }: PropertyTableRowProps) {
@@ -86,6 +89,7 @@ function PropertyTableRow({
 
   const isNumeric = predicate.valueType === "number";
   const isEntityRef = predicate.valueType === "entity_ref";
+  const isMultiEntityRef = isEntityRef && predicate.cardinality === "many";
   const isBoolean = predicate.valueType === "boolean";
   const isDate = predicate.valueType === "date";
   const isComputed = Boolean(predicate.formula?.trim());
@@ -105,9 +109,21 @@ function PropertyTableRow({
   }, [editing]);
 
   const linkedEntity =
-    isEntityRef && latestFact?.valueEntityId
+    isEntityRef && !isMultiEntityRef && latestFact?.valueEntityId
       ? allEntities.find((e) => e.id === latestFact.valueEntityId) ?? null
       : null;
+
+  const linkedEntities: { entity: EntityListItem; factId: string }[] = [];
+  const linkedEntityIdSet = new Set<string>();
+  if (isMultiEntityRef) {
+    for (const f of summary.recentFacts) {
+      if (!f.valueEntityId || f.retractedAt || linkedEntityIdSet.has(f.valueEntityId)) continue;
+      const found = allEntities.find((e) => e.id === f.valueEntityId);
+      if (!found) continue;
+      linkedEntityIdSet.add(found.id);
+      linkedEntities.push({ entity: found, factId: f.id });
+    }
+  }
 
   const effectiveTargetTypeIds =
     predicate.targetTypeIds && predicate.targetTypeIds.length > 0
@@ -121,6 +137,7 @@ function PropertyTableRow({
 
   const selectableEntities = allEntities.filter((e) => {
     if (e.id === subjectId) return false;
+    if (isMultiEntityRef && linkedEntityIdSet.has(e.id)) return false;
     if (effectiveTargetTypeIds.length > 0) {
       return e.types.some((t) => effectiveTargetTypeIds.includes(t.id));
     }
@@ -128,7 +145,7 @@ function PropertyTableRow({
   });
 
   const startEditing = () => {
-    if ((isFixed || isSnapshot) && latestFact) {
+    if ((isFixed || isSnapshot) && !isMultiEntityRef && latestFact) {
       if (isNumeric && latestFact.valueNumber !== null) {
         setDraft(String(latestFact.valueNumber).replace(".", ","));
       } else if (isEntityRef && latestFact.valueEntityId) {
@@ -213,8 +230,9 @@ function PropertyTableRow({
   };
 
   let primaryDisplay = "";
-  const hasValue =
-    Boolean(latestFact) || (predicate.temporalMode === "cumulative" && todaySum !== null);
+  const hasValue = isMultiEntityRef
+    ? linkedEntities.length > 0
+    : Boolean(latestFact) || (predicate.temporalMode === "cumulative" && todaySum !== null);
 
   if (predicate.temporalMode === "cumulative" && todaySum !== null) {
     primaryDisplay = predicate.unit
@@ -265,6 +283,13 @@ function PropertyTableRow({
               title={tx(`Formel: ${predicate.formula}`, `Formula: ${predicate.formula}`)}
             >
               ƒx
+            </span>
+          ) : isMultiEntityRef ? (
+            <span
+              className="prop-table-mode-tag"
+              title={tx("Mehrfachverknüpfung (1:N)", "Multi-link relation (1:N)")}
+            >
+              1:N
             </span>
           ) : (
             !isFixed && (
@@ -398,8 +423,54 @@ function PropertyTableRow({
                   className="prop-table-empty-trigger"
                   onClick={startEditing}
                 >
-                  {isFixed ? tx("Wert festlegen…", "Set value…") : tx("+ Erfassen…", "+ Record…")}
+                  {isMultiEntityRef
+                    ? tx("+ Verknüpfen…", "+ Link…")
+                    : isFixed
+                      ? tx("Wert festlegen…", "Set value…")
+                      : tx("+ Erfassen…", "+ Record…")}
                 </button>
+              ) : isMultiEntityRef ? (
+                <div className="prop-multi-ref-list">
+                  {linkedEntities.map((item) => (
+                    <span key={item.factId} className="prop-multi-ref-chip">
+                      {onSelectEntity ? (
+                        <button
+                          type="button"
+                          className="prop-entity-link prop-table-entity-link"
+                          onClick={() => onSelectEntity(item.entity.id)}
+                          title={tx(`Zu ${item.entity.title} wechseln`, `Go to ${item.entity.title}`)}
+                        >
+                          <span>{item.entity.icon}</span>
+                          <span>{item.entity.title}</span>
+                        </button>
+                      ) : (
+                        <span className="prop-entity-link prop-table-entity-link">
+                          <span>{item.entity.icon}</span>
+                          <span>{item.entity.title}</span>
+                        </span>
+                      )}
+                      {onRetractFact && (
+                        <button
+                          type="button"
+                          className="prop-multi-ref-remove"
+                          onClick={() => {
+                            void onRetractFact(item.factId);
+                          }}
+                          title={tx(
+                            `Verknüpfung zu „${item.entity.title}“ lösen`,
+                            `Remove link to "${item.entity.title}"`,
+                          )}
+                          aria-label={tx(
+                            `Verknüpfung zu ${item.entity.title} lösen`,
+                            `Remove link to ${item.entity.title}`,
+                          )}
+                        >
+                          <X size={11} />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
               ) : linkedEntity && onSelectEntity ? (
                 <button
                   type="button"
@@ -449,7 +520,7 @@ function PropertyTableRow({
                   Ø {formatNumber(summary.avgValue)} {predicate.unit ?? ""}/{tx("Tag", "day")}
                 </span>
               )}
-              {predicate.temporalMode === "event" && totalCount > 1 && (
+              {predicate.temporalMode === "event" && !isMultiEntityRef && totalCount > 1 && (
                 <span className="prop-table-count-pill">{totalCount}×</span>
               )}
               {isSeries && sparkline.length > 0 && (
@@ -595,6 +666,7 @@ export function PropertyTable({
   allTypes = [],
   birthdayCalendar,
   onRecordFact,
+  onRetractFact,
   onOpenDetail,
   onSelectEntity,
 }: PropertyTableProps) {
@@ -628,6 +700,7 @@ export function PropertyTable({
               allTypes={allTypes}
               birthdayCalendar={birthdayCalendar}
               onRecordFact={onRecordFact}
+              onRetractFact={onRetractFact}
               onOpenDetail={onOpenDetail}
               onSelectEntity={onSelectEntity}
             />
