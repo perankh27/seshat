@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Download,
   ExternalLink,
+  ListChecks,
   Paperclip,
   Plus,
   RefreshCw,
@@ -22,6 +23,7 @@ import {
 import { api } from "../api";
 import { getIntlLocale, useI18n, type Locale } from "../i18n";
 import type {
+  Entity,
   EntityListItem,
   JournalNoteEntry,
   PredicateDef,
@@ -36,6 +38,7 @@ import {
   toLocalDayKey,
 } from "../utils/format";
 import { EntityPicker } from "./EntityPicker";
+import { JournalTasksPanel } from "./JournalTasksPanel";
 import { NextcloudTasksTab } from "./NextcloudTasksTab";
 import {
   extractDocPlainText,
@@ -45,6 +48,17 @@ import {
 } from "./ReadOnlyDocView";
 
 type ProtocolMode = "facts" | "week" | "month" | "year" | "tasks";
+type TasksSubTab = "journal" | "caldav";
+
+const TASKS_SUBTAB_STORAGE_KEY = "seshat_tasks_subtab";
+
+function loadTasksSubTab(): TasksSubTab {
+  try {
+    return localStorage.getItem(TASKS_SUBTAB_STORAGE_KEY) === "caldav" ? "caldav" : "journal";
+  } catch {
+    return "journal";
+  }
+}
 
 interface DailyTimelineProps {
   entries: TimelineEntry[];
@@ -57,6 +71,8 @@ interface DailyTimelineProps {
   onChangeFilter: (next: TimelineFilter) => void;
   onSelectEntity: (entityId: string) => void;
   onOpenJournalDay?: (dayKey: string) => void;
+  onEnsureJournalDay?: (dayKey: string) => Promise<Entity | null>;
+  onJournalDocsMutated?: (updatedEntities: Entity[]) => Promise<void>;
   onSyncJournalNextcloud?: () => Promise<void>;
   journalNextcloudSyncing?: boolean;
   journalNextcloudFeedback?: { ok: boolean; text: string } | null;
@@ -179,6 +195,8 @@ export function DailyTimeline({
   onChangeFilter,
   onSelectEntity,
   onOpenJournalDay,
+  onEnsureJournalDay,
+  onJournalDocsMutated,
   onSyncJournalNextcloud,
   journalNextcloudSyncing = false,
   journalNextcloudFeedback = null,
@@ -190,7 +208,18 @@ export function DailyTimeline({
   const monthNamesShort = locale === "en" ? MONTH_NAMES_SHORT_EN : MONTH_NAMES_SHORT_DE;
   const monthNamesLong = locale === "en" ? MONTH_NAMES_LONG_EN : MONTH_NAMES_LONG_DE;
   const [mode, setMode] = useState<ProtocolMode>(initialMode ?? "facts");
+  const [tasksSubTab, setTasksSubTab] = useState<TasksSubTab>(loadTasksSubTab);
+  const [journalTaskCount, setJournalTaskCount] = useState<number | null>(null);
   const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
+
+  const handleSetTasksSubTab = (next: TasksSubTab) => {
+    setTasksSubTab(next);
+    try {
+      localStorage.setItem(TASKS_SUBTAB_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     if (initialMode && initialModeTick > 0) {
@@ -314,10 +343,15 @@ export function DailyTimeline({
                   "Alle bitemporalen Facts quer über alle Objekte — sortiert nach Beobachtungszeitpunkt.",
                   "All bitemporal facts across all objects — sorted by observation time.",
                 )
-              : tx(
-                  "Alle Journal-Notizen des gewählten Zeitraums kompakt untereinander (reine Leseansicht ohne Anhänge & Eigenschaften).",
-                  "All journal notes for the selected period in one clean reader view.",
-                )}
+              : mode === "tasks"
+                ? tx(
+                    "Offene Aufgaben aus deinen Tagesjournalen der letzten Tage bündeln, abhaken oder per Mehrfachauswahl verschieben.",
+                    "Review open tasks from recent daily journals, check them off, or bulk-move them to another day.",
+                  )
+                : tx(
+                    "Alle Journal-Notizen des gewählten Zeitraums kompakt untereinander (reine Leseansicht ohne Anhänge & Eigenschaften).",
+                    "All journal notes for the selected period in one clean reader view.",
+                  )}
           </p>
         </div>
         <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
@@ -456,12 +490,61 @@ export function DailyTimeline({
       </div>
 
       {mode === "tasks" ? (
-        <NextcloudTasksTab
-          dailyRefreshTick={dailyRefreshTick}
-          onSelectEntity={onSelectEntity}
-          onSyncJournalNextcloud={onSyncJournalNextcloud}
-          journalNextcloudSyncing={journalNextcloudSyncing}
-        />
+        <div className="jt-tasks-container">
+          {onEnsureJournalDay && (
+            <div
+              className="jt-tasks-subtabs"
+              role="tablist"
+              aria-label={tx("Aufgaben-Quelle wählen", "Choose task source")}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tasksSubTab === "journal"}
+                className="jt-tasks-subtab"
+                data-active={tasksSubTab === "journal"}
+                onClick={() => handleSetTasksSubTab("journal")}
+              >
+                <ListChecks size={14} />
+                <span>{tx("Journal-Aufgaben", "Journal tasks")}</span>
+                {journalTaskCount !== null && (
+                  <span className="entity-tab-count">{journalTaskCount}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tasksSubTab === "caldav"}
+                className="jt-tasks-subtab"
+                data-active={tasksSubTab === "caldav"}
+                onClick={() => handleSetTasksSubTab("caldav")}
+              >
+                <CheckSquare size={14} />
+                <span>{tx("Kalender / Nextcloud", "Calendar / Nextcloud")}</span>
+              </button>
+            </div>
+          )}
+
+          {tasksSubTab === "journal" && onEnsureJournalDay ? (
+            <JournalTasksPanel
+              variant="page"
+              allEntities={entities}
+              dailyRefreshTick={dailyRefreshTick}
+              onEnsureJournalDay={onEnsureJournalDay}
+              onOpenJournalDay={onOpenJournalDay}
+              onSelectEntity={onSelectEntity}
+              onJournalDocsMutated={onJournalDocsMutated}
+              onCountChange={setJournalTaskCount}
+            />
+          ) : (
+            <NextcloudTasksTab
+              dailyRefreshTick={dailyRefreshTick}
+              onSelectEntity={onSelectEntity}
+              onSyncJournalNextcloud={onSyncJournalNextcloud}
+              journalNextcloudSyncing={journalNextcloudSyncing}
+            />
+          )}
+        </div>
       ) : mode === "facts" ? (
         <>
           {/* Filter Bar */}

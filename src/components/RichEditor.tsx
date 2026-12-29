@@ -44,7 +44,9 @@ import {
   ListChecks,
   ListOrdered,
   Loader2,
+  Lock,
   Minus,
+  Pencil,
   Pilcrow,
   Plus,
   Quote,
@@ -380,6 +382,8 @@ export function RichEditor({
   const [quickEmbedError, setQuickEmbedError] = useState<string | null>(null);
   const quickEmbedInputRef = useRef<HTMLInputElement | null>(null);
   const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [multiSelectLockedHint, setMultiSelectLockedHint] = useState(false);
+  const multiSelectHintTimerRef = useRef<number | null>(null);
   const [selectedUnits, setSelectedUnits] = useState<number[]>([]);
   const lastSelectedUnitRef = useRef<number | null>(null);
   const [movingBlocksBusy, setMovingBlocksBusy] = useState(false);
@@ -1326,19 +1330,46 @@ export function RichEditor({
     };
   }, [editor, multiSelectMode, selectedUnits]);
 
-  // Escape key exits multi-block selection mode cleanly
+  // Escape key exits multi-block selection mode cleanly; typing keys pulse the locked-mode banner
   useEffect(() => {
-    if (!multiSelectMode) return;
+    if (!multiSelectMode) {
+      setMultiSelectLockedHint(false);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         setMultiSelectMode(false);
         setSelectedUnits([]);
         lastSelectedUnitRef.current = null;
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const isFormInput =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT");
+      if (isFormInput || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key.length === 1 || e.key === "Backspace" || e.key === "Delete" || e.key === "Enter") {
+        setMultiSelectLockedHint(true);
+        if (multiSelectHintTimerRef.current !== null) {
+          window.clearTimeout(multiSelectHintTimerRef.current);
+        }
+        multiSelectHintTimerRef.current = window.setTimeout(() => {
+          setMultiSelectLockedHint(false);
+          multiSelectHintTimerRef.current = null;
+        }, 2600);
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (multiSelectHintTimerRef.current !== null) {
+        window.clearTimeout(multiSelectHintTimerRef.current);
+        multiSelectHintTimerRef.current = null;
+      }
+    };
   }, [multiSelectMode]);
 
   const enterMultiSelectMode = (initialIdx?: number) => {
@@ -2573,6 +2604,7 @@ export function RichEditor({
     <div
       ref={cardRef}
       className={className ? `editor-card ${className}` : "editor-card"}
+      data-multiselect={multiSelectMode ? "true" : "false"}
       style={{ position: "relative" }}
     >
       <input
@@ -2587,6 +2619,7 @@ export function RichEditor({
       />
 
       <div className="editor-sticky-head">
+      {!multiSelectMode && (
       <div className="editor-toolbar">
         <button
           type="button"
@@ -2993,6 +3026,7 @@ export function RichEditor({
                 : tx("Gespeichert", "Saved")}
         </span>
       </div>
+      )}
 
       {findOpen && (
         <div className="note-find-bar" role="search" aria-label={tx("In dieser Notiz suchen", "Find in this note")}>
@@ -3334,14 +3368,33 @@ export function RichEditor({
       {multiSelectMode && (
         <div
           className="editor-multiselect-bar"
+          data-locked-pulse={multiSelectLockedHint ? "true" : "false"}
           role="toolbar"
-          aria-label={tx("Mehrfachauswahl von Blöcken", "Multi-block selection")}
+          aria-label={tx("Mehrfachauswahl von Blöcken — Bearbeitung pausiert", "Multi-block selection — editing paused")}
         >
+          <div className="editor-multiselect-mode-strip">
+            <span className="editor-multiselect-mode-badge">
+              <Lock size={12} />
+              <span>{tx("Blockauswahl aktiv", "Block selection active")}</span>
+            </span>
+            <span className="editor-multiselect-mode-note">
+              {multiSelectLockedHint
+                ? tx(
+                    "Tippen ist im Auswahlmodus gesperrt — drücke Esc oder „Weiter bearbeiten“.",
+                    "Typing is paused in selection mode — press Esc or 'Resume editing'.",
+                  )
+                : tx(
+                    "Textbearbeitung pausiert · Blöcke antippen zum Markieren (Shift+Klick für Bereich)",
+                    "Editing paused · Tap blocks to select (Shift+click for range)",
+                  )}
+            </span>
+          </div>
+
           <div className="editor-multiselect-top">
             <span className="editor-multiselect-count">
               <ListChecks size={14} />
               {selectedUnits.length === 0
-                ? tx("Tippe Blöcke an zum Markieren", "Tap blocks to select")
+                ? tx("Noch kein Block markiert", "No blocks selected yet")
                 : selectedUnits.length === 1
                   ? tx("1 Block ausgewählt", "1 block selected")
                   : tx(`${selectedUnits.length} Blöcke ausgewählt`, `${selectedUnits.length} blocks selected`)}
@@ -3387,8 +3440,10 @@ export function RichEditor({
                 type="button"
                 className="btn btn-sm btn-primary"
                 onClick={exitMultiSelectMode}
+                title={tx("Blockauswahl beenden und wieder normal tippen (Esc)", "Exit block selection and resume editing (Esc)")}
               >
-                {tx("Fertig", "Done")}
+                <Pencil size={13} />
+                <span>{tx("Weiter bearbeiten (Esc)", "Resume editing (Esc)")}</span>
               </button>
             </div>
           </div>

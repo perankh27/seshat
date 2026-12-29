@@ -1246,6 +1246,28 @@ export function App() {
     [ensureJournalDay, loadWorkspace, loadSyncStatus, scheduleAutoSync, nav, splitNav],
   );
 
+  const handleJournalDocsMutated = useCallback(
+    async (updatedEntities: Entity[]) => {
+      if (updatedEntities.length === 0) return;
+      const updatedIds = new Set(updatedEntities.map((u) => u.id));
+      const refreshTasks: Promise<unknown>[] = [loadWorkspace(false), loadSyncStatus()];
+      if (nav.view === "entity" && updatedIds.has(nav.entityId)) {
+        refreshTasks.push(
+          api.getEntityDetail(nav.entityId).then((d) => setEntityDetail(d)),
+        );
+      }
+      if (splitNav?.view === "entity" && updatedIds.has(splitNav.entityId)) {
+        refreshTasks.push(
+          api.getEntityDetail(splitNav.entityId).then((d) => setSplitEntityDetail(d)),
+        );
+      }
+      await Promise.all(refreshTasks);
+      setDailyRefreshTick((t) => t + 1);
+      scheduleAutoSync();
+    },
+    [loadWorkspace, loadSyncStatus, scheduleAutoSync, nav, splitNav],
+  );
+
   const openJournalForDay = useCallback(
     async (dayKey: string) => {
       const ov = overview ?? (await api.getWorkspaceOverview());
@@ -2322,6 +2344,8 @@ export function App() {
               scheduleAutoSync();
             }}
             onMoveBlocksToJournalDay={handleMoveBlocksToJournalDay}
+            onEnsureJournalDay={ensureJournalDay}
+            onJournalDocsMutated={handleJournalDocsMutated}
             onOpenQuickCaptureForEntity={(prefill, onCommit) => {
               inlineCommitCallbackRef.current = onCommit ?? null;
               setQuickPrefill(prefill);
@@ -2356,6 +2380,8 @@ export function App() {
               onOpenJournalDay={(dayKey) => {
                 openJournalForDay(dayKey).catch(() => {});
               }}
+              onEnsureJournalDay={ensureJournalDay}
+              onJournalDocsMutated={handleJournalDocsMutated}
               onSyncJournalNextcloud={handleSyncJournalNextcloud}
               journalNextcloudSyncing={journalNextcloudSyncing}
               journalNextcloudFeedback={journalNextcloudFeedback}
@@ -2603,6 +2629,8 @@ export function App() {
                       scheduleAutoSync();
                     }}
                     onMoveBlocksToJournalDay={handleMoveBlocksToJournalDay}
+                    onEnsureJournalDay={ensureJournalDay}
+                    onJournalDocsMutated={handleJournalDocsMutated}
                     onOpenQuickCaptureForEntity={(prefill, onCommit) => {
                       inlineCommitCallbackRef.current = onCommit ?? null;
                       setQuickPrefill(prefill);
@@ -2638,6 +2666,8 @@ export function App() {
                         })
                         .catch(() => {});
                     }}
+                    onEnsureJournalDay={ensureJournalDay}
+                    onJournalDocsMutated={handleJournalDocsMutated}
                     onSyncJournalNextcloud={handleSyncJournalNextcloud}
                     journalNextcloudSyncing={journalNextcloudSyncing}
                     journalNextcloudFeedback={journalNextcloudFeedback}

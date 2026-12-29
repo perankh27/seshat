@@ -66,6 +66,7 @@ import { RichEditor } from "./RichEditor";
 import { ConflictResolveDialog } from "./ConflictResolveDialog";
 import { EntityContactSyncDialog } from "./EntityContactSyncDialog";
 import { JournalPhotosStrip } from "./JournalPhotosStrip";
+import { JournalTasksPanel } from "./JournalTasksPanel";
 import { NoteHistoryDialog } from "./NoteHistoryDialog";
 import { TimeSeriesDialog } from "./TimeSeriesDialog";
 
@@ -112,6 +113,8 @@ interface EntityViewProps {
     blocks: Record<string, unknown>[],
     sourceEntityId: string,
   ) => Promise<Entity | null>;
+  onEnsureJournalDay?: (dayKey: string) => Promise<Entity | null>;
+  onJournalDocsMutated?: (updatedEntities: Entity[]) => Promise<void>;
 }
 
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -184,6 +187,8 @@ export function EntityView({
   onWorkspaceMutated,
   onEmbeddedObjectRelocated,
   onMoveBlocksToJournalDay,
+  onEnsureJournalDay,
+  onJournalDocsMutated,
 }: EntityViewProps) {
   const { locale, tx } = useI18n();
   const { entity, types, properties, recentEvents, backlinks, outgoingLinks, attachments, conflict } = detail;
@@ -1917,6 +1922,28 @@ export function EntityView({
                 </button>
               </div>
             </div>
+          )}
+
+          {journalDayKey && onEnsureJournalDay && (
+            <JournalTasksPanel
+              variant="banner"
+              contextDayKey={journalDayKey}
+              allEntities={allEntities}
+              dailyRefreshTick={dailyRefreshTick}
+              onEnsureJournalDay={onEnsureJournalDay}
+              onOpenJournalDay={onOpenJournalDay}
+              onSelectEntity={onSelectEntity}
+              onBeforeMutate={async () => {
+                await flushSaveRef.current?.();
+              }}
+              onJournalDocsMutated={async (updatedEntities) => {
+                const updatedCurrent = updatedEntities.find((u) => u.id === entity.id);
+                if (updatedCurrent) {
+                  setDocOverride({ tick: Date.now(), docJson: updatedCurrent.docJson });
+                }
+                await onJournalDocsMutated?.(updatedEntities);
+              }}
+            />
           )}
 
           {journalDayKey && (
