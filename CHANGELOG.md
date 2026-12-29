@@ -4,6 +4,13 @@ Alle wesentlichen Änderungen an **Seshat** werden in dieser Datei dokumentiert.
 
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) und [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-29
+
+### Hinzugefügt
+- **1-Klick-Button „💬 Kommunikation protokollieren“ auf allen Kontakt-Objekten:** Auf allen als Kontakt-Typ markierten Objekten (`Person`, `Firma`, `Arzt`, …) öffnet ein Klick direkt den Erstellen-Dialog mit Typ `💬 Kommunikation`, vorbelegtem `Kontakt` sowie heutigem `Datum`, `Jahr` und `Monat` (ideal für Anrufe, reinkopierte Chats, E-Mail-Auszüge oder Besuche).
+- **Kompakter 1-Zeilen-Sticky-Header im Tagesjournal (Desktop & Smartphone):** Datum (direkt als klickbarer Date-Picker), `‹` / `›`-Navigation mit Tooltips, `Heute`-Anker und das gebündelte `⋯`-Aktionsmenü (*Fließ-Journal*, *Morgen vorplanen*, *Mit Kalender abgleichen*, *Typ ändern*, *Export/Archiv/Löschen*) sitzen jetzt in einer einzigen schlanken, beim Scrollen immer sichtbaren Zeile.
+- **Eigener `📷 Fotos`-Tab (Immich) & On-Demand-Tab `☑ Offen`:** Die Immich-Fotoleiste wandert als eigenes Lazy-Grid (inkl. Lightbox & 1-Klick-Einfügen) in den Tab `📷 Fotos (N)` und die offenen Aufgaben aus vorherigen Tagen in den On-Demand-Tab `☑ Offen (N)` — für über 340 px mehr Fokus-Fläche direkt über der Notiz.
+
 ## [0.5.0] - 2026-12-29
 
 ### Hinzugefügt
