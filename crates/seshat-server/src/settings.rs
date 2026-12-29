@@ -80,6 +80,42 @@ pub struct StoredWorkspaceModelSettings {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StoredTranscriptionSettings {
+    #[serde(default)]
+    pub whisper_url: String,
+    #[serde(default)]
+    pub whisper_model: String,
+    #[serde(default)]
+    pub whisper_api_key: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub allow_cloud_fallback: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredImapSettings {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub processed_folder: String,
+    #[serde(default)]
+    pub mark_as_read: Option<bool>,
+    #[serde(default)]
+    pub max_per_sync: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StoredServerSettings {
     #[serde(default)]
     pub ai: StoredAiSettings,
@@ -91,6 +127,10 @@ pub struct StoredServerSettings {
     pub immich: StoredImmichSettings,
     #[serde(default)]
     pub workspace_model: StoredWorkspaceModelSettings,
+    #[serde(default)]
+    pub transcription: StoredTranscriptionSettings,
+    #[serde(default)]
+    pub imap: StoredImapSettings,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -149,12 +189,41 @@ pub struct UpdateWorkspaceModelSettingsInput {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateTranscriptionSettingsInput {
+    pub whisper_url: Option<String>,
+    pub whisper_model: Option<String>,
+    pub whisper_api_key: Option<String>,
+    #[serde(default)]
+    pub clear_whisper_api_key: bool,
+    pub language: Option<String>,
+    pub allow_cloud_fallback: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateImapSettingsInput {
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    #[serde(default)]
+    pub clear_password: bool,
+    pub folder: Option<String>,
+    pub processed_folder: Option<String>,
+    pub mark_as_read: Option<bool>,
+    pub max_per_sync: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateServerSettingsInput {
     pub ai: Option<UpdateAiSettingsInput>,
     pub sensitive_ai: Option<UpdateAiSettingsInput>,
     pub caldav: Option<UpdateCaldavSettingsInput>,
     pub immich: Option<UpdateImmichSettingsInput>,
     pub workspace_model: Option<UpdateWorkspaceModelSettingsInput>,
+    pub transcription: Option<UpdateTranscriptionSettingsInput>,
+    pub imap: Option<UpdateImapSettingsInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,6 +276,33 @@ pub struct PublicImmichSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PublicTranscriptionSettings {
+    pub whisper_url: String,
+    pub whisper_model: String,
+    pub has_whisper_api_key: bool,
+    pub language: String,
+    pub allow_cloud_fallback: bool,
+    pub configured: bool,
+    pub source: String, // "ui" | "env" | "none"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicImapSettings {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub has_password: bool,
+    pub folder: String,
+    pub processed_folder: String,
+    pub mark_as_read: bool,
+    pub max_per_sync: usize,
+    pub configured: bool,
+    pub source: String, // "ui" | "env" | "none"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PublicServerSettings {
     pub ai: PublicAiSettings,
     pub sensitive_ai: PublicAiSettings,
@@ -214,6 +310,8 @@ pub struct PublicServerSettings {
     pub immich: PublicImmichSettings,
     #[serde(default)]
     pub workspace_model: StoredWorkspaceModelSettings,
+    pub transcription: PublicTranscriptionSettings,
+    pub imap: PublicImapSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -383,6 +481,61 @@ pub fn apply_update(current: &mut StoredServerSettings, input: UpdateServerSetti
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
+        }
+    }
+
+    if let Some(tr) = input.transcription {
+        if let Some(u) = tr.whisper_url {
+            current.transcription.whisper_url = u.trim().trim_end_matches('/').to_string();
+        }
+        if let Some(m) = tr.whisper_model {
+            current.transcription.whisper_model = m.trim().to_string();
+        }
+        if tr.clear_whisper_api_key {
+            current.transcription.whisper_api_key.clear();
+        } else if let Some(k) = tr.whisper_api_key {
+            let trimmed = k.trim();
+            if !trimmed.is_empty() {
+                current.transcription.whisper_api_key = trimmed.to_string();
+            }
+        }
+        if let Some(l) = tr.language {
+            current.transcription.language = l.trim().to_string();
+        }
+        if let Some(allow) = tr.allow_cloud_fallback {
+            current.transcription.allow_cloud_fallback = Some(allow);
+        }
+    }
+
+    if let Some(im) = input.imap {
+        if let Some(h) = im.host {
+            current.imap.host = h.trim().to_string();
+        }
+        if let Some(p) = im.port {
+            current.imap.port = Some(if p == 0 { 993 } else { p });
+        }
+        if let Some(u) = im.username {
+            current.imap.username = u.trim().to_string();
+        }
+        if im.clear_password {
+            current.imap.password.clear();
+        } else if let Some(pw) = im.password {
+            let trimmed = pw.trim();
+            if !trimmed.is_empty() {
+                current.imap.password = trimmed.to_string();
+            }
+        }
+        if let Some(f) = im.folder {
+            current.imap.folder = f.trim().to_string();
+        }
+        if let Some(pf) = im.processed_folder {
+            current.imap.processed_folder = pf.trim().to_string();
+        }
+        if let Some(mr) = im.mark_as_read {
+            current.imap.mark_as_read = Some(mr);
+        }
+        if let Some(max) = im.max_per_sync {
+            current.imap.max_per_sync = Some(max.clamp(1, 200));
         }
     }
 }

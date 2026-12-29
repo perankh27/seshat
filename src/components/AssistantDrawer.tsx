@@ -7,6 +7,8 @@ import {
 } from "react";
 import {
   AlertCircle,
+  BookmarkPlus,
+  Check,
   ExternalLink,
   Loader2,
   Lock,
@@ -225,6 +227,8 @@ export function AssistantDrawer({
   const [input, setInput] = useState("");
   const [useContext, setUseContext] = useState(true);
   const [sending, setSending] = useState(false);
+  const [savingChat, setSavingChat] = useState(false);
+  const [savedChatEntity, setSavedChatEntity] = useState<{ id: string; title: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const messages = sensitiveMode ? sensitiveMessages : standardMessages;
@@ -344,6 +348,136 @@ export function AssistantDrawer({
     }
   };
 
+  const handleSaveChatAsObject = async () => {
+    if (savingChat || messages.length === 0) return;
+    setSavingChat(true);
+    setError(null);
+    setSavedChatEntity(null);
+    try {
+      const overview = await api.getWorkspaceOverview();
+      let chatType = overview.types.find((t) => {
+        const lower = t.title.trim().toLowerCase();
+        return lower === "ki-chat" || lower === "ai-chat";
+      });
+      if (!chatType) {
+        const createdType = await api.createEntity({
+          kind: "type",
+          title: "KI-Chat",
+          icon: "🤖",
+        });
+        chatType = {
+          id: createdType.id,
+          title: createdType.title,
+          icon: createdType.icon,
+          color: createdType.color,
+        };
+      }
+
+      const firstUserMsg = messages.find((m) => m.role === "user");
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const snippet = (firstUserMsg?.text || tx("Unterhaltung", "Conversation"))
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 68);
+      const title = `${todayIso} · ${snippet || "KI-Chat"}`;
+
+      const modelLabel = sensitiveMode
+        ? `${status?.sensitiveProvider || "ollama"} · ${status?.sensitiveModel || "lokal"}`
+        : status?.model || "Seshat Assistent";
+
+      const blocks: Array<Record<string, unknown>> = [
+        {
+          type: "blockquote",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "text",
+                  text: `${tx("Seshat KI-Chat archiviert", "Seshat AI chat archived")} · ${modelLabel}${
+                    sensitiveMode ? ` · ${tx("Sensible Daten (Privat)", "Sensitive Data (Private)")}` : ""
+                  }`,
+                },
+              ],
+            },
+          ],
+        },
+      ];
+
+      for (const msg of messages) {
+        blocks.push({
+          type: "heading",
+          attrs: { level: 2 },
+          content: [
+            {
+              type: "text",
+              text: msg.role === "user" ? tx("🧑 Frage", "🧑 Question") : tx("🤖 Antwort", "🤖 Answer"),
+            },
+          ],
+        });
+        const paras = msg.text.replace(/\r\n/g, "\n").split(/\n{2,}/);
+        for (const p of paras) {
+          const trimmed = p.trim();
+          if (!trimmed) continue;
+          blocks.push({
+            type: "paragraph",
+            content: [{ type: "text", text: trimmed }],
+          });
+        }
+      }
+
+      const created = await api.createEntity({
+        kind: "object",
+        title,
+        icon: chatType.icon || "🤖",
+        typeIds: [chatType.id],
+        docJson: { type: "doc", content: blocks },
+      });
+
+      // Set Datum, Jahr, Monat, and Sensible Daten (if sensitiveMode) when predicates exist
+      const preds = overview.predicates;
+      const now = new Date();
+      const monthNamesDe = [
+        "Januar", "Februar", "März", "April", "Mai", "Juni",
+        "Juli", "August", "September", "Oktober", "November", "Dezember",
+      ];
+      const findPred = (names: string[]) =>
+        preds.find((p) => names.includes(p.title.trim().toLowerCase()));
+
+      const datePred = findPred(["datum", "date"]);
+      if (datePred) {
+        await api.recordFact({ subjectId: created.id, predicateId: datePred.id, valueText: todayIso }).catch(() => {});
+      }
+      const yearPred = findPred(["jahr", "year"]);
+      if (yearPred) {
+        await api.recordFact({ subjectId: created.id, predicateId: yearPred.id, valueText: String(now.getFullYear()) }).catch(() => {});
+      }
+      const monthPred = findPred(["monat", "month"]);
+      if (monthPred) {
+        await api
+          .recordFact({
+            subjectId: created.id,
+            predicateId: monthPred.id,
+            valueText: monthNamesDe[now.getMonth()] || String(now.getMonth() + 1),
+          })
+          .catch(() => {});
+      }
+      if (sensitiveMode) {
+        const sensPred = preds.find((p) => p.id === "pred_sensitive" || p.title.trim().toLowerCase() === "sensible daten");
+        if (sensPred) {
+          await api.recordFact({ subjectId: created.id, predicateId: sensPred.id, valueBool: true }).catch(() => {});
+        }
+      }
+
+      await onWorkspaceMutated();
+      setSavedChatEntity({ id: created.id, title: created.title });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingChat(false);
+    }
+  };
+
   return (
     <div className="assistant-backdrop" onPointerDown={onClose}>
       <aside
@@ -377,18 +511,31 @@ export function AssistantDrawer({
 
           <div className="assistant-header-actions">
             {messages.length > 0 && (
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => {
-                  setMessages([]);
-                  setError(null);
-                }}
-                title={tx("Neuer Chat", "New chat")}
-                aria-label={tx("Neuer Chat", "New chat")}
-              >
-                <RotateCcw size={15} />
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  disabled={savingChat || sending}
+                  onClick={() => handleSaveChatAsObject().catch(() => {})}
+                  title={tx("Chat als KI-Chat-Objekt archivieren", "Archive chat as AI-Chat object")}
+                  aria-label={tx("Chat als Objekt speichern", "Save chat as object")}
+                >
+                  {savingChat ? <Loader2 size={15} className="spin" /> : <BookmarkPlus size={15} />}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => {
+                    setMessages([]);
+                    setError(null);
+                    setSavedChatEntity(null);
+                  }}
+                  title={tx("Neuer Chat", "New chat")}
+                  aria-label={tx("Neuer Chat", "New chat")}
+                >
+                  <RotateCcw size={15} />
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -644,6 +791,31 @@ export function AssistantDrawer({
                 <Loader2 size={15} className="spin" />
                 <span>{tx("Denkt nach & nutzt Seshat-Tools…", "Thinking & using Seshat tools…")}</span>
               </div>
+            </div>
+          )}
+
+          {savedChatEntity && (
+            <div
+              className="bday-cal-feedback"
+              role="status"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "0.5rem",
+              }}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
+                <Check size={14} />
+                <span>{tx("Chat archiviert:", "Chat archived:")} {savedChatEntity.title}</span>
+              </span>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => handleJumpEntity(savedChatEntity.id)}
+              >
+                {tx("Öffnen →", "Open →")}
+              </button>
             </div>
           )}
 

@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertCircle,
+  AudioLines,
   Calendar,
   Camera,
   Check,
   Layers,
   Loader2,
   Lock,
+  Mail,
   PlugZap,
   RefreshCw,
   Sparkles,
@@ -24,7 +26,7 @@ import type {
 import { resolveWorkspaceModel, saveCachedWorkspaceModel } from "../utils/workspaceModel";
 import { ModalDialog } from "./ModalDialog";
 
-export type SettingsTab = "ai" | "sensitive_ai" | "caldav" | "immich" | "model";
+export type SettingsTab = "ai" | "sensitive_ai" | "caldav" | "immich" | "transcription" | "imap" | "model";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -146,7 +148,9 @@ export function SettingsDialog({
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? "ai");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState<"ai" | "sensitive_ai" | "caldav" | "immich" | null>(null);
+  const [testing, setTesting] = useState<
+    "ai" | "sensitive_ai" | "caldav" | "immich" | "transcription" | "imap" | null
+  >(null);
   const [error, setError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<IntegrationTestResult | null>(null);
@@ -206,6 +210,25 @@ export function SettingsDialog({
   const [wmCommTypeId, setWmCommTypeId] = useState("");
   const [wmContactTypeIds, setWmContactTypeIds] = useState<string[]>([]);
   const [wmJournalTabTypeIds, setWmJournalTabTypeIds] = useState<string[]>([]);
+
+  // Audio Transcription (Whisper) fields
+  const [trWhisperUrl, setTrWhisperUrl] = useState("");
+  const [trWhisperModel, setTrWhisperModel] = useState("whisper-1");
+  const [trWhisperApiKey, setTrWhisperApiKey] = useState("");
+  const [clearTrKey, setClearTrKey] = useState(false);
+  const [trLanguage, setTrLanguage] = useState("de");
+  const [trAllowCloud, setTrAllowCloud] = useState(true);
+
+  // Selective IMAP E-Mail fields
+  const [imapHost, setImapHost] = useState("");
+  const [imapPort, setImapPort] = useState("993");
+  const [imapUsername, setImapUsername] = useState("");
+  const [imapPassword, setImapPassword] = useState("");
+  const [clearImapPassword, setClearImapPassword] = useState(false);
+  const [imapFolder, setImapFolder] = useState("Seshat");
+  const [imapProcessedFolder, setImapProcessedFolder] = useState("");
+  const [imapMarkAsRead, setImapMarkAsRead] = useState(true);
+  const [imapMaxPerSync, setImapMaxPerSync] = useState("25");
 
   const hydrateFromServer = (data: PublicServerSettings) => {
     setLoaded(data);
@@ -273,6 +296,34 @@ export function SettingsDialog({
     setImmichApiKey("");
     setClearImmichKey(false);
 
+    const nextTrUrl = data.transcription?.whisperUrl || "";
+    const nextTrModel = data.transcription?.whisperModel || "whisper-1";
+    const nextTrLang = data.transcription?.language || "de";
+    const nextTrCloud = data.transcription?.allowCloudFallback ?? true;
+    setTrWhisperUrl(nextTrUrl);
+    setTrWhisperModel(nextTrModel);
+    setTrWhisperApiKey("");
+    setClearTrKey(false);
+    setTrLanguage(nextTrLang);
+    setTrAllowCloud(nextTrCloud);
+
+    const nextImapHost = data.imap?.host || "";
+    const nextImapPort = String(data.imap?.port || 993);
+    const nextImapUser = data.imap?.username || "";
+    const nextImapFolder = data.imap?.folder || "Seshat";
+    const nextImapProc = data.imap?.processedFolder || "";
+    const nextImapMarkRead = data.imap?.markAsRead ?? true;
+    const nextImapMax = String(data.imap?.maxPerSync || 25);
+    setImapHost(nextImapHost);
+    setImapPort(nextImapPort);
+    setImapUsername(nextImapUser);
+    setImapPassword("");
+    setClearImapPassword(false);
+    setImapFolder(nextImapFolder);
+    setImapProcessedFolder(nextImapProc);
+    setImapMarkAsRead(nextImapMarkRead);
+    setImapMaxPerSync(nextImapMax);
+
     const resolvedModel = resolveWorkspaceModel(types, data.workspaceModel ?? null);
     setWmJournalTypeId(resolvedModel.journalTypeId);
     setWmCommTypeId(resolvedModel.communicationTypeId);
@@ -324,6 +375,21 @@ export function SettingsDialog({
         wmCommTypeId: resolvedModel.communicationTypeId,
         wmContactTypeIds: [...resolvedModel.contactTypeIds].sort(),
         wmJournalTabTypeIds: [...resolvedModel.journalTabTypeIds].sort(),
+        trWhisperUrl: nextTrUrl.trim(),
+        trWhisperModel: nextTrModel.trim(),
+        trWhisperApiKey: "",
+        clearTrKey: false,
+        trLanguage: nextTrLang.trim(),
+        trAllowCloud: nextTrCloud,
+        imapHost: nextImapHost.trim(),
+        imapPort: nextImapPort.trim(),
+        imapUsername: nextImapUser.trim(),
+        imapPassword: "",
+        clearImapPassword: false,
+        imapFolder: nextImapFolder.trim(),
+        imapProcessedFolder: nextImapProc.trim(),
+        imapMarkAsRead: nextImapMarkRead,
+        imapMaxPerSync: nextImapMax.trim(),
       }),
     );
   };
@@ -389,6 +455,21 @@ export function SettingsDialog({
     wmCommTypeId,
     wmContactTypeIds: [...wmContactTypeIds].sort(),
     wmJournalTabTypeIds: [...wmJournalTabTypeIds].sort(),
+    trWhisperUrl: trWhisperUrl.trim(),
+    trWhisperModel: trWhisperModel.trim(),
+    trWhisperApiKey: trWhisperApiKey.trim(),
+    clearTrKey,
+    trLanguage: trLanguage.trim(),
+    trAllowCloud,
+    imapHost: imapHost.trim(),
+    imapPort: imapPort.trim(),
+    imapUsername: imapUsername.trim(),
+    imapPassword: imapPassword.trim(),
+    clearImapPassword,
+    imapFolder: imapFolder.trim(),
+    imapProcessedFolder: imapProcessedFolder.trim(),
+    imapMarkAsRead,
+    imapMaxPerSync: imapMaxPerSync.trim(),
   });
   const isDirty = Boolean(initialSnapshot) && currentSnapshot !== initialSnapshot;
 
@@ -472,6 +553,25 @@ export function SettingsDialog({
         contactTypeIds: wmContactTypeIds,
         journalTabTypeIds: wmJournalTabTypeIds,
       },
+      transcription: {
+        whisperUrl: trWhisperUrl.trim(),
+        whisperModel: trWhisperModel.trim(),
+        whisperApiKey: trWhisperApiKey.trim() || undefined,
+        clearWhisperApiKey: clearTrKey,
+        language: trLanguage.trim(),
+        allowCloudFallback: trAllowCloud,
+      },
+      imap: {
+        host: imapHost.trim(),
+        port: Number.parseInt(imapPort, 10) || 993,
+        username: imapUsername.trim(),
+        password: imapPassword.trim() || undefined,
+        clearPassword: clearImapPassword,
+        folder: imapFolder.trim() || "Seshat",
+        processedFolder: imapProcessedFolder.trim(),
+        markAsRead: imapMarkAsRead,
+        maxPerSync: Math.max(1, Number.parseInt(imapMaxPerSync, 10) || 25),
+      },
     };
   };
 
@@ -508,7 +608,9 @@ export function SettingsDialog({
     }
   };
 
-  const handleTest = async (kind: "ai" | "sensitive_ai" | "caldav" | "immich") => {
+  const handleTest = async (
+    kind: "ai" | "sensitive_ai" | "caldav" | "immich" | "transcription" | "imap",
+  ) => {
     setTesting(kind);
     setError(null);
     setTestResult(null);
@@ -689,6 +791,36 @@ export function SettingsDialog({
               <Camera size={15} />
               <span>{tx("Fotos (Immich)", "Photos (Immich)")}</span>
               {loaded?.immich?.configured && <span className="entity-tab-count">✓</span>}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "transcription"}
+              className="entity-tab"
+              data-active={tab === "transcription"}
+              onClick={() => {
+                setTab("transcription");
+                setTestResult(null);
+              }}
+            >
+              <AudioLines size={15} />
+              <span>{tx("Audio (Whisper)", "Audio (Whisper)")}</span>
+              {loaded?.transcription?.configured && <span className="entity-tab-count">✓</span>}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "imap"}
+              className="entity-tab"
+              data-active={tab === "imap"}
+              onClick={() => {
+                setTab("imap");
+                setTestResult(null);
+              }}
+            >
+              <Mail size={15} />
+              <span>{tx("E-Mail (IMAP)", "Email (IMAP)")}</span>
+              {loaded?.imap?.configured && <span className="entity-tab-count">✓</span>}
             </button>
             <button
               type="button"
@@ -1389,6 +1521,187 @@ export function SettingsDialog({
                   "Sobald Immich verbunden ist, zeigt Seshat in jedem Tagesjournal automatisch eine kompakte Foto-Leiste mit den Aufnahmen dieses Tages (inkl. Lightbox & 1-Klick-Einfügen ins Journal).",
                   "Once connected, Seshat automatically displays a compact photo strip in every daily journal with that day's photos (including Lightbox & 1-click insert into the journal).",
                 )}
+              </div>
+            </div>
+          ) : tab === "transcription" ? (
+            <div className="form-grid">
+              <div className="field field-full">
+                <label htmlFor="set-tr-url">
+                  {tx("Lokaler Whisper-Server (URL)", "Local Whisper server (URL)")}
+                </label>
+                <input
+                  id="set-tr-url"
+                  className="input"
+                  value={trWhisperUrl}
+                  onChange={(e) => {
+                    setTrWhisperUrl(e.target.value);
+                    setTestResult(null);
+                  }}
+                  placeholder="http://whisper:8000"
+                />
+                <small style={{ color: "var(--text-muted)" }}>
+                  {tx(
+                    "Kompatibel mit faster-whisper-server / speaches / whisper.cpp (--server). Läuft 100 % privat und funktioniert auch für sensible Objekte.",
+                    "Compatible with faster-whisper-server / speaches / whisper.cpp (--server). Runs 100% privately and also works for sensitive objects.",
+                  )}
+                </small>
+              </div>
+              <div className="field">
+                <label htmlFor="set-tr-model">{tx("Whisper-Modell", "Whisper model")}</label>
+                <input
+                  id="set-tr-model"
+                  className="input"
+                  value={trWhisperModel}
+                  onChange={(e) => setTrWhisperModel(e.target.value)}
+                  placeholder="whisper-1"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-tr-lang">{tx("Sprache", "Language")}</label>
+                <select
+                  id="set-tr-lang"
+                  className="select"
+                  value={trLanguage}
+                  onChange={(e) => setTrLanguage(e.target.value)}
+                >
+                  <option value="de">Deutsch (de)</option>
+                  <option value="en">English (en)</option>
+                  <option value="auto">{tx("Automatisch erkennen", "Auto-detect")}</option>
+                </select>
+              </div>
+              <div className="field field-full">
+                <label htmlFor="set-tr-key">
+                  {tx("Whisper API-Key (optional)", "Whisper API key (optional)")}
+                </label>
+                <input
+                  id="set-tr-key"
+                  type="password"
+                  className="input"
+                  value={trWhisperApiKey}
+                  onChange={(e) => {
+                    setTrWhisperApiKey(e.target.value);
+                    setClearTrKey(false);
+                  }}
+                  placeholder={
+                    loaded?.transcription?.hasWhisperApiKey
+                      ? tx("Gespeichert — leer lassen zum Beibehalten", "Saved — leave empty to keep")
+                      : tx("Nur falls dein Whisper-Server ein Token verlangt", "Only if your Whisper server requires a token")
+                  }
+                />
+              </div>
+              <div className="field field-full">
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={trAllowCloud}
+                    onChange={(e) => setTrAllowCloud(e.target.checked)}
+                  />
+                  <span>
+                    {tx(
+                      "Gemini Multimodal als Fallback erlauben (strikt nur für nicht-sensible Objekte)",
+                      "Allow Gemini Multimodal fallback (strictly for non-sensitive objects only)",
+                    )}
+                  </span>
+                </label>
+              </div>
+            </div>
+          ) : tab === "imap" ? (
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="set-imap-host">{tx("IMAP-Server (TLS / IMAPS)", "IMAP server (TLS / IMAPS)")}</label>
+                <input
+                  id="set-imap-host"
+                  className="input"
+                  value={imapHost}
+                  onChange={(e) => {
+                    setImapHost(e.target.value);
+                    setTestResult(null);
+                  }}
+                  placeholder="imap.example.com"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-imap-port">{tx("Port", "Port")}</label>
+                <input
+                  id="set-imap-port"
+                  type="number"
+                  className="input"
+                  value={imapPort}
+                  onChange={(e) => setImapPort(e.target.value)}
+                  placeholder="993"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-imap-user">{tx("Benutzername / E-Mail", "Username / Email")}</label>
+                <input
+                  id="set-imap-user"
+                  className="input"
+                  value={imapUsername}
+                  onChange={(e) => setImapUsername(e.target.value)}
+                  placeholder="name@example.com"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-imap-pass">{tx("App-Passwort", "App password")}</label>
+                <input
+                  id="set-imap-pass"
+                  type="password"
+                  className="input"
+                  value={imapPassword}
+                  onChange={(e) => {
+                    setImapPassword(e.target.value);
+                    setClearImapPassword(false);
+                  }}
+                  placeholder={
+                    loaded?.imap?.hasPassword
+                      ? tx("Gespeichert — leer lassen zum Beibehalten", "Saved — leave empty to keep")
+                      : tx("IMAP-Passwort / App-Passwort…", "IMAP / App password…")
+                  }
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-imap-folder">{tx("Quell-Ordner (selektiv)", "Source folder (selective)")}</label>
+                <input
+                  id="set-imap-folder"
+                  className="input"
+                  value={imapFolder}
+                  onChange={(e) => setImapFolder(e.target.value)}
+                  placeholder="Seshat"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-imap-proc">
+                  {tx("Ziel-Ordner nach Import (optional)", "Processed folder after import (optional)")}
+                </label>
+                <input
+                  id="set-imap-proc"
+                  className="input"
+                  value={imapProcessedFolder}
+                  onChange={(e) => setImapProcessedFolder(e.target.value)}
+                  placeholder={tx("Leer lassen = im Ordner belassen", "Leave empty = keep in folder")}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-imap-max">{tx("Max. Mails pro Abruf", "Max emails per fetch")}</label>
+                <input
+                  id="set-imap-max"
+                  type="number"
+                  min={1}
+                  max={200}
+                  className="input"
+                  value={imapMaxPerSync}
+                  onChange={(e) => setImapMaxPerSync(e.target.value)}
+                />
+              </div>
+              <div className="field" style={{ justifyContent: "flex-end" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={imapMarkAsRead}
+                    onChange={(e) => setImapMarkAsRead(e.target.checked)}
+                  />
+                  <span>{tx("Importierte Mails als gelesen markieren", "Mark imported emails as read")}</span>
+                </label>
               </div>
             </div>
           ) : (

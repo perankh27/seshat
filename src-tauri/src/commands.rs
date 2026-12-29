@@ -347,6 +347,68 @@ pub async fn ocr_attachment(
 }
 
 #[tauri::command]
+pub async fn transcribe_attachment(
+    state: State<'_, AppState>,
+    attachment_id: String,
+    force_cloud: Option<bool>,
+) -> Result<OcrAttachmentResult, String> {
+    let force = force_cloud.unwrap_or(false);
+    let (meta, bytes, sync_cfg) = {
+        let db = lock_db(&state)?;
+        let (m, b) = db
+            .get_attachment_bytes(&attachment_id)
+            .map_err(|e| e.to_string())?;
+        let cfg = db.get_sync_config().map_err(|e| e.to_string())?;
+        (m, b, cfg)
+    };
+
+    if !seshat_core::transcribe::is_audio_attachment(&meta.mime_type, &meta.filename) {
+        return Err(format!("Anhang „{}“ ist keine Audiodatei.", meta.filename));
+    }
+
+    if !force {
+        let b_clone = bytes.clone();
+        let m_clone = meta.mime_type.clone();
+        let n_clone = meta.filename.clone();
+        if let Ok(Ok(Ok(seshat_core::transcribe::LocalTranscribeOutcome::Text(local_txt)))) =
+            tokio::time::timeout(
+                std::time::Duration::from_secs(180),
+                tokio::task::spawn_blocking(move || {
+                    seshat_core::transcribe::local_whisper_cli_bytes(
+                        &b_clone,
+                        &m_clone,
+                        &n_clone,
+                        Some("de"),
+                    )
+                }),
+            )
+            .await
+        {
+            let updated = lock_db(&state)?
+                .update_attachment_text(&attachment_id, Some(local_txt.clone()))
+                .map_err(|e| e.to_string())?;
+            return Ok(OcrAttachmentResult {
+                attachment: updated,
+                text: local_txt,
+                method: "whisper-cli".into(),
+            });
+        }
+    }
+
+    let _ = sync_client::run_sync(state.db.clone(), state.sync_runtime.clone(), None).await;
+    let remote =
+        sync_client::transcribe_attachment_on_server(&sync_cfg, &attachment_id, force).await?;
+    let updated = lock_db(&state)?
+        .update_attachment_text(&attachment_id, Some(remote.text.clone()))
+        .map_err(|e| e.to_string())?;
+    Ok(OcrAttachmentResult {
+        attachment: updated,
+        text: remote.text,
+        method: remote.method,
+    })
+}
+
+#[tauri::command]
 pub fn export_workspace_json(state: State<'_, AppState>) -> Result<String, String> {
     lock_db(&state)?
         .export_workspace_json()
@@ -651,6 +713,49 @@ pub async fn import_whatsapp_file(
     })
     .await
     .map_err(|e| format!("Worker error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn preview_email_import(
+    state: State<'_, AppState>,
+    filename: String,
+    data_base64: String,
+) -> Result<seshat_core::import_email::EmailImportPreview, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let raw = seshat_core::util::base64_decode(&data_base64)
+            .map_err(|e| format!("Ungültiges Base64: {e}"))?;
+        let guard = db.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        guard
+            .preview_email_bytes(&filename, &raw)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn import_email_file(
+    state: State<'_, AppState>,
+    input: seshat_core::import_email::ImportEmailRequest,
+) -> Result<seshat_core::import_email::EmailImportResult, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        guard.import_email_bytes(input).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn sync_imap_now(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    let res = sync_client::sync_imap_on_server(&cfg).await?;
+    let _ = sync_client::run_sync(state.db.clone(), state.sync_runtime.clone(), None).await;
+    Ok(res)
 }
 
 #[tauri::command]

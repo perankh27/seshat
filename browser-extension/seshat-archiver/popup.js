@@ -19,6 +19,7 @@ const clipScopeSelect = document.getElementById("clipScopeSelect");
 const clipSelectionOpt = document.getElementById("clipSelectionOpt");
 const clipImagesCheck = document.getElementById("clipImagesCheck");
 const clipExcerpt = document.getElementById("clipExcerpt");
+const aiChatBadge = document.getElementById("aiChatBadge");
 const clipBtn = document.getElementById("clipBtn");
 const archiveBtn = document.getElementById("archiveBtn");
 const statusEl = document.getElementById("status");
@@ -167,6 +168,166 @@ function extractReadablePageInTab() {
   const author = getMeta(["author", "article:author", "twitter:creator"]);
   const siteName = getMeta(["og:site_name", "application-name"]) || location.hostname.replace(/^www\./, "");
   const excerpt = getMeta(["description", "og:description", "twitter:description"]);
+
+  // Detect AI chat UIs (Google Gemini, ChatGPT, Claude, Perplexity) and extract clean Q&A turns
+  const host = location.hostname.toLowerCase();
+  const escapeHtml = (s) =>
+    String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+
+  const sanitizeChatNode = (node) => {
+    const c = node.cloneNode(true);
+    const junk = [
+      "button", "svg", "script", "style", "noscript", "mat-icon", "mat-ripple",
+      "[role='button']", "[aria-label*='Copy']", "[aria-label*='Kopieren']",
+      ".feedback-buttons", ".response-footer", ".action-buttons", ".code-block-decoration",
+    ];
+    for (const j of junk) {
+      c.querySelectorAll(j).forEach((el) => el.remove());
+    }
+    return c;
+  };
+
+  const detectAndExtractAiChat = () => {
+    let provider = "";
+    const turns = [];
+
+    if (host.includes("gemini.google.com")) {
+      provider = "Gemini";
+      const nodes = document.querySelectorAll(
+        "user-query, model-response, [data-test-id='user-query'], [data-test-id='model-response']"
+      );
+      if (nodes.length > 0) {
+        for (const el of nodes) {
+          const tag = el.tagName.toLowerCase();
+          const isUser =
+            tag === "user-query" ||
+            (el.getAttribute("data-test-id") || "").includes("user");
+          const bodyEl =
+            el.querySelector(".query-text, .markdown, message-content, .model-response-text") || el;
+          const clean = sanitizeChatNode(bodyEl);
+          const text = (clean.innerText || clean.textContent || "").trim();
+          if (text) {
+            turns.push({ role: isUser ? "user" : "assistant", html: clean.innerHTML, text });
+          }
+        }
+      }
+    } else if (host.includes("chatgpt.com") || host.includes("chat.openai.com")) {
+      provider = "ChatGPT";
+      const nodes = document.querySelectorAll("[data-message-author-role]");
+      for (const el of nodes) {
+        const roleAttr = el.getAttribute("data-message-author-role");
+        if (roleAttr !== "user" && roleAttr !== "assistant") continue;
+        const bodyEl = el.querySelector(".markdown, .whitespace-pre-wrap") || el;
+        const clean = sanitizeChatNode(bodyEl);
+        const text = (clean.innerText || clean.textContent || "").trim();
+        if (text) {
+          turns.push({ role: roleAttr, html: clean.innerHTML, text });
+        }
+      }
+    } else if (host.includes("claude.ai")) {
+      provider = "Claude";
+      const nodes = document.querySelectorAll(
+        "[data-testid='user-message'], .font-claude-message, [data-is-streaming]"
+      );
+      const seen = new Set();
+      for (const el of nodes) {
+        if (seen.has(el)) continue;
+        seen.add(el);
+        const isUser = el.getAttribute("data-testid") === "user-message";
+        const clean = sanitizeChatNode(el);
+        const text = (clean.innerText || clean.textContent || "").trim();
+        if (text) {
+          turns.push({ role: isUser ? "user" : "assistant", html: clean.innerHTML, text });
+        }
+      }
+    } else if (host.includes("perplexity.ai")) {
+      provider = "Perplexity";
+      const nodes = document.querySelectorAll("h1, .prose");
+      for (const el of nodes) {
+        const isUser = el.tagName.toLowerCase() === "h1";
+        const clean = sanitizeChatNode(el);
+        const text = (clean.innerText || clean.textContent || "").trim();
+        if (text) {
+          turns.push({ role: isUser ? "user" : "assistant", html: clean.innerHTML, text });
+        }
+      }
+    }
+
+    if (!provider || turns.length === 0) return null;
+
+    const firstUser = turns.find((t) => t.role === "user");
+    const rawDocTitle = (document.title || "")
+      .replace(/\s*[-–|·]\s*(Google Gemini|Gemini|ChatGPT|Claude|Perplexity).*$/i, "")
+      .trim();
+    const chatTitle =
+      rawDocTitle && !/^(gemini|google gemini|chatgpt|claude|perplexity|new chat|neuer chat)$/i.test(rawDocTitle)
+        ? rawDocTitle
+        : firstUser
+          ? firstUser.text.split("\n")[0].slice(0, 90)
+          : `${provider}-Chat`;
+
+    const htmlParts = [
+      `<blockquote><p><strong>${escapeHtml(provider)}-Chat</strong> · ${turns.length} Nachrichten · archiviert aus <a href="${escapeHtml(location.href)}">${escapeHtml(location.hostname)}</a></p></blockquote>`,
+    ];
+    const textParts = [`${provider}-Chat (${turns.length} Nachrichten)\nQuelle: ${location.href}`];
+
+    for (const turn of turns) {
+      const heading = turn.role === "user" ? "🧑 Frage" : `🤖 ${provider}`;
+      htmlParts.push(`<h2>${heading}</h2>`);
+      if (turn.role === "user") {
+        const paras = turn.text
+          .split(/\n{2,}/)
+          .map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br>")}</p>`)
+          .join("");
+        htmlParts.push(paras || `<p>${escapeHtml(turn.text)}</p>`);
+      } else {
+        htmlParts.push(turn.html || `<p>${escapeHtml(turn.text)}</p>`);
+      }
+      textParts.push(`## ${heading}\n${turn.text}`);
+    }
+
+    return {
+      provider,
+      turnCount: turns.length,
+      title: `${provider}: ${chatTitle}`.slice(0, 180),
+      html: htmlParts.join("\n"),
+      text: textParts.join("\n\n"),
+    };
+  };
+
+  const aiChat = detectAndExtractAiChat();
+  if (aiChat) {
+    const sel = window.getSelection();
+    let selectionHtml = "";
+    let selectionText = "";
+    if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+      selectionText = sel.toString().trim();
+      if (selectionText.length > 0) {
+        const frag = sel.getRangeAt(0).cloneContents();
+        const div = document.createElement("div");
+        div.appendChild(frag);
+        selectionHtml = div.innerHTML;
+      }
+    }
+    return {
+      url: location.href,
+      title: aiChat.title,
+      author: aiChat.provider,
+      siteName: aiChat.provider,
+      excerpt: `${aiChat.provider}-Unterhaltung (${aiChat.turnCount} Nachrichten)`,
+      articleHtml: aiChat.html.slice(0, 600_000),
+      articleText: aiChat.text.slice(0, 150_000),
+      selectionHtml: selectionHtml.slice(0, 600_000),
+      selectionText: selectionText.slice(0, 150_000),
+      imageUrls: [],
+      isAiChat: true,
+      aiProvider: aiChat.provider,
+      turnCount: aiChat.turnCount,
+    };
+  }
 
   // Check if user highlighted specific text
   const sel = window.getSelection();
@@ -325,6 +486,16 @@ async function init() {
         extractedPreview = res?.[0]?.result || null;
         if (extractedPreview) {
           clipTitleInput.value = extractedPreview.title || activeTab.title || "";
+          if (extractedPreview.isAiChat) {
+            clipTypeSelect.value = "KI-Chat";
+            clipImagesCheck.checked = false;
+            aiChatBadge.textContent = `🤖 ${extractedPreview.aiProvider}-Chat erkannt (${extractedPreview.turnCount} Nachrichten) — 1-Klick-Archivierung`;
+            aiChatBadge.hidden = false;
+            clipBtn.textContent = `🤖 ${extractedPreview.aiProvider}-Chat in Seshat archivieren`;
+          } else {
+            aiChatBadge.hidden = true;
+            clipBtn.textContent = "🌐 In Seshat clippen";
+          }
           if (extractedPreview.excerpt) {
             clipExcerpt.textContent = extractedPreview.excerpt;
             clipExcerpt.hidden = false;
@@ -379,8 +550,10 @@ clipBtn.addEventListener("click", async () => {
     }
 
     const useSelection = clipScopeSelect.value === "selection" && dataObj.selectionText;
-    const chosenType = clipTypeSelect.value || "Webclip";
-    await chrome.storage.local.set({ [STORAGE_KEYS.clipType]: chosenType });
+    const chosenType = clipTypeSelect.value || (dataObj.isAiChat ? "KI-Chat" : "Webclip");
+    if (!dataObj.isAiChat) {
+      await chrome.storage.local.set({ [STORAGE_KEYS.clipType]: chosenType });
+    }
 
     setStatus("Speichere Webclip in Seshat …", "busy");
 

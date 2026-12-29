@@ -22,6 +22,8 @@ import type {
   CreatePredicateInput,
   BatchToggleNextcloudTasksResult,
   DayRelatedEntity,
+  EmailImportPreview,
+  EmailImportResult,
   Entity,
   EntityCarddavStatus,
   EntityDetail,
@@ -29,8 +31,10 @@ import type {
   EntityRevision,
   Fact,
   HealthResponse,
+  ImapSyncResult,
   ImmichAssetDataResponse,
   ImmichDayPhotosResponse,
+  ImportEmailRequest,
   ImportWhatsappRequest,
   IntegrationTestResult,
   JournalNoteEntry,
@@ -438,6 +442,19 @@ export const api = {
     );
   },
 
+  transcribeAttachment(attachmentId: string, forceCloud = false): Promise<OcrAttachmentResult> {
+    if (isTauriRuntime()) {
+      return invoke<OcrAttachmentResult>("transcribe_attachment", { attachmentId, forceCloud });
+    }
+    return webFetch<OcrAttachmentResult>(
+      `/api/v1/web/attachments/${encodeURIComponent(attachmentId)}/transcribe`,
+      {
+        method: "POST",
+        body: JSON.stringify({ forceCloud }),
+      },
+    );
+  },
+
   exportWorkspaceJson(): Promise<string> {
     if (isTauriRuntime()) return invoke<string>("export_workspace_json");
     return webFetchText("/api/v1/web/export/json");
@@ -677,6 +694,33 @@ export const api = {
     return invoke<WhatsappImportResult>("import_whatsapp_file", { input });
   },
 
+  previewEmailImport(filename: string, dataBase64: string): Promise<EmailImportPreview> {
+    if (!isTauriRuntime()) {
+      return webFetch<EmailImportPreview>("/api/v1/web/import/email/preview", {
+        method: "POST",
+        body: JSON.stringify({ filename, dataBase64 }),
+      });
+    }
+    return invoke<EmailImportPreview>("preview_email_import", { filename, dataBase64 });
+  },
+
+  importEmailFile(input: ImportEmailRequest): Promise<EmailImportResult> {
+    if (!isTauriRuntime()) {
+      return webFetch<EmailImportResult>("/api/v1/web/import/email", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    }
+    return invoke<EmailImportResult>("import_email_file", { input });
+  },
+
+  syncImapNow(): Promise<ImapSyncResult> {
+    if (!isTauriRuntime()) {
+      return webFetch<ImapSyncResult>("/api/v1/web/imap/sync", { method: "POST" });
+    }
+    return invoke<ImapSyncResult>("sync_imap_now");
+  },
+
   listDayRelatedEntities(dayKey: string, typeIds: string[]): Promise<DayRelatedEntity[]> {
     if (typeIds.length === 0) return Promise.resolve([]);
     if (!isTauriRuntime()) {
@@ -844,7 +888,7 @@ export const api = {
   },
 
   testServerIntegration(
-    kind: "ai" | "sensitive_ai" | "caldav" | "immich",
+    kind: "ai" | "sensitive_ai" | "caldav" | "immich" | "transcription" | "imap",
     draft?: UpdateServerSettingsInput,
   ): Promise<IntegrationTestResult> {
     if (!isTauriRuntime()) {
@@ -855,7 +899,11 @@ export const api = {
             ? "/api/v1/web/settings/test-sensitive-ai"
             : kind === "immich"
               ? "/api/v1/web/settings/test-immich"
-              : "/api/v1/web/settings/test-caldav";
+              : kind === "transcription"
+                ? "/api/v1/web/settings/test-transcription"
+                : kind === "imap"
+                  ? "/api/v1/web/settings/test-imap"
+                  : "/api/v1/web/settings/test-caldav";
       return webFetch<IntegrationTestResult>(path, {
         method: "POST",
         body: draft ? JSON.stringify(draft) : undefined,

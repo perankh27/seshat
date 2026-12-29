@@ -3696,16 +3696,20 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "rusqlite",
+ "rustls",
+ "rustls-pki-types",
  "scraper",
  "serde",
  "serde_json",
  "seshat-core",
  "tokio",
+ "tokio-rustls",
  "tower",
  "tower-http",
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

@@ -1657,6 +1657,8 @@ fn find_or_create_clip_type(db: &SeshatDb, name: &str) -> Result<(String, String
         "page" => "📄",
         "rezept" | "recipe" => "🍳",
         "artikel" | "article" => "📰",
+        "ki-chat" | "ai-chat" | "chat" => "🤖",
+        "kommunikation" | "communication" => "💬",
         _ => "🌐",
     };
     let created = db

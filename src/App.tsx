@@ -14,6 +14,7 @@ import { AboutDialog } from "./components/AboutDialog";
 import { AssistantDrawer } from "./components/AssistantDrawer";
 import { CarddavSyncDialog } from "./components/CarddavSyncDialog";
 import { DailyTimeline } from "./components/DailyTimeline";
+import { EmailImportDialog } from "./components/EmailImportDialog";
 import { EntityView } from "./components/EntityView";
 import { appendBlocksToDocJson } from "./components/editorBlockMove";
 import { ExportDialog } from "./components/ExportDialog";
@@ -32,7 +33,7 @@ import { QuickCaptureDialog } from "./components/QuickCaptureDialog";
 import { QuickSwitchOverlay, resolveMruItems } from "./components/QuickSwitchOverlay";
 import { RecentModifiedView } from "./components/RecentModifiedView";
 import { SearchDialog } from "./components/SearchDialog";
-import { SettingsDialog } from "./components/SettingsDialog";
+import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { Sidebar, type ActiveNav } from "./components/Sidebar";
 import { SyncDialog } from "./components/SyncDialog";
@@ -347,6 +348,7 @@ export function App() {
   const [importObsidianOpen, setImportObsidianOpen] = useState(false);
   const [importBankOpen, setImportBankOpen] = useState(false);
   const [importWhatsappOpen, setImportWhatsappOpen] = useState(false);
+  const [importEmailOpen, setImportEmailOpen] = useState(false);
   const [carddavSyncOpen, setCarddavSyncOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -499,6 +501,7 @@ export function App() {
   );
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined);
   const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const [quickSwitchIdx, setQuickSwitchIdx] = useState(1);
   const quickSwitchOpenRef = useRef(false);
@@ -2022,6 +2025,7 @@ export function App() {
         onOpenImportObsidian={isDesktop ? () => setImportObsidianOpen(true) : undefined}
         onOpenImportBank={() => setImportBankOpen(true)}
         onOpenImportWhatsapp={() => setImportWhatsappOpen(true)}
+        onOpenImportEmail={() => setImportEmailOpen(true)}
         onOpenCarddavSync={() => setCarddavSyncOpen(true)}
         onTriggerSync={
           isDesktop
@@ -2839,6 +2843,22 @@ export function App() {
         onSelectEntity={(entityId) => openInTab({ view: "entity", entityId })}
       />
 
+      <EmailImportDialog
+        open={importEmailOpen}
+        onClose={() => setImportEmailOpen(false)}
+        onImported={async (ids) => {
+          await reloadAll();
+          scheduleAutoSync();
+          if (ids.length === 1) {
+            openInTab({ view: "entity", entityId: ids[0] });
+          }
+        }}
+        onOpenImapSettings={() => {
+          setSettingsInitialTab("imap");
+          setSettingsOpen(true);
+        }}
+      />
+
       <CarddavSyncDialog
         open={carddavSyncOpen}
         onClose={() => setCarddavSyncOpen(false)}
@@ -2932,7 +2952,11 @@ export function App() {
       <SettingsDialog
         open={settingsOpen}
         types={overview?.types ?? []}
-        onClose={() => setSettingsOpen(false)}
+        initialTab={settingsInitialTab}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsInitialTab(undefined);
+        }}
         onSaved={() => {
           loadSyncStatus();
         }}

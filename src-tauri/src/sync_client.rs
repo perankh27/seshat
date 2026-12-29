@@ -601,6 +601,65 @@ pub async fn ocr_attachment_on_server(
     serde_json::from_str(&text).map_err(|e| format!("Ungültige OCR-Antwort: {e}"))
 }
 
+pub async fn transcribe_attachment_on_server(
+    cfg: &SyncConfig,
+    attachment_id: &str,
+    force_cloud: bool,
+) -> Result<ServerOcrResponse, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(180)?;
+    let url = format!("{endpoint}/api/v1/web/attachments/{attachment_id}/transcribe");
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "forceCloud": force_cloud }))
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
+        return Err(format!("Audio-Transkription fehlgeschlagen (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Transkriptions-Antwort: {e}"))
+}
+
+pub async fn sync_imap_on_server(cfg: &SyncConfig) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(120)?;
+    let url = format!("{endpoint}/api/v1/web/imap/sync");
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
+        return Err(format!("IMAP-Abruf fehlgeschlagen (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige IMAP-Antwort: {e}"))
+}
+
 pub async fn sync_journal_nextcloud_tasks(
     cfg: &SyncConfig,
 ) -> Result<JournalTaskSyncResult, String> {
@@ -1053,6 +1112,8 @@ pub async fn test_server_integration(
         "ai" => "/api/v1/web/settings/test-ai",
         "sensitive_ai" => "/api/v1/web/settings/test-sensitive-ai",
         "immich" => "/api/v1/web/settings/test-immich",
+        "transcription" => "/api/v1/web/settings/test-transcription",
+        "imap" => "/api/v1/web/settings/test-imap",
         _ => "/api/v1/web/settings/test-caldav",
     };
     let timeout = if kind == "sensitive_ai" { 95 } else { 30 };

@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  AudioLines,
   Check,
   Copy,
   Download,
   Eye,
   FileText,
   Image as ImageIcon,
+  Mic,
   Paperclip,
   ScanText,
   Sparkles,
@@ -53,20 +55,32 @@ export function AttachmentsSection({
   const [lightbox, setLightbox] = useState<{
     meta: AttachmentMeta;
     src?: string;
+    audioSrc?: string;
     textContent?: string;
   } | null>(null);
 
   const isDesktop = isTauriRuntime();
 
-  // Lazy-load image thumbnails
+  const isAudioAttachment = (att: AttachmentMeta): boolean => {
+    const mime = att.mimeType.toLowerCase();
+    const name = att.filename.toLowerCase();
+    if (mime.startsWith("audio/") || mime === "application/ogg") return true;
+    return [".ogg", ".oga", ".opus", ".mp3", ".m4a", ".wav", ".webm", ".aac", ".flac"].some((ext) =>
+      name.endsWith(ext),
+    );
+  };
+
+  // Lazy-load image thumbnails and audio player sources
   useEffect(() => {
     let cancelled = false;
-    const imageAtts = attachments.filter((a) => a.mimeType.startsWith("image/"));
-    if (imageAtts.length === 0) return;
+    const mediaAtts = attachments.filter(
+      (a) => a.mimeType.startsWith("image/") || isAudioAttachment(a),
+    );
+    if (mediaAtts.length === 0) return;
 
     if (!isDesktop) {
       const urls: Record<string, string> = {};
-      for (const att of imageAtts) {
+      for (const att of mediaAtts) {
         urls[att.id] = api.getWebAttachmentUrl(att.id);
       }
       setPreviewUrls((prev) => ({ ...prev, ...urls }));
@@ -74,14 +88,20 @@ export function AttachmentsSection({
     }
 
     (async () => {
-      for (const att of imageAtts) {
+      for (const att of mediaAtts) {
         if (previewUrls[att.id] || cancelled) continue;
         try {
           const data = await api.getAttachmentData(att.id);
           if (!cancelled) {
+            const safeMime =
+              data.meta.mimeType && data.meta.mimeType !== "application/octet-stream"
+                ? data.meta.mimeType
+                : isAudioAttachment(att)
+                  ? "audio/ogg"
+                  : "image/jpeg";
             setPreviewUrls((prev) => ({
               ...prev,
-              [att.id]: `data:${data.meta.mimeType};base64,${data.dataBase64}`,
+              [att.id]: `data:${safeMime};base64,${data.dataBase64}`,
             }));
           }
         } catch {
@@ -114,6 +134,24 @@ export function AttachmentsSection({
     setOcrBusyId(att.id);
     try {
       const res = await api.ocrAttachment(att.id, forceAi);
+      setOcrOverrides((prev) => ({ ...prev, [att.id]: res.text }));
+      if (lightbox && lightbox.meta.id === att.id) {
+        setLightbox({ ...lightbox, meta: { ...lightbox.meta, extractedText: res.text } });
+      }
+      await onRefreshEntity?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOcrBusyId(null);
+    }
+  };
+
+  const handleTranscribe = async (att: AttachmentMeta, forceCloud = false) => {
+    if (ocrBusyId) return;
+    setError(null);
+    setOcrBusyId(att.id);
+    try {
+      const res = await api.transcribeAttachment(att.id, forceCloud);
       setOcrOverrides((prev) => ({ ...prev, [att.id]: res.text }));
       if (lightbox && lightbox.meta.id === att.id) {
         setLightbox({ ...lightbox, meta: { ...lightbox.meta, extractedText: res.text } });
@@ -185,6 +223,17 @@ export function AttachmentsSection({
         src = `data:${data.meta.mimeType};base64,${data.dataBase64}`;
       }
       setLightbox({ meta: att, src });
+    } else if (isAudioAttachment(att)) {
+      let audioSrc = previewUrls[att.id];
+      if (!audioSrc) {
+        const data = await api.getAttachmentData(att.id);
+        const safeMime =
+          data.meta.mimeType && data.meta.mimeType !== "application/octet-stream"
+            ? data.meta.mimeType
+            : "audio/ogg";
+        audioSrc = `data:${safeMime};base64,${data.dataBase64}`;
+      }
+      setLightbox({ meta: att, audioSrc });
     } else if (
       att.mimeType.startsWith("text/") ||
       att.mimeType === "application/json" ||
@@ -218,7 +267,7 @@ export function AttachmentsSection({
             ref={fileInputRef}
             type="file"
             multiple
-            accept="image/*,.pdf,.txt,.md,.csv,.json"
+            accept="image/*,audio/*,.pdf,.txt,.md,.csv,.json,.ogg,.opus,.mp3,.m4a,.wav,.webm,.flac,.aac"
             style={{ display: "none" }}
             onChange={(e) => handleFiles(e.target.files)}
           />
@@ -277,6 +326,7 @@ export function AttachmentsSection({
         <div className="attachment-grid">
           {attachments.map((att) => {
             const isImage = att.mimeType.startsWith("image/");
+            const isAudio = isAudioAttachment(att);
             const thumb = previewUrls[att.id];
             const extracted = getExtractedText(att);
             const canOcr = supportsOcr(att);
@@ -291,6 +341,11 @@ export function AttachmentsSection({
                 >
                   {isImage && thumb ? (
                     <img src={thumb} alt={att.filename} className="attachment-thumb" loading="lazy" />
+                  ) : isAudio ? (
+                    <div className="attachment-file-placeholder">
+                      <Mic size={24} />
+                      <span>AUDIO</span>
+                    </div>
                   ) : (
                     <div className="attachment-file-placeholder">
                       {isImage ? <ImageIcon size={24} /> : <FileText size={24} />}
@@ -305,20 +360,56 @@ export function AttachmentsSection({
                   <div className="attachment-meta">
                     {formatFileSize(att.sizeBytes)} · {formatDateTime(att.createdAt)}
                   </div>
+                  {isAudio && thumb && (
+                    <audio
+                      controls
+                      preload="metadata"
+                      src={thumb}
+                      style={{ inlineSize: "100%", height: "32px", marginBlockStart: "0.3rem" }}
+                    />
+                  )}
                   {extracted && (
                     <button
                       type="button"
                       className="attachment-indexed-badge"
-                      onClick={() => setLightbox({ meta: att, src: isImage ? thumb : undefined })}
-                      title={tx("Indexierten Volltext anzeigen", "View indexed full text")}
+                      onClick={() =>
+                        setLightbox({
+                          meta: att,
+                          src: isImage ? thumb : undefined,
+                          audioSrc: isAudio ? thumb : undefined,
+                        })
+                      }
+                      title={
+                        isAudio
+                          ? tx("Transkript anzeigen", "View transcript")
+                          : tx("Indexierten Volltext anzeigen", "View indexed full text")
+                      }
                     >
-                      <ScanText size={11} />
-                      <span>{tx("Text indexiert", "Text indexed")}</span>
+                      {isAudio ? <AudioLines size={11} /> : <ScanText size={11} />}
+                      <span>
+                        {isAudio ? tx("Transkribiert", "Transcribed") : tx("Text indexiert", "Text indexed")}
+                      </span>
                     </button>
                   )}
                   {att.note && <div className="attachment-note">{att.note}</div>}
                 </div>
                 <div className="attachment-actions">
+                  {isAudio && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      disabled={Boolean(ocrBusyId)}
+                      title={
+                        extracted
+                          ? tx("Erneut transkribieren", "Transcribe again")
+                          : tx("Sprachaufnahme transkribieren (Whisper / KI)", "Transcribe audio (Whisper / AI)")
+                      }
+                      aria-label={tx("Transkribieren", "Transcribe")}
+                      onClick={() => handleTranscribe(att, false)}
+                    >
+                      <AudioLines size={14} className={isOcrBusy ? "spin" : undefined} />
+                    </button>
+                  )}
                   {canOcr && (
                     <button
                       type="button"
@@ -382,6 +473,28 @@ export function AttachmentsSection({
           <div className="dialog-body">
             {lightbox.src && (
               <img src={lightbox.src} alt={lightbox.meta.filename} className="lightbox-img" />
+            )}
+            {lightbox.audioSrc && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                <audio controls src={lightbox.audioSrc} style={{ inlineSize: "100%" }} />
+                <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={Boolean(ocrBusyId)}
+                    onClick={() => handleTranscribe(lightbox.meta, false)}
+                  >
+                    <AudioLines size={13} className={ocrBusyId === lightbox.meta.id ? "spin" : undefined} />
+                    <span>
+                      {ocrBusyId === lightbox.meta.id
+                        ? tx("Transkribiere…", "Transcribing…")
+                        : lightboxExtracted
+                          ? tx("Erneut transkribieren", "Re-transcribe")
+                          : tx("Jetzt transkribieren", "Transcribe now")}
+                    </span>
+                  </button>
+                </div>
+              </div>
             )}
             {lightbox.textContent !== undefined && (
               <pre className="lightbox-pre">{lightbox.textContent}</pre>

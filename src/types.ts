@@ -560,12 +560,37 @@ export interface UpdateWorkspaceModelSettingsInput {
   journalTabTypeIds?: string[];
 }
 
+export interface PublicTranscriptionSettings {
+  whisperUrl: string;
+  whisperModel: string;
+  hasWhisperApiKey: boolean;
+  language: string;
+  allowCloudFallback: boolean;
+  configured: boolean;
+  source: string;
+}
+
+export interface PublicImapSettings {
+  host: string;
+  port: number;
+  username: string;
+  hasPassword: boolean;
+  folder: string;
+  processedFolder: string;
+  markAsRead: boolean;
+  maxPerSync: number;
+  configured: boolean;
+  source: string;
+}
+
 export interface PublicServerSettings {
   ai: PublicAiSettings;
   sensitiveAi: PublicAiSettings;
   caldav: PublicCaldavSettings;
   immich?: PublicImmichSettings;
   workspaceModel?: WorkspaceModelSettings;
+  transcription?: PublicTranscriptionSettings;
+  imap?: PublicImapSettings;
 }
 
 export interface UpdateAiSettingsPayload {
@@ -606,6 +631,79 @@ export interface UpdateServerSettingsInput {
     clearApiKey?: boolean;
   };
   workspaceModel?: UpdateWorkspaceModelSettingsInput;
+  transcription?: {
+    whisperUrl?: string;
+    whisperModel?: string;
+    whisperApiKey?: string;
+    clearWhisperApiKey?: boolean;
+    language?: string;
+    allowCloudFallback?: boolean;
+  };
+  imap?: {
+    host?: string;
+    port?: number;
+    username?: string;
+    password?: string;
+    clearPassword?: boolean;
+    folder?: string;
+    processedFolder?: string;
+    markAsRead?: boolean;
+    maxPerSync?: number;
+  };
+}
+
+export interface EmailMatchedContact {
+  id: string;
+  title: string;
+  icon: string;
+}
+
+export interface EmailAttachmentPreview {
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export interface EmailImportPreview {
+  filename: string;
+  subject: string;
+  fromName: string;
+  fromEmail: string;
+  to: string;
+  date: string;
+  time: string;
+  messageId: string;
+  snippet: string;
+  alreadyImported: boolean;
+  matchedContact: EmailMatchedContact | null;
+  attachments: EmailAttachmentPreview[];
+}
+
+export interface ImportEmailRequest {
+  filename: string;
+  dataBase64: string;
+  contactEntityId?: string | null;
+  communicationTypeId?: string | null;
+  direction?: string | null;
+  includeAttachments?: boolean;
+  markSensitive?: boolean;
+}
+
+export interface EmailImportResult {
+  entityId: string;
+  title: string;
+  skippedDuplicate: boolean;
+  attachmentsImported: number;
+  matchedContactId: string | null;
+}
+
+export interface ImapSyncResult {
+  folder: string;
+  scanned: number;
+  imported: number;
+  skippedDuplicates: number;
+  errors: string[];
+  createdEntityIds: string[];
 }
 
 export interface ImmichPhotoItem {

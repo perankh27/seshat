@@ -52,6 +52,7 @@ interface MenuBarProps {
   onOpenImportObsidian?: () => void;
   onOpenImportBank?: () => void;
   onOpenImportWhatsapp?: () => void;
+  onOpenImportEmail?: () => void;
   onOpenCarddavSync?: () => void;
   onSyncJournalNextcloud?: () => void;
   onTriggerSync?: () => void;
@@ -90,6 +91,7 @@ export function MenuBar({
   onOpenImportObsidian,
   onOpenImportBank,
   onOpenImportWhatsapp,
+  onOpenImportEmail,
   onOpenCarddavSync,
   onSyncJournalNextcloud,
   onTriggerSync,
@@ -202,6 +204,13 @@ export function MenuBar({
       label: tx("Importieren (WhatsApp-Chat .zip / .txt)…", "Import (WhatsApp Chat .zip / .txt)…"),
       disabled: !onOpenImportWhatsapp,
       onSelect: () => onOpenImportWhatsapp?.(),
+    },
+    {
+      type: "item",
+      id: "import-email",
+      label: tx("Importieren (E-Mail .eml / IMAP)…", "Import (Email .eml / IMAP)…"),
+      disabled: !onOpenImportEmail,
+      onSelect: () => onOpenImportEmail?.(),
     },
     {
       type: "item",

@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod assistant;
+pub mod imap_sync;
 pub mod immich;
 pub mod journal_sync;
 pub mod nextcloud_caldav;
@@ -7,6 +8,7 @@ pub mod nextcloud_carddav;
 pub mod parcels;
 pub mod settings;
 pub mod store;
+pub mod transcribe;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -285,6 +287,10 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/v1/web/attachments/{id}/ocr",
             post(web_ocr_attachment_handler),
         )
+        .route(
+            "/api/v1/web/attachments/{id}/transcribe",
+            post(web_transcribe_attachment_handler),
+        )
         .route("/api/v1/web/predicates", post(web_create_predicate_handler))
         .route(
             "/api/v1/web/predicates/{id}",
@@ -383,6 +389,18 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/v1/web/settings/test-immich",
             post(web_test_immich_settings_handler),
         )
+        .route(
+            "/api/v1/web/settings/test-transcription",
+            post(web_test_transcription_settings_handler),
+        )
+        .route(
+            "/api/v1/web/settings/test-imap",
+            post(web_test_imap_settings_handler),
+        )
+        .route(
+            "/api/v1/web/imap/sync",
+            post(web_sync_imap_handler),
+        )
         .route("/api/v1/web/immich/day", get(web_immich_day_photos_handler))
         .route(
             "/api/v1/web/immich/assets/{id}/thumbnail",
@@ -411,6 +429,14 @@ pub fn build_router(state: ServerState) -> Router {
         .route(
             "/api/v1/web/import/whatsapp",
             post(web_import_whatsapp_handler),
+        )
+        .route(
+            "/api/v1/web/import/email/preview",
+            post(web_preview_email_import_handler),
+        )
+        .route(
+            "/api/v1/web/import/email",
+            post(web_import_email_handler),
         )
         .route(
             "/api/v1/web/day/{day_key}/entities",
@@ -1427,6 +1453,165 @@ async fn web_ocr_attachment_handler(
     }
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TranscribeAttachmentRequest {
+    #[serde(default)]
+    force_cloud: bool,
+}
+
+async fn web_transcribe_attachment_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<Json<TranscribeAttachmentRequest>>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let (meta, bytes) = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        match view.get_attachment_bytes(&id) {
+            Ok(pair) => pair,
+            Err(e) => return err_resp(StatusCode::NOT_FOUND, e),
+        }
+    };
+
+    if !seshat_core::transcribe::is_audio_attachment(&meta.mime_type, &meta.filename) {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("Anhang „{}“ ({}) ist keine Audiodatei.", meta.filename, meta.mime_type),
+        );
+    }
+
+    let entity_is_sensitive = state
+        .view
+        .lock()
+        .ok()
+        .and_then(|v| v.is_entity_sensitive(&meta.entity_id).ok())
+        .unwrap_or(false);
+
+    let stored = state
+        .settings
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let tr_cfg = transcribe::TranscriptionConfig::resolve(&stored);
+
+    let mut method = String::new();
+    let mut transcript: Option<String> = None;
+
+    // 1. Prefer configured local Whisper HTTP server (also allowed for sensitive entities!)
+    if !req.force_cloud && tr_cfg.whisper_endpoint().is_some() {
+        match transcribe::transcribe_via_whisper_http(&tr_cfg, &meta.filename, &meta.mime_type, &bytes).await {
+            Ok(txt) => {
+                method = format!("whisper:{}", tr_cfg.whisper_model);
+                transcript = Some(txt);
+            }
+            Err(e) => {
+                if entity_is_sensitive || !tr_cfg.allow_cloud_fallback {
+                    return err_resp(StatusCode::BAD_GATEWAY, e);
+                }
+                tracing::warn!("Whisper HTTP transcription failed, attempting fallback: {e}");
+            }
+        }
+    }
+
+    // 2. Try local `whisper` CLI if installed
+    if transcript.is_none() && !req.force_cloud {
+        let b_clone = bytes.clone();
+        let m_clone = meta.mime_type.clone();
+        let n_clone = meta.filename.clone();
+        let lang_clone = if tr_cfg.language.trim().is_empty() || tr_cfg.language == "auto" {
+            None
+        } else {
+            Some(tr_cfg.language.clone())
+        };
+        if let Ok(Ok(Ok(seshat_core::transcribe::LocalTranscribeOutcome::Text(txt)))) =
+            tokio::time::timeout(
+                std::time::Duration::from_secs(180),
+                tokio::task::spawn_blocking(move || {
+                    seshat_core::transcribe::local_whisper_cli_bytes(
+                        &b_clone,
+                        &m_clone,
+                        &n_clone,
+                        lang_clone.as_deref(),
+                    )
+                }),
+            )
+            .await
+        {
+            method = "whisper-cli".to_string();
+            transcript = Some(txt);
+        }
+    }
+
+    // 3. Optional Gemini Multimodal fallback — STRICTLY blocked for sensitive entities!
+    let final_text = match transcript {
+        Some(t) => t,
+        None => {
+            if entity_is_sensitive {
+                return err_resp(
+                    StatusCode::FORBIDDEN,
+                    "Dieses Objekt ist als „Sensible Daten“ markiert. Cloud-Transkription ist gesperrt — bitte konfiguriere unter Einstellungen → Audio (Whisper) einen lokalen Whisper-Server.",
+                );
+            }
+            if !tr_cfg.allow_cloud_fallback && !req.force_cloud {
+                return err_resp(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Kein lokaler Whisper-Server konfiguriert und Cloud-Fallback ist deaktiviert (Einstellungen → Audio (Whisper)).",
+                );
+            }
+            let Some(ai_cfg) = assistant::AssistantConfig::resolve(&stored) else {
+                return err_resp(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Kein Whisper-Server und kein Gemini-API-Key konfiguriert (Einstellungen → Audio (Whisper) oder KI-Assistent).",
+                );
+            };
+            method = format!("gemini-audio:{}", ai_cfg.model);
+            match transcribe::transcribe_via_gemini(
+                &ai_cfg,
+                &meta.filename,
+                &meta.mime_type,
+                &bytes,
+                &tr_cfg.language,
+            )
+            .await
+            {
+                Ok(t) => t,
+                Err(e) => return err_resp(StatusCode::BAD_GATEWAY, e),
+            }
+        }
+    };
+
+    let updated = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.update_attachment_text(&id, Some(final_text.clone()))
+    };
+
+    match updated {
+        Ok(updated_meta) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(OcrAttachmentResponse {
+                attachment: updated_meta,
+                text: final_text,
+                method,
+            })
+            .into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 async fn web_delete_attachment_handler(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -2016,6 +2201,8 @@ async fn web_get_settings_handler(
         caldav: nextcloud_caldav::public_caldav_settings(&stored),
         immich: immich::public_immich_settings(&stored),
         workspace_model: stored.workspace_model.clone(),
+        transcription: transcribe::public_transcription_settings(&stored),
+        imap: imap_sync::public_imap_settings(&stored),
     };
     (StatusCode::OK, Json(pub_settings)).into_response()
 }
@@ -2047,6 +2234,8 @@ async fn web_update_settings_handler(
         caldav: nextcloud_caldav::public_caldav_settings(&updated),
         immich: immich::public_immich_settings(&updated),
         workspace_model: updated.workspace_model.clone(),
+        transcription: transcribe::public_transcription_settings(&updated),
+        imap: imap_sync::public_imap_settings(&updated),
     };
     (StatusCode::OK, Json(pub_settings)).into_response()
 }
@@ -2404,6 +2593,118 @@ async fn web_import_whatsapp_handler(
         Ok(import_res) => {
             if let Err(e) = state.flush_web_ops_to_store() {
                 return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            (StatusCode::OK, Json(import_res)).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_test_transcription_settings_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    body: Option<Json<settings::UpdateServerSettingsInput>>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let effective = resolve_settings_with_draft(&state, body.map(|Json(v)| v));
+    let res = transcribe::test_transcription_connection(&effective).await;
+    (StatusCode::OK, Json(res)).into_response()
+}
+
+async fn web_test_imap_settings_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    body: Option<Json<settings::UpdateServerSettingsInput>>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let effective = resolve_settings_with_draft(&state, body.map(|Json(v)| v));
+    let res = imap_sync::test_imap_connection(&effective).await;
+    (StatusCode::OK, Json(res)).into_response()
+}
+
+async fn web_sync_imap_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let stored = match state.settings.lock() {
+        Ok(g) => g.clone(),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let comm_type_id = if stored.workspace_model.communication_type_id.trim().is_empty() {
+        None
+    } else {
+        Some(stored.workspace_model.communication_type_id.clone())
+    };
+    match imap_sync::sync_imap_folder(&state.view, &stored, comm_type_id).await {
+        Ok(res) => {
+            if res.imported > 0 {
+                if let Err(e) = state.flush_web_ops_to_store() {
+                    return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+                }
+            }
+            (StatusCode::OK, Json(res)).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EmailPreviewPayload {
+    filename: String,
+    data_base64: String,
+}
+
+async fn web_preview_email_import_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(payload): Json<EmailPreviewPayload>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let raw = match seshat_core::util::base64_decode(&payload.data_base64) {
+        Ok(b) => b,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, format!("Ungültiges Base64: {e}")),
+    };
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.preview_email_bytes(&payload.filename, &raw) {
+        Ok(pv) => (StatusCode::OK, Json(pv)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_import_email_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<seshat_core::import_email::ImportEmailRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let res = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.import_email_bytes(input)
+    };
+    match res {
+        Ok(import_res) => {
+            if !import_res.skipped_duplicate {
+                if let Err(e) = state.flush_web_ops_to_store() {
+                    return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+                }
             }
             (StatusCode::OK, Json(import_res)).into_response()
         }
