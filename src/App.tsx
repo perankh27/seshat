@@ -490,6 +490,9 @@ export function App() {
   const [newDialogPrioritizedTypeIds, setNewDialogPrioritizedTypeIds] = useState<string[]>([]);
   const [newDialogSubmitLabel, setNewDialogSubmitLabel] = useState<string | undefined>(undefined);
   const [newDialogInitialDate, setNewDialogInitialDate] = useState<string | undefined>(undefined);
+  const [newDialogInitialPropValues, setNewDialogInitialPropValues] = useState<
+    Record<string, string> | undefined
+  >(undefined);
   const [newDialogStayOnCurrent, setNewDialogStayOnCurrent] = useState(false);
   const pendingQuickCreateResolveRef = useRef<((entity: Entity | null) => void) | null>(null);
   const [syncOpen, setSyncOpen] = useState(false);
@@ -2330,7 +2333,9 @@ export function App() {
             onOpenTypeInSplit={(typeId) => setSplitNav({ view: "types", typeId })}
             onNewObjectForType={(typeId, opts) => {
               setNewDialogTypeIds([typeId]);
+              setNewDialogInitialTitle(opts?.initialTitle ?? "");
               setNewDialogInitialDate(opts?.initialDate);
+              setNewDialogInitialPropValues(opts?.initialPropValues);
               setNewDialogStayOnCurrent(Boolean(opts?.stayOnCurrent));
               setNewDialogKind("object");
             }}
@@ -2615,8 +2620,12 @@ export function App() {
                     onSelectEntity={(id) => setSplitNav({ view: "entity", entityId: id })}
                     onOpenType={(typeId) => setSplitNav({ view: "types", typeId })}
                     onOpenTypeInSplit={(typeId) => openInTab({ view: "types", typeId })}
-                    onNewObjectForType={(typeId) => {
+                    onNewObjectForType={(typeId, opts) => {
                       setNewDialogTypeIds([typeId]);
+                      setNewDialogInitialTitle(opts?.initialTitle ?? "");
+                      setNewDialogInitialDate(opts?.initialDate);
+                      setNewDialogInitialPropValues(opts?.initialPropValues);
+                      setNewDialogStayOnCurrent(Boolean(opts?.stayOnCurrent));
                       setNewDialogKind("object");
                     }}
                     onWorkspaceMutated={() => {
@@ -2704,6 +2713,10 @@ export function App() {
                     onDeletePredicate={handleDeletePredicate}
                     onNewObjectForType={(typeId) => {
                       setNewDialogTypeIds([typeId]);
+                      setNewDialogInitialTitle("");
+                      setNewDialogInitialDate(undefined);
+                      setNewDialogInitialPropValues(undefined);
+                      setNewDialogStayOnCurrent(false);
                       setNewDialogKind("object");
                     }}
                     onSelectEntity={(id) => setSplitNav({ view: "entity", entityId: id })}
@@ -2809,6 +2822,7 @@ export function App() {
           initialTypeIds={newDialogTypeIds}
           initialTitle={newDialogInitialTitle}
           initialDate={newDialogInitialDate}
+          initialPropValues={newDialogInitialPropValues}
           prioritizedTypeIds={newDialogPrioritizedTypeIds}
           submitLabel={newDialogSubmitLabel}
           onClose={() => {
@@ -2816,6 +2830,7 @@ export function App() {
             setNewDialogTypeIds([]);
             setNewDialogInitialTitle("");
             setNewDialogInitialDate(undefined);
+            setNewDialogInitialPropValues(undefined);
             setNewDialogStayOnCurrent(false);
             setNewDialogPrioritizedTypeIds([]);
             setNewDialogSubmitLabel(undefined);

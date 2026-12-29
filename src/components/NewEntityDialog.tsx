@@ -38,6 +38,7 @@ interface NewEntityDialogProps {
   initialTypeIds?: string[];
   initialTitle?: string;
   initialDate?: string;
+  initialPropValues?: Record<string, string>;
   prioritizedTypeIds?: string[];
   submitLabel?: string;
   onClose: () => void;
@@ -67,6 +68,7 @@ export function NewEntityDialog({
   initialTypeIds = [],
   initialTitle = "",
   initialDate,
+  initialPropValues,
   prioritizedTypeIds = [],
   submitLabel,
   onClose,
@@ -115,8 +117,19 @@ export function NewEntityDialog({
     setTypeHighlightIdx(0);
     setAllTypesOpen(false);
     setIconPickerOpen(false);
-    setExtraPredIds([]);
-    setPropDrafts({});
+    const seedProps: Record<string, string> = {};
+    const seedExtra: string[] = [];
+    if (initialPropValues) {
+      for (const [pid, val] of Object.entries(initialPropValues)) {
+        if (pid && val) {
+          seedProps[pid] = val;
+          seedExtra.push(pid);
+          manualEditedPredIdsRef.current.add(pid);
+        }
+      }
+    }
+    setExtraPredIds(seedExtra);
+    setPropDrafts(seedProps);
     setIconManuallyEdited(false);
     setApplyTypeTemplate(true);
     setTemplateCache({});
@@ -126,7 +139,7 @@ export function NewEntityDialog({
     } else {
       setIcon(kind === "type" ? "🏷️" : "📄");
     }
-  }, [open, kind, initialTypeIds, initialTitle, types]);
+  }, [open, kind, initialTypeIds, initialTitle, initialPropValues, types]);
 
   useEffect(() => {
     if (allTypesOpen) {

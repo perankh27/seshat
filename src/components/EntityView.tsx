@@ -23,6 +23,7 @@ import {
   Link2,
   List,
   ListChecks,
+  MessageSquarePlus,
   MoreHorizontal,
   Plus,
   RefreshCw,
@@ -108,7 +109,12 @@ interface EntityViewProps {
   onOpenTypeInSplit?: (typeId: string) => void;
   onNewObjectForType?: (
     typeId: string,
-    opts?: { initialDate?: string; stayOnCurrent?: boolean },
+    opts?: {
+      initialDate?: string;
+      initialTitle?: string;
+      initialPropValues?: Record<string, string>;
+      stayOnCurrent?: boolean;
+    },
   ) => void;
   onWorkspaceMutated?: () => void;
   onEmbeddedObjectRelocated?: (newDayKey: string) => void;
@@ -1378,6 +1384,45 @@ export function EntityView({
             <Tags size={13} />
             <span>{tx("Typ ändern", "Edit types")}</span>
           </button>
+
+          {isContactLike && workspaceModel.communicationTypeId && onNewObjectForType && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                const commTypeId = workspaceModel.communicationTypeId;
+                const contactPred =
+                  allPredicates.find((p) => {
+                    if (p.valueType !== "entity_ref") return false;
+                    const s = p.slug.trim().toLowerCase();
+                    const t = p.title.trim().toLowerCase();
+                    return s === "kontakt" || s === "contact" || t === "kontakt" || t === "contact";
+                  }) ??
+                  allPredicates.find((p) => {
+                    if (p.valueType !== "entity_ref") return false;
+                    const defs =
+                      p.defaultForTypeIds && p.defaultForTypeIds.length > 0
+                        ? p.defaultForTypeIds
+                        : p.defaultForTypeId
+                          ? [p.defaultForTypeId]
+                          : [];
+                    return defs.includes(commTypeId);
+                  });
+                onNewObjectForType(commTypeId, {
+                  initialDate: todayKey,
+                  initialPropValues: contactPred ? { [contactPred.id]: entity.id } : undefined,
+                  stayOnCurrent: false,
+                });
+              }}
+              title={tx(
+                `Neue Kommunikation (Anruf, Chat, E-Mail, Besuch) für „${entity.title}“ mit heutigem Datum erfassen`,
+                `Log new communication (call, chat, email, visit) for "${entity.title}" with today's date`,
+              )}
+            >
+              <MessageSquarePlus size={13} />
+              <span>{tx("Kommunikation protokollieren", "Log communication")}</span>
+            </button>
+          )}
 
           {isContactLike && carddavStatus?.configured && (
             <button
