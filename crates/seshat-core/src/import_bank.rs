@@ -1248,6 +1248,9 @@ fn ensure_predicate(
         target_type_id: target_type_id.map(str::to_string),
         target_type_ids: None,
         formula: None,
+        inverse_label: None,
+        cardinality: None,
+        show_as_tab: None,
     })
 }
 

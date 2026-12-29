@@ -1257,6 +1257,9 @@ fn find_or_create_pred(
         target_type_id: None,
         target_type_ids: None,
         formula: None,
+        inverse_label: None,
+        cardinality: None,
+        show_as_tab: None,
     })
     .map_err(|e| e.to_string())
 }

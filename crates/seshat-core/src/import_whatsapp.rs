@@ -708,6 +708,9 @@ fn ensure_comm_predicate(
         target_type_id: None,
         target_type_ids: None,
         formula: None,
+        inverse_label: None,
+        cardinality: None,
+        show_as_tab: None,
     })
 }
 

@@ -1098,6 +1098,9 @@ impl SeshatDb {
                         target_type_id: None,
                         target_type_ids: None,
                         formula: None,
+                        inverse_label: None,
+                        cardinality: None,
+                        show_as_tab: None,
                         archived: None,
                     });
                 }
@@ -1119,6 +1122,9 @@ impl SeshatDb {
                     target_type_id,
                     target_type_ids: None,
                     formula: None,
+                    inverse_label: None,
+                    cardinality: None,
+                    show_as_tab: None,
                 })?;
                 self.set_import_mapping(IMPORT_SOURCE, &pred_key_map, &created.id)?;
                 rel_key_to_pred.insert(rk.clone(), (created.id, created.value_type));

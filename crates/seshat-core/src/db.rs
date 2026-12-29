@@ -94,7 +94,10 @@ impl SeshatDb {
                 unit TEXT,
                 default_for_type_id TEXT REFERENCES entities(id) ON DELETE SET NULL,
                 target_type_id TEXT REFERENCES entities(id) ON DELETE SET NULL,
-                formula TEXT
+                formula TEXT,
+                inverse_label TEXT,
+                cardinality TEXT,
+                show_as_tab INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS predicate_default_types (
@@ -196,6 +199,24 @@ impl SeshatDb {
         if !cols.iter().any(|c| c == "formula") {
             self.conn.execute(
                 "ALTER TABLE predicate_defs ADD COLUMN formula TEXT",
+                [],
+            )?;
+        }
+        if !cols.iter().any(|c| c == "inverse_label") {
+            self.conn.execute(
+                "ALTER TABLE predicate_defs ADD COLUMN inverse_label TEXT",
+                [],
+            )?;
+        }
+        if !cols.iter().any(|c| c == "cardinality") {
+            self.conn.execute(
+                "ALTER TABLE predicate_defs ADD COLUMN cardinality TEXT",
+                [],
+            )?;
+        }
+        if !cols.iter().any(|c| c == "show_as_tab") {
+            self.conn.execute(
+                "ALTER TABLE predicate_defs ADD COLUMN show_as_tab INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
         }
@@ -478,7 +499,7 @@ impl SeshatDb {
 
     pub fn list_archived_predicates(&self) -> Result<Vec<PredicateDef>> {
         let mut stmt = self.conn.prepare(
-            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula
+            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab
              FROM predicate_defs p
              JOIN entities e ON e.id = p.predicate_id
              WHERE e.archived = 1
@@ -500,6 +521,9 @@ impl SeshatDb {
                     target_type_id: r.get(9)?,
                     target_type_ids: Vec::new(),
                     formula: r.get(10)?,
+                    inverse_label: r.get(11)?,
+                    cardinality: r.get(12)?,
+                    show_as_tab: r.get::<_, i64>(13).unwrap_or(0) != 0,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -991,7 +1015,7 @@ impl SeshatDb {
 
     pub fn list_predicates(&self) -> Result<Vec<PredicateDef>> {
         let mut stmt = self.conn.prepare(
-            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula
+            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab
              FROM predicate_defs p
              JOIN entities e ON e.id = p.predicate_id
              WHERE e.archived = 0
@@ -1013,6 +1037,9 @@ impl SeshatDb {
                     target_type_id: r.get(9)?,
                     target_type_ids: Vec::new(),
                     formula: r.get(10)?,
+                    inverse_label: r.get(11)?,
+                    cardinality: r.get(12)?,
+                    show_as_tab: r.get::<_, i64>(13).unwrap_or(0) != 0,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1667,9 +1694,20 @@ impl SeshatDb {
             }
         };
 
+        let inverse_label = input
+            .inverse_label
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let cardinality = input
+            .cardinality
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| s == "one" || s == "many");
+        let show_as_tab = input.show_as_tab.unwrap_or(false);
+        let show_as_tab_int = if show_as_tab { 1i64 } else { 0i64 };
+
         self.conn.execute(
-            "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula, inverse_label, cardinality, show_as_tab)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 entity.id,
                 slug,
@@ -1678,7 +1716,10 @@ impl SeshatDb {
                 input.unit,
                 primary_default_type_id,
                 primary_target_type_id,
-                formula
+                formula,
+                inverse_label,
+                cardinality,
+                show_as_tab_int
             ],
         )?;
         self.set_default_types_for_predicate(&entity.id, &default_for_type_ids)?;
@@ -1695,6 +1736,9 @@ impl SeshatDb {
             target_type_id: primary_target_type_id,
             target_type_ids: Some(target_type_ids),
             formula,
+            inverse_label,
+            cardinality,
+            show_as_tab: Some(show_as_tab),
         })?;
 
         self.get_predicate(&entity.id)
@@ -1773,6 +1817,23 @@ impl SeshatDb {
             }
         };
 
+        let inverse_label = match input.inverse_label {
+            None => current_pred.inverse_label,
+            Some(s) => {
+                let trimmed = s.trim().to_string();
+                if trimmed.is_empty() { None } else { Some(trimmed) }
+            }
+        };
+        let cardinality = match input.cardinality {
+            None => current_pred.cardinality,
+            Some(s) => {
+                let low = s.trim().to_lowercase();
+                if low == "one" || low == "many" { Some(low) } else { None }
+            }
+        };
+        let show_as_tab = input.show_as_tab.unwrap_or(current_pred.show_as_tab);
+        let show_as_tab_int = if show_as_tab { 1i64 } else { 0i64 };
+
         let now = Utc::now().to_rfc3339();
         let archived_int = if archived { 1i64 } else { 0i64 };
 
@@ -1781,7 +1842,7 @@ impl SeshatDb {
             params![title, icon, color, now, archived_int, input.id],
         )?;
         self.conn.execute(
-            "UPDATE predicate_defs SET slug = ?1, value_type = ?2, temporal_mode = ?3, unit = ?4, default_for_type_id = ?5, target_type_id = ?6, formula = ?7 WHERE predicate_id = ?8",
+            "UPDATE predicate_defs SET slug = ?1, value_type = ?2, temporal_mode = ?3, unit = ?4, default_for_type_id = ?5, target_type_id = ?6, formula = ?7, inverse_label = ?8, cardinality = ?9, show_as_tab = ?10 WHERE predicate_id = ?11",
             params![
                 slug,
                 value_type.as_str(),
@@ -1790,6 +1851,9 @@ impl SeshatDb {
                 primary_default_type_id,
                 primary_target_type_id,
                 formula,
+                inverse_label,
+                cardinality,
+                show_as_tab_int,
                 input.id
             ],
         )?;
@@ -1821,6 +1885,9 @@ impl SeshatDb {
             target_type_id: primary_target_type_id,
             target_type_ids: Some(target_type_ids),
             formula,
+            inverse_label,
+            cardinality,
+            show_as_tab: Some(show_as_tab),
         })?;
 
         self.get_predicate(&input.id)
@@ -1991,7 +2058,7 @@ impl SeshatDb {
         let mut pred = self
             .conn
             .query_row(
-                "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula
+                "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab
                  FROM predicate_defs p
                  JOIN entities e ON e.id = p.predicate_id
                  WHERE p.predicate_id = ?1",
@@ -2011,6 +2078,9 @@ impl SeshatDb {
                         target_type_id: r.get(9)?,
                         target_type_ids: Vec::new(),
                         formula: r.get(10)?,
+                        inverse_label: r.get(11)?,
+                        cardinality: r.get(12)?,
+                        show_as_tab: r.get::<_, i64>(13).unwrap_or(0) != 0,
                     })
                 },
             )
@@ -3211,6 +3281,9 @@ impl SeshatDb {
                 target_type_id: p.target_type_id,
                 target_type_ids: Some(p.target_type_ids),
                 formula: p.formula,
+                inverse_label: p.inverse_label,
+                cardinality: p.cardinality,
+                show_as_tab: Some(p.show_as_tab),
             })?;
         }
 
@@ -3474,6 +3547,9 @@ impl SeshatDb {
                 target_type_id,
                 target_type_ids,
                 formula,
+                inverse_label,
+                cardinality,
+                show_as_tab,
             } => {
                 let effective_ids = normalize_id_list(
                     default_for_type_ids
@@ -3487,9 +3563,10 @@ impl SeshatDb {
                         .unwrap_or_else(|| target_type_id.clone().into_iter().collect()),
                 );
                 let primary_target_id = effective_target_ids.first().cloned();
+                let show_as_tab_int = if show_as_tab.unwrap_or(false) { 1i64 } else { 0i64 };
                 self.conn.execute(
-                    "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula, inverse_label, cardinality, show_as_tab)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                      ON CONFLICT(predicate_id) DO UPDATE SET
                         slug = excluded.slug,
                         value_type = excluded.value_type,
@@ -3497,7 +3574,10 @@ impl SeshatDb {
                         unit = excluded.unit,
                         default_for_type_id = excluded.default_for_type_id,
                         target_type_id = excluded.target_type_id,
-                        formula = excluded.formula",
+                        formula = excluded.formula,
+                        inverse_label = excluded.inverse_label,
+                        cardinality = excluded.cardinality,
+                        show_as_tab = excluded.show_as_tab",
                     params![
                         predicate_id,
                         slug,
@@ -3506,7 +3586,10 @@ impl SeshatDb {
                         unit,
                         primary_id,
                         primary_target_id,
-                        formula
+                        formula,
+                        inverse_label,
+                        cardinality,
+                        show_as_tab_int
                     ],
                 )?;
                 self.set_default_types_for_predicate(predicate_id, &effective_ids)?;
@@ -4289,6 +4372,9 @@ impl SeshatDb {
             target_type_id: None,
             target_type_ids: Some(Vec::new()),
             formula: None,
+            inverse_label: None,
+            cardinality: None,
+            show_as_tab: Some(false),
         })?;
 
         self.get_predicate(&id)
@@ -4390,6 +4476,9 @@ impl SeshatDb {
             target_type_id: None,
             target_type_ids: Some(Vec::new()),
             formula,
+            inverse_label: None,
+            cardinality: None,
+            show_as_tab: Some(false),
         })?;
 
         self.get_predicate(&id)
@@ -4422,6 +4511,9 @@ impl SeshatDb {
             target_type_id: None,
             target_type_ids: None,
             formula: None,
+            inverse_label: None,
+            cardinality: None,
+            show_as_tab: None,
             archived: None,
         })?;
         Ok(())
@@ -5443,6 +5535,9 @@ mod tests {
                 target_type_id: None,
                 target_type_ids: None,
                 formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
             })
             .unwrap();
         assert_eq!(temp.slug, "koerpertemperatur");
@@ -5552,6 +5647,9 @@ mod tests {
                 target_type_id: None,
                 target_type_ids: None,
                 formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
                 archived: None,
             })
             .unwrap();
@@ -5769,6 +5867,9 @@ mod tests {
                 target_type_id: Some(type_seller.id.clone()),
                 target_type_ids: Some(vec![type_seller.id.clone(), type_article.id.clone()]),
                 formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
             })
             .unwrap();
         assert_eq!(seller_pred.target_type_ids.len(), 2);
@@ -5821,6 +5922,9 @@ mod tests {
                 target_type_id: None,
                 target_type_ids: None,
                 formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
             })
             .unwrap();
 
@@ -5907,6 +6011,9 @@ mod tests {
                 target_type_id: None,
                 target_type_ids: None,
                 formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
             })
             .unwrap();
         assert_eq!(website.default_for_type_ids.len(), 2);
@@ -6349,6 +6456,9 @@ mod tests {
                 target_type_id: None,
                 target_type_ids: None,
                 formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
             })
             .unwrap();
         let p_price = db
@@ -6365,6 +6475,9 @@ mod tests {
                 target_type_id: None,
                 target_type_ids: None,
                 formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
             })
             .unwrap();
         let obj = db
@@ -6521,6 +6634,9 @@ mod tests {
                 target_type_id: None,
                 target_type_ids: None,
                 formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
             })
             .unwrap();
 
@@ -6545,6 +6661,9 @@ mod tests {
                 target_type_id: None,
                 target_type_ids: None,
                 formula: Some("days_until_anniversary(geburtsdatum)".into()),
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
             })
             .unwrap();
 
@@ -6563,6 +6682,9 @@ mod tests {
                 target_type_id: None,
                 target_type_ids: None,
                 formula: Some("not_a_func(x)".into()),
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
             })
             .is_err());
 
@@ -6707,6 +6829,9 @@ mod tests {
                 target_type_id: None,
                 target_type_ids: None,
                 formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
             })
             .unwrap();
         let p_jahr = dev_a
@@ -6723,6 +6848,9 @@ mod tests {
                 target_type_id: None,
                 target_type_ids: None,
                 formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
             })
             .unwrap();
         let p_monat = dev_a
@@ -6739,6 +6867,9 @@ mod tests {
                 target_type_id: None,
                 target_type_ids: None,
                 formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
             })
             .unwrap();
         let p_birthday = dev_a
@@ -6755,6 +6886,9 @@ mod tests {
                 target_type_id: None,
                 target_type_ids: None,
                 formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
             })
             .unwrap();
 
@@ -6974,5 +7108,87 @@ mod tests {
             &dev_b.get_entity(&day_new.entity_id).unwrap().doc_json,
             &comm.id
         ));
+    }
+
+    #[test]
+    fn relation_metadata_persists_and_syncs() {
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        let dev_b = SeshatDb::open_in_memory().unwrap();
+
+        let t_dog = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Type,
+                title: "Hund".into(),
+                icon: Some("🐕".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+        let t_person = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Type,
+                title: "Person".into(),
+                icon: Some("👤".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+
+        let pred = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Besitzer".into(),
+                slug: Some("besitzer".into()),
+                icon: Some("👤".into()),
+                color: None,
+                value_type: ValueType::EntityRef,
+                temporal_mode: TemporalMode::Snapshot,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: Some(vec![t_dog.id.clone()]),
+                target_type_id: None,
+                target_type_ids: Some(vec![t_person.id.clone()]),
+                formula: None,
+                inverse_label: Some("ist Besitzer von".into()),
+                cardinality: Some("one".into()),
+                show_as_tab: Some(true),
+            })
+            .unwrap();
+
+        assert_eq!(pred.inverse_label.as_deref(), Some("ist Besitzer von"));
+        assert_eq!(pred.cardinality.as_deref(), Some("one"));
+        assert!(pred.show_as_tab);
+
+        let updated = dev_a
+            .update_predicate(UpdatePredicateInput {
+                id: pred.id.clone(),
+                title: None,
+                slug: None,
+                icon: None,
+                color: None,
+                value_type: None,
+                temporal_mode: None,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: Some("Hunde".into()),
+                cardinality: Some("many".into()),
+                show_as_tab: Some(true),
+                archived: None,
+            })
+            .unwrap();
+        assert_eq!(updated.inverse_label.as_deref(), Some("Hunde"));
+        assert_eq!(updated.cardinality.as_deref(), Some("many"));
+
+        let ops = dev_a.pending_sync_ops(200).unwrap();
+        dev_b.apply_remote_ops(&ops).unwrap();
+        let synced = dev_b.get_predicate(&pred.id).unwrap();
+        assert_eq!(synced.inverse_label.as_deref(), Some("Hunde"));
+        assert_eq!(synced.cardinality.as_deref(), Some("many"));
+        assert!(synced.show_as_tab);
     }
 }

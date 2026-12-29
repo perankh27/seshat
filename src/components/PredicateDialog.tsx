@@ -19,6 +19,8 @@ interface PredicateDialogProps {
   types: EntityRefBadge[];
   allPredicates?: PredicateDef[];
   initialDefaultTypeId?: string;
+  initialTargetTypeId?: string;
+  initialValueType?: ValueType;
   onClose: () => void;
   onCreate: (input: CreatePredicateInput) => Promise<void>;
   onUpdate: (input: UpdatePredicateInput) => Promise<void>;
@@ -64,6 +66,8 @@ export function PredicateDialog({
   types,
   allPredicates = [],
   initialDefaultTypeId = "",
+  initialTargetTypeId = "",
+  initialValueType,
   onClose,
   onCreate,
   onUpdate,
@@ -77,6 +81,9 @@ export function PredicateDialog({
   const [unit, setUnit] = useState("");
   const [defaultTypeIds, setDefaultTypeIds] = useState<string[]>([]);
   const [targetTypeIds, setTargetTypeIds] = useState<string[]>([]);
+  const [inverseLabel, setInverseLabel] = useState("");
+  const [cardinality, setCardinality] = useState<"one" | "many">("one");
+  const [showAsTab, setShowAsTab] = useState(true);
   const [isComputed, setIsComputed] = useState(false);
   const [formulaPreset, setFormulaPreset] = useState<FormulaPreset>("age");
   const [sourceSlug, setSourceSlug] = useState("geburtsdatum");
@@ -125,6 +132,9 @@ export function PredicateDialog({
             ? [editing.targetTypeId]
             : [];
       setTargetTypeIds(existingTargets);
+      setInverseLabel(editing.inverseLabel ?? "");
+      setCardinality(editing.cardinality === "many" ? "many" : "one");
+      setShowAsTab(Boolean(editing.showAsTab));
 
       const existingFormula = editing.formula?.trim() ?? "";
       if (existingFormula) {
@@ -140,19 +150,23 @@ export function PredicateDialog({
         setSourceSlug(pickDefaultDateSlug(allPredicates));
       }
     } else {
+      const startValueType: ValueType = initialValueType ?? (initialTargetTypeId ? "entity_ref" : "number");
       setTitle("");
-      setIcon("⚡");
-      setValueType("number");
-      setTemporalMode("timeseries");
+      setIcon(startValueType === "entity_ref" ? "🔗" : "⚡");
+      setValueType(startValueType);
+      setTemporalMode(startValueType === "entity_ref" ? "snapshot" : "timeseries");
       setUnit("");
       setDefaultTypeIds(initialDefaultTypeId ? [initialDefaultTypeId] : []);
-      setTargetTypeIds([]);
+      setTargetTypeIds(initialTargetTypeId ? [initialTargetTypeId] : []);
+      setInverseLabel("");
+      setCardinality("one");
+      setShowAsTab(true);
       setIsComputed(false);
       setFormulaPreset("age");
       setSourceSlug(pickDefaultDateSlug(allPredicates));
       setFormula("");
     }
-  }, [open, editing, initialDefaultTypeId, allPredicates]);
+  }, [open, editing, initialDefaultTypeId, initialTargetTypeId, initialValueType, allPredicates]);
 
   const applyPreset = (preset: FormulaPreset, slugValue: string, autoFillMeta: boolean) => {
     setFormulaPreset(preset);
@@ -228,7 +242,12 @@ export function PredicateDialog({
     setSaving(true);
     setError(null);
     try {
-      const effectiveMode: TemporalMode = isComputed ? "snapshot" : temporalMode;
+      const isRel = valueType === "entity_ref" && !isComputed;
+      const effectiveMode: TemporalMode = isComputed
+        ? "snapshot"
+        : isRel && cardinality === "many"
+          ? "snapshot"
+          : temporalMode;
       if (editing) {
         await onUpdate({
           id: editing.id,
@@ -238,8 +257,11 @@ export function PredicateDialog({
           temporalMode: effectiveMode,
           unit: unit.trim(),
           defaultForTypeIds: defaultTypeIds,
-          targetTypeIds: valueType === "entity_ref" && !isComputed ? targetTypeIds : [],
+          targetTypeIds: isRel ? targetTypeIds : [],
           formula: isComputed ? formula.trim() : "",
+          inverseLabel: isRel ? inverseLabel.trim() : "",
+          cardinality: isRel ? cardinality : "",
+          showAsTab: isRel ? showAsTab : false,
         });
       } else {
         await onCreate({
@@ -249,8 +271,11 @@ export function PredicateDialog({
           temporalMode: effectiveMode,
           unit: unit.trim() || undefined,
           defaultForTypeIds: defaultTypeIds,
-          targetTypeIds: valueType === "entity_ref" && !isComputed ? targetTypeIds : undefined,
+          targetTypeIds: isRel ? targetTypeIds : undefined,
           formula: isComputed ? formula.trim() : undefined,
+          inverseLabel: isRel && inverseLabel.trim() ? inverseLabel.trim() : undefined,
+          cardinality: isRel ? cardinality : undefined,
+          showAsTab: isRel ? showAsTab : undefined,
         });
       }
       onClose();
@@ -519,6 +544,53 @@ export function PredicateDialog({
                     })}
                   </div>
                 )}
+
+                <div className="form-grid" style={{ marginBlockStart: "0.65rem" }}>
+                  <div className="field">
+                    <label htmlFor="pred-inverse-label">
+                      {tx("Inverses Label (Rückrichtung, optional)", "Inverse label (reverse direction, optional)")}
+                    </label>
+                    <input
+                      id="pred-inverse-label"
+                      className="input"
+                      value={inverseLabel}
+                      onChange={(e) => setInverseLabel(e.target.value)}
+                      placeholder={tx("z. B. ist Besitzer von, Hunde, Projekte…", "e.g. owns, dogs, projects…")}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="pred-cardinality">{tx("Kardinalität", "Cardinality")}</label>
+                    <select
+                      id="pred-cardinality"
+                      className="select"
+                      value={cardinality}
+                      onChange={(e) => setCardinality(e.target.value === "many" ? "many" : "one")}
+                    >
+                      <option value="one">{tx("1:1 / N:1 — Einzelverweis (z. B. Hund → Besitzer)", "1:1 / N:1 — Single link (e.g. Dog → Owner)")}</option>
+                      <option value="many">{tx("1:N / M:N — Mehrfachverknüpfung (mehrere Ziele)", "1:N / M:N — Multi-link (multiple targets)")}</option>
+                    </select>
+                  </div>
+                  <div className="field field-full">
+                    <label className="type-role-check" style={{ margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={showAsTab}
+                        onChange={(e) => setShowAsTab(e.target.checked)}
+                      />
+                      <span>
+                        <strong>
+                          {tx("Als eigenen Tab auf Quell- & Ziel-Objekten anzeigen", "Show as dedicated tab on source & target objects")}
+                        </strong>
+                        <small>
+                          {tx(
+                            "Blendet verknüpfte Objekte direkt als eigenen Tab (mit aufklappbaren Live-Karten & Direkt-Verknüpfen) ein — genau wie Journal → Kommunikation.",
+                            "Shows linked objects as their own tab (with expandable live cards & quick linking) — just like Journal → Communication.",
+                          )}
+                        </small>
+                      </span>
+                    </label>
+                  </div>
+                </div>
               </div>
             )}
             <div className="field field-full">

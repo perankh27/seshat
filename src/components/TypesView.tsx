@@ -4,6 +4,8 @@ import {
   ArchiveRestore,
   ArrowLeft,
   FileText,
+  GitFork,
+  LayoutGrid,
   Link2,
   List,
   Pencil,
@@ -30,6 +32,7 @@ import { EmojiPicker } from "./EmojiPicker";
 import { ModalDialog } from "./ModalDialog";
 import { PredicateDialog } from "./PredicateDialog";
 import { RichEditor } from "./RichEditor";
+import { SchemaErdView } from "./SchemaErdView";
 import { TypeDatabasePanel } from "./TypeDatabaseView";
 
 interface TypesViewProps {
@@ -125,10 +128,13 @@ export function TypesView({
     null,
   );
 
-  // Direct Predicate management from any Type card
+  // Direct Predicate management from any Type card or ERD
+  const [viewMode, setViewMode] = useState<"cards" | "erd">("cards");
   const [predDialogOpen, setPredDialogOpen] = useState(false);
   const [editingPred, setEditingPred] = useState<PredicateDef | null>(null);
   const [predDefaultTypeId, setPredDefaultTypeId] = useState<string>("");
+  const [predTargetTypeId, setPredTargetTypeId] = useState<string>("");
+  const [predInitialValueType, setPredInitialValueType] = useState<"number" | "entity_ref" | undefined>(undefined);
   const [assigningTypeId, setAssigningTypeId] = useState<string | null>(null);
 
   // Per-Type Document Template Editor (stored in the Type entity's own docJson)
@@ -1019,21 +1025,77 @@ export function TypesView({
     <div className="main-inner">
       <div className="section-bar" style={{ marginBlockEnd: 0 }}>
         <div>
-            <h1 style={{ margin: 0, fontSize: "1.6rem", letterSpacing: "-0.02em" }}>
-              {tx("Typen / Traits", "Types / Traits")} ({types.length})
-            </h1>
-            <p style={{ margin: "0.2rem 0 0", color: "var(--text-muted)", fontSize: "0.86rem" }}>
-              {tx(
-                "Verwalte hier deine Typen direkt samt Standard-Eigenschaften, Objektliste und Mehrfach-Löschen.",
-                "Manage your types along with default properties, object lists, and bulk actions.",
-              )}
-            </p>
+          <h1 style={{ margin: 0, fontSize: "1.6rem", letterSpacing: "-0.02em" }}>
+            {tx("Typen / Traits", "Types / Traits")} ({types.length})
+          </h1>
+          <p style={{ margin: "0.2rem 0 0", color: "var(--text-muted)", fontSize: "0.86rem" }}>
+            {viewMode === "erd"
+              ? tx(
+                  "Interaktives Entity-Relationship-Diagramm deines Metamodells — Typen verschieben & Relationen direkt per Pfeil verbinden.",
+                  "Interactive Entity-Relationship Diagram of your metamodel — move types & connect relations visually.",
+                )
+              : tx(
+                  "Verwalte hier deine Typen direkt samt Standard-Eigenschaften, Objektliste und Mehrfach-Löschen.",
+                  "Manage your types along with default properties, object lists, and bulk actions.",
+                )}
+          </p>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+          <div className="segmented-toggle" role="tablist" aria-label={tx("Typen-Ansicht", "Types view")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "cards"}
+              className={viewMode === "cards" ? "seg-btn seg-btn-active" : "seg-btn"}
+              onClick={() => setViewMode("cards")}
+            >
+              <LayoutGrid size={14} />
+              <span>{tx("Karten", "Cards")}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "erd"}
+              className={viewMode === "erd" ? "seg-btn seg-btn-active" : "seg-btn"}
+              onClick={() => setViewMode("erd")}
+            >
+              <GitFork size={14} />
+              <span>{tx("ERD-Schema", "ERD Schema")}</span>
+            </button>
           </div>
           <button type="button" className="btn btn-primary" onClick={onCreateType}>
             <Plus size={15} />
             {tx("Neuer Typ", "New type")}
           </button>
         </div>
+      </div>
+
+      {viewMode === "erd" ? (
+        <SchemaErdView
+          types={types}
+          entities={entities}
+          predicates={predicates}
+          workspaceModel={workspaceModel}
+          onCreateType={onCreateType}
+          onEditType={openEditType}
+          onOpenTypeList={openTypeObjectList}
+          onCreateRelation={(sourceTypeId, targetTypeId) => {
+            setEditingPred(null);
+            setPredDefaultTypeId(sourceTypeId ?? "");
+            setPredTargetTypeId(targetTypeId ?? "");
+            setPredInitialValueType("entity_ref");
+            setPredDialogOpen(true);
+          }}
+          onEditRelation={(pred) => {
+            setEditingPred(pred);
+            setPredDefaultTypeId("");
+            setPredTargetTypeId("");
+            setPredInitialValueType(undefined);
+            setPredDialogOpen(true);
+          }}
+        />
+      ) : (
+        <>
 
         {types.length > 6 && (
           <div className="search-input-wrap" style={{ maxInlineSize: "380px" }}>
@@ -1390,16 +1452,23 @@ export function TypesView({
         </section>
       )}
 
-      {/* Create / Edit Predicate directly from Type Card */}
+      {/* Create / Edit Predicate directly from Type Card or ERD */}
+        </>
+      )}
+
       <PredicateDialog
         open={predDialogOpen}
         editing={editingPred}
         types={types}
         allPredicates={predicates}
         initialDefaultTypeId={predDefaultTypeId}
+        initialTargetTypeId={predTargetTypeId}
+        initialValueType={predInitialValueType}
         onClose={() => {
           setPredDialogOpen(false);
           setEditingPred(null);
+          setPredTargetTypeId("");
+          setPredInitialValueType(undefined);
         }}
         onCreate={onCreatePredicate}
         onUpdate={onUpdatePredicate}

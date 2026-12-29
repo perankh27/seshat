@@ -83,6 +83,9 @@ export interface PredicateDef {
   targetTypeId: string | null;
   targetTypeIds?: string[];
   formula?: string | null;
+  inverseLabel?: string | null;
+  cardinality?: "one" | "many" | string | null;
+  showAsTab?: boolean;
 }
 
 export interface Fact {
@@ -295,6 +298,9 @@ export interface CreatePredicateInput {
   targetTypeId?: string;
   targetTypeIds?: string[];
   formula?: string;
+  inverseLabel?: string;
+  cardinality?: "one" | "many" | string;
+  showAsTab?: boolean;
 }
 
 export interface UpdatePredicateInput {
@@ -311,6 +317,9 @@ export interface UpdatePredicateInput {
   targetTypeId?: string;
   targetTypeIds?: string[];
   formula?: string;
+  inverseLabel?: string;
+  cardinality?: "one" | "many" | string;
+  showAsTab?: boolean;
   archived?: boolean;
 }
 

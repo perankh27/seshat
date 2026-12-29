@@ -689,6 +689,9 @@ impl SeshatDb {
                             target_type_id: None,
                             target_type_ids: None,
                             formula: None,
+                            inverse_label: None,
+                            cardinality: None,
+                            show_as_tab: None,
                         })?;
                         predicates_created += 1;
                         let pair = (p.id.clone(), p.value_type);

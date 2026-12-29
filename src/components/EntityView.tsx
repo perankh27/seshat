@@ -58,6 +58,7 @@ import {
 } from "../utils/workspaceModel";
 import { AttachmentsSection } from "./AttachmentsSection";
 import { EmbedObjectCard } from "./EmbedObjectCard";
+import { EntityPicker } from "./EntityPicker";
 import { ModalDialog } from "./ModalDialog";
 import { PropertyCard } from "./PropertyCard";
 import { PropertyTable, type BirthdayCalendarControl } from "./PropertyTable";
@@ -209,6 +210,8 @@ export function EntityView({
   const [dayRelated, setDayRelated] = useState<DayRelatedEntity[]>([]);
   const [expandedDayEntityIds, setExpandedDayEntityIds] = useState<Record<string, boolean>>({});
   const [expandedRelGroups, setExpandedRelGroups] = useState<Record<string, boolean>>({});
+  const [relLinkDrafts, setRelLinkDrafts] = useState<Record<string, string>>({});
+  const [relBusyKey, setRelBusyKey] = useState<string | null>(null);
   const [dayTabConfigOpen, setDayTabConfigOpen] = useState(false);
   const [modelTick, setModelTick] = useState(0);
   const [bdayStatus, setBdayStatus] = useState<NextcloudBirthdayStatus | null>(null);
@@ -496,16 +499,162 @@ export function EntityView({
 
   const totalLinksCount = outgoingLinks.length + backlinks.length;
 
+  // Dynamic relation tabs for ALL objects (both outgoing 1:1 / 1:N and incoming reverse relations)
+  const objectRelationTabs = useMemo(() => {
+    const out: {
+      key: string;
+      direction: "out" | "in";
+      predicate: PredicateDef;
+      label: string;
+      icon: string;
+      cardinalityLabel: string;
+      items: { entity: EntityRefBadge; factId: string | null }[];
+      selectableEntities: EntityListItem[];
+    }[] = [];
+
+    const entityById = new Map<string, EntityListItem>();
+    for (const e of allEntities) entityById.set(e.id, e);
+    const typeById = new Map<string, EntityRefBadge>();
+    for (const t of allTypes) typeById.set(t.id, t);
+    const myTypeIds = new Set(types.map((t) => t.id));
+
+    // 1. Outgoing entity_ref relations on this object
+    for (const prop of properties) {
+      const pred = prop.predicate;
+      if (pred.valueType !== "entity_ref") continue;
+      const isMany = pred.cardinality === "many";
+      const items: { entity: EntityRefBadge; factId: string | null }[] = [];
+      const seenTargetIds = new Set<string>();
+
+      if (isMany) {
+        for (const f of prop.recentFacts) {
+          if (!f.valueEntityId || f.retractedAt || seenTargetIds.has(f.valueEntityId)) continue;
+          const target = entityById.get(f.valueEntityId);
+          if (!target) continue;
+          seenTargetIds.add(target.id);
+          items.push({
+            entity: { id: target.id, title: target.title, icon: target.icon, color: target.color },
+            factId: f.id,
+          });
+        }
+      } else if (prop.latestFact?.valueEntityId) {
+        const target = entityById.get(prop.latestFact.valueEntityId);
+        if (target) {
+          seenTargetIds.add(target.id);
+          items.push({
+            entity: { id: target.id, title: target.title, icon: target.icon, color: target.color },
+            factId: prop.latestFact.id,
+          });
+        }
+      }
+
+      const targetTypeIds =
+        pred.targetTypeIds && pred.targetTypeIds.length > 0
+          ? pred.targetTypeIds
+          : pred.targetTypeId
+            ? [pred.targetTypeId]
+            : [];
+      const selectableEntities = allEntities.filter((cand) => {
+        if (cand.id === entity.id) return false;
+        if (isMany && seenTargetIds.has(cand.id)) return false;
+        if (targetTypeIds.length > 0) {
+          return cand.types.some((t) => targetTypeIds.includes(t.id));
+        }
+        return true;
+      });
+
+      out.push({
+        key: `relout:${pred.id}`,
+        direction: "out",
+        predicate: pred,
+        label: pred.title,
+        icon: pred.icon,
+        cardinalityLabel: isMany ? "1:N" : "1:1",
+        items,
+        selectableEntities,
+      });
+    }
+
+    // 2. Incoming structured fact relations pointing TO this object
+    const incomingByPred = new Map<
+      string,
+      { predicate: PredicateDef; items: { entity: EntityRefBadge; factId: string | null }[] }
+    >();
+    for (const bl of backlinks) {
+      if (bl.sourceKind !== "fact" || !bl.predicate) continue;
+      const pid = bl.predicate.id;
+      let bucket = incomingByPred.get(pid);
+      if (!bucket) {
+        bucket = { predicate: bl.predicate, items: [] };
+        incomingByPred.set(pid, bucket);
+      }
+      if (!bucket.items.some((x) => x.entity.id === bl.sourceEntity.id)) {
+        bucket.items.push({ entity: bl.sourceEntity, factId: bl.factId });
+      }
+    }
+
+    // Also include empty incoming relation tabs for predicates marked `showAsTab` whose targetTypeIds match this entity
+    for (const pred of allPredicates) {
+      if (pred.valueType !== "entity_ref" || !pred.showAsTab) continue;
+      if (incomingByPred.has(pred.id)) continue;
+      const targetTypeIds =
+        pred.targetTypeIds && pred.targetTypeIds.length > 0
+          ? pred.targetTypeIds
+          : pred.targetTypeId
+            ? [pred.targetTypeId]
+            : [];
+      if (targetTypeIds.length > 0 && targetTypeIds.some((tid) => myTypeIds.has(tid))) {
+        incomingByPred.set(pred.id, { predicate: pred, items: [] });
+      }
+    }
+
+    for (const { predicate: pred, items } of incomingByPred.values()) {
+      const sourceTypeIds =
+        pred.defaultForTypeIds && pred.defaultForTypeIds.length > 0
+          ? pred.defaultForTypeIds
+          : pred.defaultForTypeId
+            ? [pred.defaultForTypeId]
+            : [];
+      const primarySourceType = sourceTypeIds.length > 0 ? typeById.get(sourceTypeIds[0]) : undefined;
+      const label =
+        pred.inverseLabel?.trim() ||
+        (primarySourceType ? primarySourceType.title : pred.title);
+      const icon = primarySourceType?.icon || pred.icon;
+      const linkedSourceIds = new Set(items.map((x) => x.entity.id));
+      const selectableEntities = allEntities.filter((cand) => {
+        if (cand.id === entity.id || linkedSourceIds.has(cand.id)) return false;
+        if (sourceTypeIds.length > 0) {
+          return cand.types.some((t) => sourceTypeIds.includes(t.id));
+        }
+        return true;
+      });
+
+      out.push({
+        key: `relin:${pred.id}`,
+        direction: "in",
+        predicate: pred,
+        label,
+        icon,
+        cardinalityLabel: "1:N",
+        items,
+        selectableEntities,
+      });
+    }
+
+    return out;
+  }, [properties, backlinks, allPredicates, allEntities, allTypes, types, entity.id]);
+
   const tabOrder: string[] = journalDayKey
     ? [
         "notes",
         ...journalTabTypes.map((t) => `daytype:${t.id}`),
+        ...objectRelationTabs.map((r) => r.key),
         "media",
         "properties",
         "links",
         "daylog",
       ]
-    : ["notes", "media", "properties", "links"];
+    : ["notes", ...objectRelationTabs.map((r) => r.key), "media", "properties", "links"];
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const curIdx = Math.max(0, tabOrder.indexOf(activeTab));
     let nextTab: string | null = null;
@@ -1131,6 +1280,31 @@ export function EntityView({
               </button>
             );
           })}
+        {objectRelationTabs.map((relTab) => (
+          <button
+            key={relTab.key}
+            ref={(el) => {
+              tabRefs.current[relTab.key] = el;
+            }}
+            type="button"
+            role="tab"
+            id={`entity-tab-${relTab.key}`}
+            aria-selected={activeTab === relTab.key}
+            tabIndex={activeTab === relTab.key ? 0 : -1}
+            className="entity-tab"
+            data-active={activeTab === relTab.key}
+            onClick={() => setActiveTab(relTab.key)}
+            title={
+              relTab.direction === "out"
+                ? `${relTab.predicate.title} (${relTab.cardinalityLabel})`
+                : `${relTab.label} ← ${relTab.predicate.title} (${relTab.cardinalityLabel})`
+            }
+          >
+            <span>{relTab.icon}</span>
+            <span>{relTab.label}</span>
+            <span className="entity-tab-count">{relTab.items.length}</span>
+          </button>
+        ))}
         <button
           ref={(el) => {
             tabRefs.current.media = el;
@@ -1428,6 +1602,187 @@ export function EntityView({
             </div>
           );
         })}
+
+      {/* Dynamic Relation Tabs for ALL Objects (1:1 / 1:N outgoing & reverse relations) */}
+      {objectRelationTabs.map((relTab) => {
+        const draftTargetId = relLinkDrafts[relTab.key] ?? "";
+        const busy = relBusyKey === relTab.key;
+        const isOutSingle = relTab.direction === "out" && relTab.predicate.cardinality !== "many";
+
+        return (
+          <div
+            key={relTab.key}
+            id={`entity-panel-${relTab.key}`}
+            role="tabpanel"
+            aria-labelledby={`entity-tab-${relTab.key}`}
+            className="entity-tab-panel"
+            hidden={activeTab !== relTab.key}
+          >
+            <section aria-label={relTab.label}>
+              <div className="section-bar">
+                <h2 className="section-title">
+                  {relTab.icon} {relTab.label} ({relTab.items.length})
+                  <span className="type-role-badge" style={{ marginInlineStart: "0.45rem" }}>
+                    {relTab.cardinalityLabel}
+                  </span>
+                </h2>
+              </div>
+
+              <div className="rel-tab-link-bar">
+                <div style={{ flex: 1, minInlineSize: "200px" }}>
+                  <EntityPicker
+                    entities={relTab.selectableEntities}
+                    value={draftTargetId}
+                    onChange={(nextId) =>
+                      setRelLinkDrafts((prev) => ({ ...prev, [relTab.key]: nextId }))
+                    }
+                    placeholder={
+                      isOutSingle && relTab.items.length > 0
+                        ? tx(`— ${relTab.label} ändern… —`, `— Change ${relTab.label}… —`)
+                        : tx(`— Objekt für „${relTab.label}“ wählen… —`, `— Pick object for "${relTab.label}"… —`)
+                    }
+                    ariaLabel={tx(`Objekt für ${relTab.label} wählen`, `Pick object for ${relTab.label}`)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={!draftTargetId || busy}
+                  onClick={async () => {
+                    if (!draftTargetId || busy) return;
+                    setRelBusyKey(relTab.key);
+                    try {
+                      if (relTab.direction === "out") {
+                        const prevFactId =
+                          isOutSingle && relTab.items[0]?.factId ? relTab.items[0].factId : undefined;
+                        await onRecordFact({
+                          subjectId: entity.id,
+                          predicateId: relTab.predicate.id,
+                          valueEntityId: draftTargetId,
+                          supersedesFactId: prevFactId,
+                        });
+                      } else {
+                        await onRecordFact({
+                          subjectId: draftTargetId,
+                          predicateId: relTab.predicate.id,
+                          valueEntityId: entity.id,
+                        });
+                      }
+                      setRelLinkDrafts((prev) => ({ ...prev, [relTab.key]: "" }));
+                    } finally {
+                      setRelBusyKey(null);
+                    }
+                  }}
+                >
+                  <Plus size={14} />
+                  <span>
+                    {isOutSingle && relTab.items.length > 0
+                      ? tx("Aktualisieren", "Update")
+                      : tx("Verknüpfen", "Link")}
+                  </span>
+                </button>
+              </div>
+
+              {relTab.items.length === 0 ? (
+                <div className="empty-state">
+                  {tx(
+                    `Noch kein Objekt über „${relTab.label}“ verknüpft — oben auswählen und verknüpfen.`,
+                    `No object linked via "${relTab.label}" yet — pick one above to link.`,
+                  )}
+                </div>
+              ) : (
+                <div className="day-rel-list">
+                  {relTab.items.map((item) => {
+                    const expandKey = `${relTab.key}:${item.entity.id}`;
+                    const expanded = Boolean(expandedDayEntityIds[expandKey]);
+                    return (
+                      <article key={item.entity.id} className="day-rel-card">
+                        <div className="day-rel-card-head">
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            onClick={() =>
+                              setExpandedDayEntityIds((prev) => ({
+                                ...prev,
+                                [expandKey]: !prev[expandKey],
+                              }))
+                            }
+                            title={
+                              expanded
+                                ? tx("Einklappen", "Collapse")
+                                : tx("Live-Inhalt aufklappen", "Expand live content")
+                            }
+                            aria-label={expanded ? tx("Einklappen", "Collapse") : tx("Aufklappen", "Expand")}
+                          >
+                            {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="day-rel-title-btn"
+                            onClick={() => onSelectEntity(item.entity.id)}
+                          >
+                            <span>{item.entity.icon}</span>
+                            <span>{item.entity.title}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            onClick={() => onSelectEntity(item.entity.id)}
+                            title={tx("Objekt öffnen", "Open object")}
+                            aria-label={tx("Objekt öffnen", "Open object")}
+                          >
+                            <ExternalLink size={13} />
+                          </button>
+                          {item.factId && (
+                            <button
+                              type="button"
+                              className="icon-btn btn-danger"
+                              title={tx("Verknüpfung lösen", "Remove link")}
+                              aria-label={tx("Verknüpfung lösen", "Remove link")}
+                              onClick={() => {
+                                if (item.factId) void onRetractFact(item.factId);
+                              }}
+                            >
+                              <X size={13} />
+                            </button>
+                          )}
+                        </div>
+
+                        {expanded && (
+                          <div className="day-rel-live-embed">
+                            <EmbedObjectCard
+                              entityId={item.entity.id}
+                              fallbackTitle={item.entity.title}
+                              fallbackIcon={item.entity.icon}
+                              collapsed={false}
+                              allEntities={allEntities}
+                              onToggleCollapsed={() =>
+                                setExpandedDayEntityIds((prev) => ({
+                                  ...prev,
+                                  [expandKey]: false,
+                                }))
+                              }
+                              onDeleteEmbed={() =>
+                                setExpandedDayEntityIds((prev) => ({
+                                  ...prev,
+                                  [expandKey]: false,
+                                }))
+                              }
+                              onSelectEntity={onSelectEntity}
+                              onMutated={onWorkspaceMutated}
+                              onRelocated={onEmbeddedObjectRelocated}
+                            />
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        );
+      })}
 
       {/* Tab 1: Notizen */}
       <div

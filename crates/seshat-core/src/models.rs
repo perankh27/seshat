@@ -193,6 +193,12 @@ pub struct PredicateDef {
     pub target_type_ids: Vec<String>,
     #[serde(default)]
     pub formula: Option<String>,
+    #[serde(default)]
+    pub inverse_label: Option<String>,
+    #[serde(default)]
+    pub cardinality: Option<String>,
+    #[serde(default)]
+    pub show_as_tab: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -315,6 +321,12 @@ pub struct CreatePredicateInput {
     pub target_type_ids: Option<Vec<String>>,
     #[serde(default)]
     pub formula: Option<String>,
+    #[serde(default)]
+    pub inverse_label: Option<String>,
+    #[serde(default)]
+    pub cardinality: Option<String>,
+    #[serde(default)]
+    pub show_as_tab: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -343,6 +355,15 @@ pub struct UpdatePredicateInput {
     /// Empty string clears formula (switches back to manual property); None keeps the current value.
     #[serde(default)]
     pub formula: Option<String>,
+    /// Empty string clears inverse_label; None keeps the current value.
+    #[serde(default)]
+    pub inverse_label: Option<String>,
+    /// "one" (1:1 / N:1) or "many" (1:N / M:N); empty clears to default ("one"); None keeps current.
+    #[serde(default)]
+    pub cardinality: Option<String>,
+    /// Whether this entity_ref relation should appear as a dedicated tab on source & target objects.
+    #[serde(default)]
+    pub show_as_tab: Option<bool>,
     pub archived: Option<bool>,
 }
 

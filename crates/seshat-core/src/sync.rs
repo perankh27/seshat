@@ -40,6 +40,12 @@ pub enum SyncOpPayload {
         target_type_ids: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         formula: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inverse_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cardinality: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        show_as_tab: Option<bool>,
     },
     RecordFact {
         id: String,
