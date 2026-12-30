@@ -384,6 +384,18 @@ pub struct RecordFactInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateFactInput {
+    pub fact_id: String,
+    pub value_number: Option<f64>,
+    pub value_text: Option<String>,
+    pub value_bool: Option<bool>,
+    pub value_entity_id: Option<String>,
+    pub observed_at: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QuickCapturePreview {
     pub raw: String,
     pub subject: Option<EntityRefBadge>,

@@ -86,7 +86,15 @@ export function NewEntityDialog({
   const [typeQuery, setTypeQuery] = useState("");
   const [typeHighlightIdx, setTypeHighlightIdx] = useState(0);
   const [extraPredIds, setExtraPredIds] = useState<string[]>([]);
-  const [propDrafts, setPropDrafts] = useState<Record<string, string>>({});
+  const [propDrafts, setPropDrafts] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    if (initialPropValues) {
+      for (const [pid, val] of Object.entries(initialPropValues)) {
+        if (pid && val) init[pid] = val;
+      }
+    }
+    return init;
+  });
   const [saving, setSaving] = useState(false);
   const [templateCache, setTemplateCache] = useState<Record<string, Record<string, unknown> | null>>({});
   const [applyTypeTemplate, setApplyTypeTemplate] = useState(true);
@@ -94,6 +102,7 @@ export function NewEntityDialog({
   const typeSearchRef = useRef<HTMLInputElement>(null);
   const autoPrefilledPredIdsRef = useRef<Set<string>>(new Set());
   const manualEditedPredIdsRef = useRef<Set<string>>(new Set());
+  const wasOpenRef = useRef(false);
 
   const now = useMemo(() => {
     if (initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate.trim())) {
@@ -108,7 +117,12 @@ export function NewEntityDialog({
   const yearOptions = useMemo(() => getYearOptions(currentYear), [currentYear]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     autoPrefilledPredIdsRef.current.clear();
     manualEditedPredIdsRef.current.clear();
     setTitle(initialTitle);
@@ -117,13 +131,20 @@ export function NewEntityDialog({
     setTypeHighlightIdx(0);
     setAllTypesOpen(false);
     setIconPickerOpen(false);
+    const initTypeSet = new Set(initialTypeIds);
     const seedProps: Record<string, string> = {};
     const seedExtra: string[] = [];
     if (initialPropValues) {
       for (const [pid, val] of Object.entries(initialPropValues)) {
         if (pid && val) {
           seedProps[pid] = val;
-          seedExtra.push(pid);
+          const pred = predicates.find((p) => p.id === pid);
+          const isDefaultForSelected = pred
+            ? predTypeIds(pred).some((tid) => initTypeSet.has(tid))
+            : false;
+          if (!isDefaultForSelected) {
+            seedExtra.push(pid);
+          }
           manualEditedPredIdsRef.current.add(pid);
         }
       }
@@ -139,7 +160,7 @@ export function NewEntityDialog({
     } else {
       setIcon(kind === "type" ? "🏷️" : "📄");
     }
-  }, [open, kind, initialTypeIds, initialTitle, initialPropValues, types]);
+  }, [open, kind, initialTypeIds, initialTitle, initialPropValues, types, predicates]);
 
   useEffect(() => {
     if (allTypesOpen) {
@@ -808,9 +829,10 @@ export function NewEntityDialog({
                     const selectableEntities =
                       p.valueType === "entity_ref"
                         ? entities.filter((ent) =>
-                            effectiveTargetTypeIds.length > 0
+                            ent.id === val ||
+                            (effectiveTargetTypeIds.length > 0
                               ? ent.types.some((t) => effectiveTargetTypeIds.includes(t.id))
-                              : true,
+                              : true),
                           )
                         : [];
 

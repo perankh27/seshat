@@ -336,6 +336,16 @@ export interface RecordFactInput {
   supersedesFactId?: string;
 }
 
+export interface UpdateFactInput {
+  factId: string;
+  valueNumber?: number | null;
+  valueText?: string | null;
+  valueBool?: boolean | null;
+  valueEntityId?: string | null;
+  observedAt?: string | null;
+  note?: string | null;
+}
+
 export interface SyncConfig {
   serverUrl: string;
   lanUrl: string;

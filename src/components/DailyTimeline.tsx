@@ -12,6 +12,7 @@ import {
   ExternalLink,
   ListChecks,
   Paperclip,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -29,6 +30,7 @@ import type {
   PredicateDef,
   TimelineEntry,
   TimelineFilter,
+  UpdateFactInput,
 } from "../types";
 import {
   downloadTextFile,
@@ -38,6 +40,7 @@ import {
   toLocalDayKey,
 } from "../utils/format";
 import { EntityPicker } from "./EntityPicker";
+import { FactEditInlineForm } from "./FactEditInlineForm";
 import { JournalTasksPanel } from "./JournalTasksPanel";
 import { NextcloudTasksTab } from "./NextcloudTasksTab";
 import {
@@ -77,6 +80,7 @@ interface DailyTimelineProps {
   journalNextcloudSyncing?: boolean;
   journalNextcloudFeedback?: { ok: boolean; text: string } | null;
   onDismissJournalNextcloudFeedback?: () => void;
+  onUpdateFact?: (input: UpdateFactInput) => Promise<void>;
   onRetractFact: (factId: string) => Promise<void>;
   onOpenQuickCapture: () => void;
 }
@@ -201,10 +205,12 @@ export function DailyTimeline({
   journalNextcloudSyncing = false,
   journalNextcloudFeedback = null,
   onDismissJournalNextcloudFeedback,
+  onUpdateFact,
   onRetractFact,
   onOpenQuickCapture,
 }: DailyTimelineProps) {
   const { locale, tx } = useI18n();
+  const [editingFactId, setEditingFactId] = useState<string | null>(null);
   const monthNamesShort = locale === "en" ? MONTH_NAMES_SHORT_EN : MONTH_NAMES_SHORT_DE;
   const monthNamesLong = locale === "en" ? MONTH_NAMES_LONG_EN : MONTH_NAMES_LONG_DE;
   const [mode, setMode] = useState<ProtocolMode>(initialMode ?? "facts");
@@ -632,51 +638,85 @@ export function DailyTimeline({
                   <h2 className="timeline-day-heading">
                     {group.heading} ({group.items.length})
                   </h2>
-                  {group.items.map((entry) => (
-                    <div key={entry.fact.id} className="timeline-row">
-                      <span>{entry.predicate.icon}</span>
-                      <div className="timeline-main">
-                        <div className="timeline-headline">
-                          <button
-                            type="button"
-                            className="timeline-subject-btn"
-                            onClick={() => onSelectEntity(entry.subject.id)}
-                          >
-                            <span>{entry.subject.icon}</span>
-                            <span>{entry.subject.title}</span>
-                          </button>
-                          <span style={{ color: "var(--text-muted)" }}>
-                            {entry.predicate.title}:
-                          </span>
-                          {entry.valueEntity ? (
+                  {group.items.map((entry) => {
+                    const isEditing = editingFactId === entry.fact.id;
+                    const isNoteOnlyNumeric =
+                      entry.predicate.valueType === "number" &&
+                      entry.fact.valueNumber === null &&
+                      Boolean(entry.fact.note);
+                    if (isEditing && onUpdateFact) {
+                      return (
+                        <div key={entry.fact.id} className="timeline-row timeline-row-editing">
+                          <FactEditInlineForm
+                            fact={entry.fact}
+                            predicate={entry.predicate}
+                            subjectId={entry.subject.id}
+                            allEntities={entities}
+                            onSave={onUpdateFact}
+                            onCancel={() => setEditingFactId(null)}
+                          />
+                        </div>
+                      );
+                    }
+                    return (
+                      <div key={entry.fact.id} className="timeline-row">
+                        <span>{entry.predicate.icon}</span>
+                        <div className="timeline-main">
+                          <div className="timeline-headline">
                             <button
                               type="button"
                               className="timeline-subject-btn"
-                              onClick={() => onSelectEntity(entry.valueEntity!.id)}
+                              onClick={() => onSelectEntity(entry.subject.id)}
                             >
-                              <span>{entry.valueEntity.icon}</span>
-                              <span>{entry.valueEntity.title}</span>
+                              <span>{entry.subject.icon}</span>
+                              <span>{entry.subject.title}</span>
                             </button>
-                          ) : (
-                            <span className="timeline-value">
-                              {formatFactValue(entry.fact, entry.predicate)}
+                            <span style={{ color: "var(--text-muted)" }}>
+                              {entry.predicate.title}:
                             </span>
+                            {entry.valueEntity ? (
+                              <button
+                                type="button"
+                                className="timeline-subject-btn"
+                                onClick={() => onSelectEntity(entry.valueEntity!.id)}
+                              >
+                                <span>{entry.valueEntity.icon}</span>
+                                <span>{entry.valueEntity.title}</span>
+                              </button>
+                            ) : (
+                              <span className="timeline-value" style={{ whiteSpace: "pre-wrap" }}>
+                                {formatFactValue(entry.fact, entry.predicate)}
+                              </span>
+                            )}
+                          </div>
+                          {entry.fact.note && !isNoteOnlyNumeric && (
+                            <div className="timeline-note">{entry.fact.note}</div>
                           )}
                         </div>
-                        {entry.fact.note && <div className="timeline-note">{entry.fact.note}</div>}
+                        <div className="timeline-meta">{formatDateTime(entry.fact.observedAt)}</div>
+                        {onUpdateFact && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title={tx("Fact bearbeiten", "Edit fact")}
+                            aria-label={tx("Fact bearbeiten", "Edit fact")}
+                            onClick={() => setEditingFactId(entry.fact.id)}
+                          >
+                            <Pencil size={14} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="icon-btn btn-danger"
+                          title={tx("Fact widerrufen", "Retract fact")}
+                          aria-label={tx("Fact widerrufen", "Retract fact")}
+                          onClick={() => onRetractFact(entry.fact.id)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
                       </div>
-                      <div className="timeline-meta">{formatDateTime(entry.fact.observedAt)}</div>
-                      <button
-                        type="button"
-                        className="icon-btn btn-danger"
-                        title="Fact widerrufen"
-                        aria-label="Fact widerrufen"
-                        onClick={() => onRetractFact(entry.fact.id)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </section>
               ))}
             </div>

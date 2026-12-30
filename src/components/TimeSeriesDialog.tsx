@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Download, Plus, Trash2 } from "lucide-react";
+import { Download, Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import type {
@@ -8,6 +8,7 @@ import type {
   PropertySummary,
   RecordFactInput,
   SeriesPoint,
+  UpdateFactInput,
 } from "../types";
 import {
   downloadTextFile,
@@ -15,12 +16,13 @@ import {
   formatFactValue,
   formatNumber,
   formatShortDate,
-  parseLocalizedNumber,
+  parseNumericFactInput,
   temporalModeLabel,
   toLocalDateTimeInputValue,
   toLocalDayKey,
 } from "../utils/format";
 import { EntityPicker } from "./EntityPicker";
+import { FactEditInlineForm } from "./FactEditInlineForm";
 import { ModalDialog } from "./ModalDialog";
 
 interface TimeSeriesDialogProps {
@@ -32,7 +34,9 @@ interface TimeSeriesDialogProps {
   allTypes?: EntityRefBadge[];
   onClose: () => void;
   onRecordFact: (input: RecordFactInput) => Promise<void>;
+  onUpdateFact?: (input: UpdateFactInput) => Promise<void>;
   onRetractFact: (factId: string) => Promise<void>;
+  onToggleShowAsTab?: (predicateId: string, next: boolean) => Promise<void>;
 }
 
 export function TimeSeriesDialog({
@@ -44,7 +48,9 @@ export function TimeSeriesDialog({
   allTypes = [],
   onClose,
   onRecordFact,
+  onUpdateFact,
   onRetractFact,
+  onToggleShowAsTab,
 }: TimeSeriesDialogProps) {
   const { tx } = useI18n();
   const [valueInput, setValueInput] = useState("");
@@ -54,6 +60,8 @@ export function TimeSeriesDialog({
   const [noteInput, setNoteInput] = useState("");
   const [hovered, setHovered] = useState<SeriesPoint | null>(null);
   const [saving, setSaving] = useState(false);
+  const [editingFactId, setEditingFactId] = useState<string | null>(null);
+  const [togglingTab, setTogglingTab] = useState(false);
 
   const summaryPredicateId = summary?.predicate.id ?? "";
   useEffect(() => {
@@ -63,11 +71,13 @@ export function TimeSeriesDialog({
     setEntityRefId("");
     setNoteInput("");
     setHovered(null);
+    setEditingFactId(null);
   }, [open, summaryPredicateId, subjectId]);
 
   if (!summary) return null;
   const { predicate, sparkline, recentFacts } = summary;
   const isNumeric = predicate.valueType === "number";
+  const isText = predicate.valueType === "text";
   const isEntityRef = predicate.valueType === "entity_ref";
   const isBoolean = predicate.valueType === "boolean";
   const isComputed = Boolean(predicate.formula?.trim());
@@ -129,7 +139,9 @@ export function TimeSeriesDialog({
     ? true
     : isEntityRef
       ? Boolean(entityRefId)
-      : Boolean(valueInput.trim());
+      : isNumeric
+        ? Boolean(valueInput.trim() || noteInput.trim())
+        : Boolean(valueInput.trim());
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -138,14 +150,14 @@ export function TimeSeriesDialog({
     try {
       const observedIso = observedInput ? new Date(observedInput).toISOString() : undefined;
       if (isNumeric) {
-        const num = parseLocalizedNumber(valueInput);
-        if (num === null) return;
+        const parsed = parseNumericFactInput(valueInput, noteInput, predicate.unit);
+        if (parsed.valueNumber === undefined && !parsed.note) return;
         await onRecordFact({
           subjectId,
           predicateId: predicate.id,
-          valueNumber: num,
+          valueNumber: parsed.valueNumber,
           observedAt: observedIso,
-          note: noteInput.trim() || undefined,
+          note: parsed.note,
         });
       } else if (isBoolean) {
         await onRecordFact({
@@ -256,17 +268,46 @@ export function TimeSeriesDialog({
         )}
 
         <form onSubmit={handleSubmit} className="chart-panel">
-          <div className="section-title" style={{ marginBlockEnd: "0.65rem" }}>
-            {isFixed
-              ? recentFacts.length > 0
-                ? tx("Fixwert korrigieren (ersetzt den bisherigen Wert)", "Edit fixed value (replaces current value)")
-                : tx("Fixwert festlegen", "Set fixed value")
-              : tx("Neuen Fact erfassen (auch rückdatiert)", "Record new fact (supports backdating)")}
+          <div className="section-bar" style={{ marginBlockEnd: "0.65rem" }}>
+            <div className="section-title">
+              {isFixed
+                ? recentFacts.length > 0
+                  ? tx("Fixwert korrigieren (ersetzt den bisherigen Wert)", "Edit fixed value (replaces current value)")
+                  : tx("Fixwert festlegen", "Set fixed value")
+                : tx("Neuen Eintrag erfassen (auch rückdatiert)", "Record new entry (supports backdating)")}
+            </div>
+            {onToggleShowAsTab && !isFixed && (
+              <button
+                type="button"
+                className={predicate.showAsTab ? "pill pill-active" : "pill pill-toggle"}
+                disabled={togglingTab}
+                onClick={async () => {
+                  setTogglingTab(true);
+                  try {
+                    await onToggleShowAsTab(predicate.id, !predicate.showAsTab);
+                  } finally {
+                    setTogglingTab(false);
+                  }
+                }}
+                title={
+                  predicate.showAsTab
+                    ? tx("Verlauf wird als eigener Tab am Objekt angezeigt — klicken zum Deaktivieren", "History is shown as a dedicated object tab — click to disable")
+                    : tx("Verlauf dieser Eigenschaft als eigenen Tab direkt am Objekt anzeigen", "Show this property's history as a dedicated tab on objects")
+                }
+              >
+                📑 {predicate.showAsTab ? tx("Als Objekt-Tab aktiv", "Object tab on") : tx("Als Objekt-Tab anzeigen", "Show as object tab")}
+              </button>
+            )}
           </div>
           <div className="form-grid">
-            <div className="field">
+            <div className={isText ? "field field-full" : "field"}>
               <label htmlFor="fact-val">
-                {tx("Wert", "Value")} {predicate.unit ? `(${predicate.unit})` : ""}
+                {isNumeric
+                  ? tx(
+                      `Wert${predicate.unit ? ` (${predicate.unit})` : ""} (optional bei Textnotiz)`,
+                      `Value${predicate.unit ? ` (${predicate.unit})` : ""} (optional if note entered)`,
+                    )
+                  : `${tx("Wert", "Value")}${predicate.unit ? ` (${predicate.unit})` : ""}`}
               </label>
               {isBoolean ? (
                 <select
@@ -296,16 +337,29 @@ export function TimeSeriesDialog({
                   }
                   ariaLabel={tx(`${predicate.title} auswählen`, `Select ${predicate.title}`)}
                 />
+              ) : isText ? (
+                <textarea
+                  id="fact-val"
+                  className="textarea fact-edit-textarea"
+                  rows={3}
+                  value={valueInput}
+                  onChange={(e) => setValueInput(e.target.value)}
+                  placeholder={tx("Freitext / Beobachtung eingeben…", "Enter free text / observation…")}
+                  autoFocus
+                />
               ) : (
                 <input
                   id="fact-val"
                   className="input"
                   type={predicate.valueType === "date" ? "date" : "text"}
-                  inputMode={isNumeric ? "decimal" : "text"}
+                  inputMode="text"
                   value={valueInput}
                   onChange={(e) => setValueInput(e.target.value)}
-                  placeholder={isNumeric ? tx("z. B. 11,45", "e.g. 11.45") : tx("Text / Beschreibung", "Text / description")}
-                  required
+                  placeholder={
+                    isNumeric
+                      ? tx("z. B. 150 oder „100g Dose Sorte 1“ (leer für reine Notiz)", "e.g. 150 or '100g Brand 1' (leave empty for note-only)")
+                      : tx("Text / Beschreibung", "Text / description")
+                  }
                   autoFocus
                 />
               )}
@@ -330,15 +384,23 @@ export function TimeSeriesDialog({
                 onChange={(e) => setObservedInput(e.target.value)}
               />
             </div>
-            <div className="field field-full">
-              <label htmlFor="fact-note">{tx("Kontext / Notiz (optional)", "Context / Note (optional)")}</label>
+            <div className={isText ? "field" : "field field-full"}>
+              <label htmlFor="fact-note">
+                {isNumeric
+                  ? tx("Sorte / Detail / Notiz (auch ohne Zahl möglich)", "Variety / detail / note (also works without number)")
+                  : tx("Kontext / Notiz (optional)", "Context / Note (optional)")}
+              </label>
               <input
                 id="fact-note"
                 className="input"
                 type="text"
                 value={noteInput}
                 onChange={(e) => setNoteInput(e.target.value)}
-                placeholder={tx("z. B. Waage, vor dem Fressen…", "e.g. scale, before meal…")}
+                placeholder={
+                  isNumeric
+                    ? tx("z. B. Dose Sorte 1, später Dose Sorte 2, etwas Rindfleisch…", "e.g. Brand 1 can, later Brand 2, some beef…")
+                    : tx("z. B. Waage, vor dem Fressen…", "e.g. scale, before meal…")
+                }
               />
             </div>
           </div>
@@ -368,19 +430,50 @@ export function TimeSeriesDialog({
                 const refEnt = fact.valueEntityId
                   ? allEntities.find((e) => e.id === fact.valueEntityId)
                   : null;
+                const isEditing = editingFactId === fact.id;
+                const isNoteOnlyNumeric =
+                  isNumeric && fact.valueNumber === null && Boolean(fact.note);
+                if (isEditing && onUpdateFact) {
+                  return (
+                    <div key={fact.id} className="timeline-row timeline-row-editing">
+                      <FactEditInlineForm
+                        fact={fact}
+                        predicate={predicate}
+                        subjectId={subjectId}
+                        allEntities={allEntities}
+                        allTypes={allTypes}
+                        onSave={onUpdateFact}
+                        onCancel={() => setEditingFactId(null)}
+                      />
+                    </div>
+                  );
+                }
                 return (
                   <div key={fact.id} className="timeline-row">
                     <div className="timeline-main">
                       <div className="timeline-headline">
-                        <span className="timeline-value">
+                        <span className="timeline-value" style={{ whiteSpace: "pre-wrap" }}>
                           {refEnt ? `${refEnt.icon} ${refEnt.title}` : formatFactValue(fact, predicate)}
                         </span>
                       </div>
-                      {fact.note && <div className="timeline-note">{fact.note}</div>}
+                      {fact.note && !isNoteOnlyNumeric && (
+                        <div className="timeline-note">{fact.note}</div>
+                      )}
                     </div>
                     <div className="timeline-meta" title={`${tx("Erfasst", "Recorded")}: ${formatDateTime(fact.recordedAt)}`}>
                       {formatDateTime(fact.observedAt)}
                     </div>
+                    {onUpdateFact && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={tx("Eintrag bearbeiten", "Edit entry")}
+                        aria-label={tx("Eintrag bearbeiten", "Edit entry")}
+                        onClick={() => setEditingFactId(fact.id)}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="icon-btn btn-danger"

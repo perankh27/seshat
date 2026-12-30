@@ -450,7 +450,7 @@ export function PredicatesView({
                             ← {p.inverseLabel.trim()}
                           </span>
                         )}
-                        {isRel && (
+                        {!p.formula?.trim() && (
                           <button
                             type="button"
                             className={p.showAsTab ? "pill pred-pill-compact pill-active" : "pill pred-pill-compact pill-toggle"}
@@ -462,7 +462,7 @@ export function PredicatesView({
                             title={
                               p.showAsTab
                                 ? tx("Als Tab am Objekt aktiv — klicken zum Deaktivieren", "Shown as object tab — click to disable")
-                                : tx("Klicken, um diese Relation als eigenen Tab am Objekt anzuzeigen", "Click to show this relation as a dedicated object tab")
+                                : tx("Klicken, um diese Eigenschaft / Relation als eigenen Tab am Objekt anzuzeigen", "Click to show this property or relation as a dedicated object tab")
                             }
                           >
                             📑 {p.showAsTab ? tx("Tab aktiv", "Tab on") : tx("Als Tab", "Show tab")}
@@ -559,7 +559,7 @@ export function PredicatesView({
                   {p.valueType === "entity_ref" && p.inverseLabel?.trim() && (
                     <span className="pill">← {p.inverseLabel.trim()}</span>
                   )}
-                  {p.valueType === "entity_ref" && (
+                  {!p.formula?.trim() && (
                     <button
                       type="button"
                       className={p.showAsTab ? "pill pill-active" : "pill pill-toggle"}

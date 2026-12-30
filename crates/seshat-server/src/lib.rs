@@ -18,14 +18,14 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 use seshat_core::db::SeshatDb;
 use seshat_core::models::{
     AddAttachmentInput, CreateEntityInput, CreatePredicateInput, RecordFactInput, TimelineFilter,
-    UpdateEntityInput, UpdatePredicateInput,
+    UpdateEntityInput, UpdateFactInput, UpdatePredicateInput,
 };
 use seshat_core::sync::{HealthResponse, PushRequest, WsNotification};
 use tokio::sync::broadcast;
@@ -297,7 +297,10 @@ pub fn build_router(state: ServerState) -> Router {
             put(web_update_predicate_handler),
         )
         .route("/api/v1/web/facts", post(web_record_fact_handler))
-        .route("/api/v1/web/facts/{id}", delete(web_retract_fact_handler))
+        .route(
+            "/api/v1/web/facts/{id}",
+            put(web_update_fact_handler).delete(web_retract_fact_handler),
+        )
         .route("/api/v1/web/facts/{id}/note", put(web_update_fact_note_handler))
         .route("/api/v1/web/timeline", get(web_timeline_handler))
         .route(
@@ -999,6 +1002,34 @@ async fn web_record_fact_handler(
 #[derive(Deserialize)]
 struct UpdateNoteBody {
     note: Option<String>,
+}
+
+async fn web_update_fact_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(mut input): Json<UpdateFactInput>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    input.fact_id = id;
+    let updated = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.update_fact(input)
+    };
+    match updated {
+        Ok(fact) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(fact).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
 }
 
 async fn web_update_fact_note_handler(

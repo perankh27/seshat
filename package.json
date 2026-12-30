@@ -23,6 +23,7 @@
     "@tiptap/react": "^2.11.5",
     "@tiptap/starter-kit": "^2.11.5",
     "lucide-react": "^0.487.0",
+    "mermaid": "^13.0.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

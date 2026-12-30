@@ -13,8 +13,9 @@ import {
   formatDateTime,
   formatFactValue,
   formatNumber,
-  parseLocalizedNumber,
+  parseNumericFactInput,
   temporalModeLabel,
+  toLocalDayKey,
 } from "../utils/format";
 import { isBirthdayPredicate } from "../utils/predicatePickers";
 import { EntityPicker } from "./EntityPicker";
@@ -85,9 +86,10 @@ function PropertyTableRow({
   const [noteDraft, setNoteDraft] = useState("");
   const [boolDraft, setBoolDraft] = useState("true");
   const [saving, setSaving] = useState(false);
-  const inputRef = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null>(null);
 
   const isNumeric = predicate.valueType === "number";
+  const isText = predicate.valueType === "text";
   const isEntityRef = predicate.valueType === "entity_ref";
   const isMultiEntityRef = isEntityRef && predicate.cardinality === "many";
   const isBoolean = predicate.valueType === "boolean";
@@ -175,7 +177,11 @@ function PropertyTableRow({
     setNoteDraft("");
   };
 
-  const canSave = isBoolean ? true : Boolean(draft.trim());
+  const canSave = isBoolean
+    ? true
+    : isNumeric
+      ? Boolean(draft.trim() || noteDraft.trim())
+      : Boolean(draft.trim());
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -184,15 +190,13 @@ function PropertyTableRow({
     setSaving(true);
     try {
       if (isNumeric) {
-        const [first, ...rest] = draft.trim().split(/\s+/);
-        const num = parseLocalizedNumber(first);
-        if (num === null) return;
-        const note = rest.join(" ").trim() || undefined;
+        const parsed = parseNumericFactInput(draft, noteDraft, predicate.unit);
+        if (parsed.valueNumber === undefined && !parsed.note) return;
         await onRecordFact({
           subjectId,
           predicateId: predicate.id,
-          valueNumber: num,
-          note,
+          valueNumber: parsed.valueNumber,
+          note: parsed.note,
         });
       } else if (isEntityRef) {
         await onRecordFact({
@@ -349,6 +353,57 @@ function PropertyTableRow({
                 <option value="true">{tx("Ja", "Yes")}</option>
                 <option value="false">{tx("Nein", "No")}</option>
               </select>
+            ) : isText && !isFixed ? (
+              <textarea
+                ref={(el) => {
+                  inputRef.current = el;
+                }}
+                rows={2}
+                className="quick-add-input prop-table-input quick-add-textarea"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSubmit(e as unknown as FormEvent);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    cancelEditing();
+                  }
+                }}
+                placeholder={
+                  isSnapshot
+                    ? tx("Aktualisieren…", "Update…")
+                    : tx("+ Beobachtung / Freitext… (Enter = Speichern)", "+ Observation / free text… (Enter = Save)")
+                }
+                aria-label={tx(`${predicate.title} erfassen`, `Record ${predicate.title}`)}
+              />
+            ) : isNumeric && !isFixed ? (
+              <>
+                <input
+                  ref={(el) => {
+                    inputRef.current = el;
+                  }}
+                  className="quick-add-input prop-table-input"
+                  type="text"
+                  inputMode="text"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  placeholder={tx(
+                    predicate.unit ? `z. B. 100 ${predicate.unit} oder Text…` : "Wert oder Text…",
+                    predicate.unit ? `e.g. 100 ${predicate.unit} or text…` : "Value or text…",
+                  )}
+                  aria-label={tx(`${predicate.title} erfassen`, `Record ${predicate.title}`)}
+                />
+                <input
+                  type="text"
+                  className="quick-add-input prop-table-note-input"
+                  value={noteDraft}
+                  onChange={(e) => setNoteDraft(e.target.value)}
+                  placeholder={tx("Sorte / Notiz (optional)…", "Variety / note (optional)…")}
+                  aria-label={tx(`${predicate.title} Notiz`, `${predicate.title} note`)}
+                />
+              </>
             ) : (
               <input
                 ref={(el) => {
@@ -356,7 +411,7 @@ function PropertyTableRow({
                 }}
                 className="quick-add-input prop-table-input"
                 type={isDate ? "date" : "text"}
-                inputMode={isNumeric ? "decimal" : "text"}
+                inputMode={isNumeric ? "text" : "text"}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 placeholder={
@@ -367,14 +422,9 @@ function PropertyTableRow({
                           `Set ${predicate.unit ? `value (${predicate.unit})` : "value"}…`,
                         )
                       : tx("Wert festlegen…", "Set value…")
-                    : isNumeric
-                      ? tx(
-                          `+ ${predicate.unit ? `Wert (${predicate.unit})` : "Wert"} …`,
-                          `+ ${predicate.unit ? `Value (${predicate.unit})` : "Value"} …`,
-                        )
-                      : isSnapshot
-                        ? tx("Aktualisieren…", "Update…")
-                        : tx("+ Neuer Eintrag…", "+ New entry…")
+                    : isSnapshot
+                      ? tx("Aktualisieren…", "Update…")
+                      : tx("+ Neuer Eintrag…", "+ New entry…")
                 }
                 aria-label={tx(`${predicate.title} erfassen`, `Record ${predicate.title}`)}
               />
@@ -597,7 +647,42 @@ function PropertyTableRow({
                 </span>
               )}
             </div>
-            {!isComputed && latestFact?.note && <div className="prop-table-note">{latestFact.note}</div>}
+            {!isComputed && predicate.temporalMode === "cumulative" ? (() => {
+              const todayKey = toLocalDayKey(new Date());
+              const todayEntries = summary.recentFacts.filter(
+                (f) => toLocalDayKey(new Date(f.observedAt)) === todayKey,
+              );
+              if (todayEntries.length > 0) {
+                return (
+                  <div className="prop-today-breakdown">
+                    {todayEntries.slice(0, 6).map((f) => {
+                      const time = new Date(f.observedAt).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      });
+                      const amt =
+                        f.valueNumber !== null && f.valueNumber !== undefined
+                          ? `${formatNumber(f.valueNumber)}${predicate.unit ? ` ${predicate.unit}` : ""}`
+                          : "";
+                      return (
+                        <span key={f.id} className="prop-today-chip">
+                          <span className="prop-today-time">{time}</span>
+                          {amt && <strong>{amt}</strong>}
+                          {f.note && <span className="prop-today-note">{f.note}</span>}
+                        </span>
+                      );
+                    })}
+                  </div>
+                );
+              }
+              return latestFact?.note ? <div className="prop-table-note">{latestFact.note}</div> : null;
+            })() : (
+              !isComputed &&
+              latestFact?.note &&
+              !(isNumeric && latestFact.valueNumber === null) && (
+                <div className="prop-table-note">{latestFact.note}</div>
+              )
+            )}
           </div>
         )}
       </td>

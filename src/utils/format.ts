@@ -51,6 +51,9 @@ export function formatFactValue(
   if (fact.valueText) {
     return fact.valueText;
   }
+  if (fact.note) {
+    return fact.note;
+  }
   return "—";
 }
 
@@ -121,6 +124,52 @@ export function parseLocalizedNumber(raw: string): number | null {
   if (!normalized) return null;
   const n = Number(normalized);
   return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Parses flexible numeric property input, supporting:
+ * - pure number: "150", "4,35"
+ * - number + attached unit: "150g", "4,35kg"
+ * - number + optional unit + free-text note: "100g Dose Sorte 1", "100 Dose Sorte 2 (abends)"
+ * - pure free-text note without a number: "ausnahmsweise etwas Rindfleisch"
+ */
+export function parseNumericFactInput(
+  rawValue: string,
+  extraNote?: string,
+  unit?: string | null,
+): { valueNumber?: number; note?: string } {
+  const trimmed = rawValue.trim();
+  const explicitNote = extraNote?.trim() ?? "";
+
+  if (!trimmed) {
+    return explicitNote ? { note: explicitNote } : {};
+  }
+
+  // Match an optional leading signed decimal number (e.g. "150", "4,35", "-2.5")
+  const m = trimmed.match(/^([+-]?\d+(?:[.,]\d+)?)(?:\s*(.*))?$/);
+  if (m) {
+    const num = parseLocalizedNumber(m[1]);
+    let rest = (m[2] ?? "").trim();
+
+    // Strip a leading unit token if it matches the predicate's unit (e.g. "g", "kg", "min")
+    const unitTrimmed = unit?.trim();
+    if (rest && unitTrimmed) {
+      const escapedUnit = unitTrimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const unitPrefixRe = new RegExp(`^${escapedUnit}(?:\\b|\\s+|$)`, "i");
+      if (unitPrefixRe.test(rest)) {
+        rest = rest.replace(unitPrefixRe, "").trim();
+      }
+    }
+
+    if (num !== null) {
+      const combinedNote = [rest, explicitNote].filter(Boolean).join(" · ").trim() || undefined;
+      return { valueNumber: num, note: combinedNote };
+    }
+  }
+
+  // No leading number -> treat entire text as note (e.g. "ausnahmsweise etwas Rindfleisch")
+  const combinedNote = [trimmed, explicitNote].filter(Boolean).join(" · ").trim() || undefined;
+  return { note: combinedNote };
 }
 
 export function formatFileSize(bytes: number): string {

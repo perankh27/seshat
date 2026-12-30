@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import type { EntityDetail } from "../types";
+import { MermaidDiagram } from "./MermaidDiagram";
 
 interface TipTapMark {
   type?: string;
@@ -36,9 +37,18 @@ function collectNodeText(node: TipTapNode, parts: string[]): void {
     const pTitle = typeof node.attrs?.predicateTitle === "string" ? node.attrs.predicateTitle : "";
     const val = typeof node.attrs?.recordedValue === "string" ? node.attrs.recordedValue : "";
     const unit = typeof node.attrs?.unit === "string" ? node.attrs.unit : "";
+    const note = typeof node.attrs?.recordedNote === "string" ? node.attrs.recordedNote : "";
     if (pTitle) {
-      parts.push(val ? `${pTitle}: ${val}${unit ? ` ${unit}` : ""}` : pTitle);
+      const combined = [val ? `${val}${unit ? ` ${unit}` : ""}` : "", note].filter(Boolean).join(" · ");
+      parts.push(combined ? `${pTitle}: ${combined}` : pTitle);
     }
+    return;
+  }
+  if (node.type === "seshatMermaid") {
+    const caption = typeof node.attrs?.caption === "string" ? node.attrs.caption : "";
+    const code = typeof node.attrs?.code === "string" ? node.attrs.code : "";
+    if (caption) parts.push(caption);
+    if (code) parts.push(code);
     return;
   }
   if (node.type === "seshatToggle") {
@@ -76,7 +86,8 @@ export function hasMeaningfulNoteContent(docJson: Record<string, unknown>): bool
       child.type === "table" ||
       child.type === "seshatToggle" ||
       child.type === "seshatCallout" ||
-      child.type === "seshatEmbed"
+      child.type === "seshatEmbed" ||
+      child.type === "seshatMermaid"
     ) {
       return true;
     }
@@ -305,12 +316,24 @@ export function ReadOnlyDocView({
       }
       case "blockquote":
         return <blockquote key={key}>{children}</blockquote>;
-      case "codeBlock":
+      case "codeBlock": {
+        const lang = typeof node.attrs?.language === "string" ? node.attrs.language.toLowerCase() : "";
+        if (lang === "mermaid") {
+          const codeParts: string[] = [];
+          collectNodeText(node, codeParts);
+          return <MermaidDiagram key={key} code={codeParts.join("")} compact />;
+        }
         return (
           <pre key={key}>
             <code>{children}</code>
           </pre>
         );
+      }
+      case "seshatMermaid": {
+        const code = typeof node.attrs?.code === "string" ? node.attrs.code : "";
+        const caption = typeof node.attrs?.caption === "string" ? node.attrs.caption : "";
+        return <MermaidDiagram key={key} code={code} caption={caption || undefined} compact />;
+      }
       case "table":
         return (
           <div key={key} className="journal-ro-table-wrap">
@@ -357,12 +380,15 @@ export function ReadOnlyDocView({
           typeof node.attrs?.predicateIcon === "string" ? node.attrs.predicateIcon : "⚡";
         const val =
           typeof node.attrs?.recordedValue === "string" ? node.attrs.recordedValue : "";
+        const note =
+          typeof node.attrs?.recordedNote === "string" ? node.attrs.recordedNote : "";
         const unit = typeof node.attrs?.unit === "string" ? node.attrs.unit : "";
+        const hasVal = Boolean(val || note);
         return (
           <span
             key={key}
             className={
-              val
+              hasVal
                 ? "editor-fact-chip editor-fact-chip-done"
                 : "editor-fact-chip editor-fact-chip-pending"
             }
@@ -374,6 +400,11 @@ export function ReadOnlyDocView({
                 : {val}
                 {unit ? ` ${unit}` : ""}
               </strong>
+            )}
+            {note && (
+              <span className="editor-fact-chip-note-val">
+                {val ? ` · ${note}` : `: ${note}`}
+              </span>
             )}
           </span>
         );

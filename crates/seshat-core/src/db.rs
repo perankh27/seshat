@@ -15,7 +15,7 @@ use crate::models::{
     EntityConflictBranch, EntityDetail, EntityKind, EntityListItem, EntityRefBadge,
     EntityRevision, Fact, PredicateDef, PropertySummary, QuickCapturePreview, RecordFactInput,
     SearchHit, SearchHitKind, SeriesPoint, TemporalMode, TimelineEntry, TimelineFilter,
-    TypeDatabaseRow, TypeDatabaseView, TypeTablePropertyValue, UpdateEntityInput,
+    TypeDatabaseRow, TypeDatabaseView, TypeTablePropertyValue, UpdateEntityInput, UpdateFactInput,
     UpdatePredicateInput, ValueType, WorkspaceOverview,
 };
 use crate::parser::parse_quick_capture;
@@ -1936,6 +1936,22 @@ impl SeshatDb {
             }
         }
 
+        // If explicitly superseding an existing active fact (e.g. inline edit or update_fact),
+        // soft-retract the old fact so no duplicate remains active in history/summaries.
+        if let Some(ref old_id) = supersedes_fact_id {
+            let is_active: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM facts WHERE id = ?1 AND retracted_at IS NULL",
+                    params![old_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if is_active.is_some() {
+                self.retract_fact(old_id)?;
+            }
+        }
+
         self.conn.execute(
             "INSERT INTO facts (
                 id, subject_id, predicate_id,
@@ -1983,6 +1999,41 @@ impl SeshatDb {
             );
         }
         Ok(fact)
+    }
+
+    pub fn update_fact(&self, input: UpdateFactInput) -> Result<Fact> {
+        let existing = self.get_fact(&input.fact_id)?;
+        let observed_at = input
+            .observed_at
+            .and_then(|s| {
+                let t = s.trim().to_string();
+                if t.is_empty() { None } else { Some(t) }
+            })
+            .unwrap_or_else(|| existing.observed_at.clone());
+        let cleaned_note = input.note.and_then(|s| {
+            let t = s.trim().to_string();
+            if t.is_empty() { None } else { Some(t) }
+        });
+        let cleaned_text = input.value_text.and_then(|s| {
+            let t = s.trim().to_string();
+            if t.is_empty() { None } else { Some(t) }
+        });
+        let cleaned_entity = input.value_entity_id.and_then(|s| {
+            let t = s.trim().to_string();
+            if t.is_empty() { None } else { Some(t) }
+        });
+        self.record_fact(RecordFactInput {
+            subject_id: existing.subject_id,
+            predicate_id: existing.predicate_id,
+            value_number: input.value_number,
+            value_text: cleaned_text,
+            value_bool: input.value_bool,
+            value_entity_id: cleaned_entity,
+            observed_at: Some(observed_at),
+            note: cleaned_note,
+            meta_json: Some(existing.meta_json),
+            supersedes_fact_id: Some(existing.id),
+        })
     }
 
     pub fn update_fact_note(&self, fact_id: &str, note: Option<String>) -> Result<Fact> {
@@ -3896,7 +3947,7 @@ fn build_property_summary(
         total_count,
         sparkline,
         daily_buckets,
-        recent_facts: facts_desc.into_iter().take(50).collect(),
+        recent_facts: facts_desc.into_iter().take(500).collect(),
     }
 }
 
@@ -7190,5 +7241,187 @@ mod tests {
         assert_eq!(synced.inverse_label.as_deref(), Some("Hunde"));
         assert_eq!(synced.cardinality.as_deref(), Some("many"));
         assert!(synced.show_as_tab);
+    }
+
+    #[test]
+    fn update_fact_supersedes_without_duplicates_and_supports_note_only_cumulative() {
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        let dev_b = SeshatDb::open_in_memory().unwrap();
+
+        let pet = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Luna".into(),
+                icon: Some("🐕".into()),
+                color: None,
+                type_ids: None,
+                doc_json: Some(json!({
+                    "type": "doc",
+                    "content": [
+                        {
+                            "type": "seshatMermaid",
+                            "attrs": {
+                                "caption": "Ablauf",
+                                "code": "flowchart TD\n    A[Start] --> B[Ende]"
+                            }
+                        }
+                    ]
+                })),
+            })
+            .unwrap();
+
+        let obs_pred = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Beobachtung".into(),
+                slug: Some("beobachtung".into()),
+                icon: Some("📝".into()),
+                color: None,
+                value_type: ValueType::Text,
+                temporal_mode: TemporalMode::Event,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: Some(true),
+            })
+            .unwrap();
+        assert!(obs_pred.show_as_tab);
+
+        let food_pred = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Futtermenge".into(),
+                slug: Some("futtermenge".into()),
+                icon: Some("🥣".into()),
+                color: None,
+                value_type: ValueType::Number,
+                temporal_mode: TemporalMode::Cumulative,
+                unit: Some("g".into()),
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: Some(true),
+            })
+            .unwrap();
+
+        // Record & then edit an observation
+        let f1 = dev_a
+            .record_fact(RecordFactInput {
+                subject_id: pet.id.clone(),
+                predicate_id: obs_pred.id.clone(),
+                value_number: None,
+                value_text: Some("Gras gefresen".into()),
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: Some("2026-12-29T10:00:00Z".into()),
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+
+        let f1_edited = dev_a
+            .update_fact(UpdateFactInput {
+                fact_id: f1.id.clone(),
+                value_number: None,
+                value_text: Some("Gras gefressen und später gut getrunken".into()),
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: Some("2026-12-29T10:15:00Z".into()),
+                note: Some("Park".into()),
+            })
+            .unwrap();
+        assert_eq!(f1_edited.supersedes_fact_id.as_deref(), Some(f1.id.as_str()));
+
+        // Mixed cumulative food entries: numeric + variety notes + note-only exception
+        let today_iso = Utc::now().to_rfc3339();
+        dev_a
+            .record_fact(RecordFactInput {
+                subject_id: pet.id.clone(),
+                predicate_id: food_pred.id.clone(),
+                value_number: Some(100.0),
+                value_text: None,
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: Some(today_iso.clone()),
+                note: Some("Dose Sorte 1 (morgens)".into()),
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+        dev_a
+            .record_fact(RecordFactInput {
+                subject_id: pet.id.clone(),
+                predicate_id: food_pred.id.clone(),
+                value_number: None,
+                value_text: None,
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: Some(today_iso.clone()),
+                note: Some("ausnahmsweise etwas Rindfleisch".into()),
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+        dev_a
+            .record_fact(RecordFactInput {
+                subject_id: pet.id.clone(),
+                predicate_id: food_pred.id.clone(),
+                value_number: Some(120.0),
+                value_text: None,
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: Some(today_iso),
+                note: Some("Dose Sorte 2 (abends)".into()),
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+
+        let detail = dev_a.get_entity_detail(&pet.id).unwrap();
+        let obs_prop = detail
+            .properties
+            .iter()
+            .find(|p| p.predicate.id == obs_pred.id)
+            .unwrap();
+        assert_eq!(obs_prop.total_count, 1);
+        assert_eq!(
+            obs_prop.latest_fact.as_ref().and_then(|f| f.value_text.as_deref()),
+            Some("Gras gefressen und später gut getrunken")
+        );
+
+        let food_prop = detail
+            .properties
+            .iter()
+            .find(|p| p.predicate.id == food_pred.id)
+            .unwrap();
+        assert_eq!(food_prop.total_count, 3);
+        assert_eq!(food_prop.today_sum, Some(220.0));
+
+        // Mermaid markdown export check
+        let md = dev_a.export_entity_markdown(&pet.id).unwrap();
+        assert!(md.contains("```mermaid\nflowchart TD"));
+
+        // Sync check to Device B (uses existing RetractFact + RecordFact ops!)
+        let ops = dev_a.pending_sync_ops(200).unwrap();
+        dev_b.apply_remote_ops(&ops).unwrap();
+        let detail_b = dev_b.get_entity_detail(&pet.id).unwrap();
+        let obs_prop_b = detail_b
+            .properties
+            .iter()
+            .find(|p| p.predicate.id == obs_pred.id)
+            .unwrap();
+        assert_eq!(obs_prop_b.total_count, 1);
+        assert_eq!(
+            obs_prop_b.latest_fact.as_ref().and_then(|f| f.value_text.as_deref()),
+            Some("Gras gefressen und später gut getrunken")
+        );
     }
 }

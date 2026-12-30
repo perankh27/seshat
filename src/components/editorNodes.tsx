@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
+  InputRule,
   mergeAttributes,
   Node,
   NodeViewContent,
@@ -11,10 +12,13 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Code2,
+  Columns2,
   Copy,
   CornerDownLeft,
   Eye,
   EyeOff,
+  GitBranch,
   Image as ImageIcon,
   Loader2,
   Maximize2,
@@ -28,8 +32,9 @@ import {
 import { api, isTauriRuntime } from "../api";
 import { useI18n } from "../i18n";
 import type { AttachmentMeta, EntityListItem, OcrAttachmentResult, PredicateDef } from "../types";
-import { parseLocalizedNumber, toLocalDayKey } from "../utils/format";
+import { formatNumber, parseNumericFactInput, toLocalDayKey } from "../utils/format";
 import { EmbedObjectCard } from "./EmbedObjectCard";
+import { MermaidDiagram } from "./MermaidDiagram";
 
 // In-memory cache for Tauri base64 data URLs so inline images don't flicker on re-render
 const imageSrcCache = new Map<string, string>();
@@ -981,66 +986,120 @@ function FactInputNodeView({
   const unit = livePred?.unit ?? String(node.attrs.unit ?? "");
   const valueType = livePred?.valueType ?? String(node.attrs.valueType ?? "number");
   const recordedValue = String(node.attrs.recordedValue ?? "");
+  const recordedNote = String(node.attrs.recordedNote ?? "");
   const recordedFactId = String(node.attrs.recordedFactId ?? "");
 
-  const [editing, setEditing] = useState(!recordedValue);
+  const hasRecorded = Boolean(recordedValue || recordedNote);
+  const [editing, setEditing] = useState(!hasRecorded);
   const [draft, setDraft] = useState(recordedValue);
+  const [noteDraft, setNoteDraft] = useState(recordedNote);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null>(null);
+
+  const isText = valueType === "text";
+  const isNumber = valueType === "number";
 
   useEffect(() => {
-    if (!recordedValue) {
+    if (!recordedValue && !recordedNote) {
       setEditing(true);
     } else {
       setDraft(recordedValue);
+      setNoteDraft(recordedNote);
     }
-  }, [recordedValue]);
+  }, [recordedValue, recordedNote]);
+
+  useEffect(() => {
+    if (editing && isText && inputRef.current instanceof HTMLTextAreaElement) {
+      const ta = inputRef.current;
+      ta.style.height = "auto";
+      ta.style.height = `${Math.max(46, ta.scrollHeight)}px`;
+    }
+  }, [editing, isText, draft]);
+
+  const canCommit = isNumber
+    ? Boolean(draft.trim() || noteDraft.trim())
+    : Boolean(draft.trim());
 
   const handleCommit = async () => {
-    const trimmed = draft.trim();
-    if (!trimmed || saving || !entityId || !predicateId) return;
+    if (!canCommit || saving || !entityId || !predicateId) return;
     setErr(null);
 
     let valueNumber: number | undefined;
     let valueText: string | undefined;
     let valueBool: boolean | undefined;
-    let displayValue = trimmed;
+    let note: string | undefined;
+    let displayValue = "";
+    let displayNote = "";
 
     if (valueType === "number") {
-      const parsed = parseLocalizedNumber(trimmed);
-      if (parsed === null) {
-        setErr(tx("Ungültige Zahl", "Invalid number"));
+      const parsed = parseNumericFactInput(draft, noteDraft, unit);
+      if (parsed.valueNumber === undefined && !parsed.note) {
+        setErr(tx("Bitte Zahl oder Notiz eingeben", "Please enter a number or note"));
         return;
       }
-      valueNumber = parsed;
-      displayValue = trimmed;
+      valueNumber = parsed.valueNumber;
+      note = parsed.note;
+      displayValue = valueNumber !== undefined ? formatNumber(valueNumber) : "";
+      displayNote = note ?? "";
     } else if (valueType === "boolean") {
+      const trimmed = draft.trim();
       if (trimmed !== "true" && trimmed !== "false") return;
       valueBool = trimmed === "true";
       displayValue = valueBool ? tx("Ja", "Yes") : tx("Nein", "No");
     } else {
+      const trimmed = draft.trim();
+      if (!trimmed) return;
       valueText = trimmed;
+      displayValue = trimmed;
+      note = noteDraft.trim() || undefined;
+      displayNote = note ?? "";
     }
 
     setSaving(true);
     try {
       const dayKey = opts.getContextDayKey?.() ?? null;
       const observedAt = buildObservedAtForDay(dayKey);
-      const created = await api.recordFact({
-        subjectId: entityId,
-        predicateId,
-        valueNumber,
-        valueText,
-        valueBool,
-        observedAt,
-        supersedesFactId: recordedFactId || undefined,
-      });
+
+      let savedFact;
+      if (recordedFactId) {
+        try {
+          savedFact = await api.updateFact({
+            factId: recordedFactId,
+            valueNumber: valueNumber ?? null,
+            valueText: valueText ?? null,
+            valueBool: valueBool ?? null,
+            note: note ?? null,
+          });
+        } catch {
+          savedFact = await api.recordFact({
+            subjectId: entityId,
+            predicateId,
+            valueNumber,
+            valueText,
+            valueBool,
+            note,
+            observedAt,
+            supersedesFactId: recordedFactId,
+          });
+        }
+      } else {
+        savedFact = await api.recordFact({
+          subjectId: entityId,
+          predicateId,
+          valueNumber,
+          valueText,
+          valueBool,
+          note,
+          observedAt,
+        });
+      }
 
       updateAttributes({
         recordedValue: displayValue,
-        recordedFactId: created.id,
-        recordedAt: observedAt,
+        recordedNote: displayNote,
+        recordedFactId: savedFact.id,
+        recordedAt: savedFact.observedAt || observedAt,
       });
       setEditing(false);
 
@@ -1078,30 +1137,63 @@ function FactInputNodeView({
     }
   };
 
-  if (recordedValue && !editing) {
+  const openInlineEdit = () => {
+    setDraft(
+      valueType === "boolean"
+        ? recordedValue === tx("Ja", "Yes") || recordedValue === "true"
+          ? "true"
+          : "false"
+        : recordedValue,
+    );
+    setNoteDraft(recordedNote);
+    setErr(null);
+    setEditing(true);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  if (hasRecorded && !editing) {
+    const summaryText = [
+      recordedValue ? `${recordedValue}${unit && isNumber ? ` ${unit}` : ""}` : "",
+      recordedNote,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const isLongDisplay = isText || summaryText.length > 36;
+
     return (
-      <NodeViewWrapper as="span" className="editor-fact-chip-wrap" contentEditable={false}>
+      <NodeViewWrapper
+        as="span"
+        className="editor-fact-chip-wrap"
+        data-multiline={isLongDisplay ? "true" : undefined}
+        contentEditable={false}
+      >
         <span
           className="editor-fact-chip editor-fact-chip-done"
+          data-multiline={isLongDisplay ? "true" : undefined}
           title={tx(
-            `${predicateTitle} für ${entityIcon} ${entityTitle}: ${recordedValue}${unit ? ` ${unit}` : ""} · Klick auf Stift zum Ändern`,
-            `${predicateTitle} for ${entityIcon} ${entityTitle}: ${recordedValue}${unit ? ` ${unit}` : ""} · Click pencil to edit`,
+            `${predicateTitle} für ${entityIcon} ${entityTitle}: ${summaryText} · Klick auf Stift zum Ändern`,
+            `${predicateTitle} for ${entityIcon} ${entityTitle}: ${summaryText} · Click pencil to edit`,
           )}
           onDoubleClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            setDraft(recordedValue);
-            setEditing(true);
-            requestAnimationFrame(() => inputRef.current?.focus());
+            openInlineEdit();
           }}
         >
           <Check size={12} className="editor-fact-chip-check" />
           <span>{predicateIcon}</span>
           <span className="editor-fact-chip-label">{predicateTitle}:</span>
-          <strong className="editor-fact-chip-val">
-            {recordedValue}
-            {unit ? ` ${unit}` : ""}
-          </strong>
+          {recordedValue && (
+            <strong className="editor-fact-chip-val">
+              {recordedValue}
+              {unit && isNumber ? ` ${unit}` : ""}
+            </strong>
+          )}
+          {recordedNote && (
+            <span className="editor-fact-chip-note-val">
+              {recordedValue ? `· ${recordedNote}` : recordedNote}
+            </span>
+          )}
           <button
             type="button"
             className="editor-fact-chip-edit"
@@ -1112,18 +1204,10 @@ function FactInputNodeView({
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              setDraft(
-                valueType === "boolean"
-                  ? recordedValue === tx("Ja", "Yes") || recordedValue === "true"
-                    ? "true"
-                    : "false"
-                  : recordedValue,
-              );
-              setEditing(true);
-              requestAnimationFrame(() => inputRef.current?.focus());
+              openInlineEdit();
             }}
-            title={tx("Wert korrigieren", "Edit recorded value")}
-            aria-label={tx("Wert korrigieren", "Edit recorded value")}
+            title={tx("Eintrag bearbeiten", "Edit recorded entry")}
+            aria-label={tx("Eintrag bearbeiten", "Edit recorded entry")}
           >
             <Pencil size={11} />
           </button>
@@ -1133,15 +1217,26 @@ function FactInputNodeView({
   }
 
   return (
-    <NodeViewWrapper as="span" className="editor-fact-chip-wrap" contentEditable={false}>
+    <NodeViewWrapper
+      as="span"
+      className="editor-fact-chip-wrap"
+      data-multiline={isText ? "true" : undefined}
+      contentEditable={false}
+    >
       <span
         className="editor-fact-chip editor-fact-chip-pending"
+        data-multiline={isText ? "true" : undefined}
         title={
           err ??
-          tx(
-            `Messwert „${predicateTitle}“ für ${entityIcon} ${entityTitle} direkt erfassen (Enter zum Speichern)`,
-            `Record "${predicateTitle}" for ${entityIcon} ${entityTitle} directly (Enter to save)`,
-          )
+          (isText
+            ? tx(
+                `„${predicateTitle}“ für ${entityIcon} ${entityTitle} eingeben (Enter zum Speichern, Umschalt+Enter für Zeilenumbruch)`,
+                `Enter "${predicateTitle}" for ${entityIcon} ${entityTitle} (Enter to save, Shift+Enter for newline)`,
+              )
+            : tx(
+                `„${predicateTitle}“ für ${entityIcon} ${entityTitle} erfassen — Zahl und/oder Notiz (Enter zum Speichern)`,
+                `Record "${predicateTitle}" for ${entityIcon} ${entityTitle} — number and/or note (Enter to save)`,
+              ))
         }
         onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
@@ -1163,7 +1258,7 @@ function FactInputNodeView({
               if (e.key === "Enter") {
                 e.preventDefault();
                 void handleCommit();
-              } else if (e.key === "Escape" && recordedValue) {
+              } else if (e.key === "Escape" && hasRecorded) {
                 e.preventDefault();
                 setEditing(false);
               }
@@ -1175,18 +1270,19 @@ function FactInputNodeView({
             <option value="true">{tx("Ja", "Yes")}</option>
             <option value="false">{tx("Nein", "No")}</option>
           </select>
-        ) : (
-          <input
+        ) : isText ? (
+          <textarea
             ref={(el) => {
               inputRef.current = el;
             }}
-            type={valueType === "date" ? "date" : "text"}
-            inputMode={valueType === "number" ? "decimal" : "text"}
-            className="editor-fact-chip-input"
-            data-wide={valueType === "text" || valueType === "date" ? "true" : undefined}
+            rows={2}
+            className="editor-fact-chip-textarea"
             value={draft}
             disabled={saving}
-            placeholder={valueType === "number" ? (unit ? `0 ${unit}` : tx("Wert…", "Value…")) : tx("Eingeben…", "Enter…")}
+            placeholder={tx(
+              "Freitext eingeben… (Enter = Speichern, Umschalt+Enter = Zeilenumbruch)",
+              "Enter free text… (Enter = Save, Shift+Enter = newline)",
+            )}
             aria-label={`${predicateTitle} (${entityTitle})`}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
@@ -1196,27 +1292,99 @@ function FactInputNodeView({
             }}
             onKeyDown={(e) => {
               e.stopPropagation();
-              if (e.key === "Enter") {
+              if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 void handleCommit();
               } else if (e.key === "Escape") {
                 e.preventDefault();
-                if (recordedValue) {
+                if (hasRecorded) {
                   setEditing(false);
                 } else {
-                  (e.currentTarget as HTMLInputElement).blur();
+                  (e.currentTarget as HTMLTextAreaElement).blur();
                 }
               }
             }}
           />
-        )}
-        {unit && valueType === "number" && (
-          <span className="editor-fact-chip-unit">{unit}</span>
+        ) : (
+          <>
+            <input
+              ref={(el) => {
+                inputRef.current = el;
+              }}
+              type={valueType === "date" ? "date" : "text"}
+              inputMode={isNumber ? "text" : "text"}
+              className="editor-fact-chip-input"
+              data-wide={valueType === "date" ? "true" : undefined}
+              value={draft}
+              disabled={saving}
+              placeholder={
+                isNumber
+                  ? unit
+                    ? `0 ${unit}`
+                    : tx("Wert…", "Value…")
+                  : tx("Eingeben…", "Enter…")
+              }
+              aria-label={`${predicateTitle} (${entityTitle})`}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                if (err) setErr(null);
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleCommit();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  if (hasRecorded) {
+                    setEditing(false);
+                  } else {
+                    (e.currentTarget as HTMLInputElement).blur();
+                  }
+                }
+              }}
+            />
+            {unit && isNumber && (
+              <span className="editor-fact-chip-unit">{unit}</span>
+            )}
+            {isNumber && (
+              <input
+                type="text"
+                className="editor-fact-chip-note-input"
+                value={noteDraft}
+                disabled={saving}
+                placeholder={tx("Sorte / Notiz (optional)…", "Variety / note (optional)…")}
+                aria-label={tx(`Notiz zu ${predicateTitle}`, `Note for ${predicateTitle}`)}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  setNoteDraft(e.target.value);
+                  if (err) setErr(null);
+                }}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleCommit();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    if (hasRecorded) {
+                      setEditing(false);
+                    } else {
+                      (e.currentTarget as HTMLInputElement).blur();
+                    }
+                  }
+                }}
+              />
+            )}
+          </>
         )}
         <button
           type="button"
           className="editor-fact-chip-save"
-          disabled={saving || !draft.trim()}
+          disabled={saving || !canCommit}
           onMouseDown={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -1231,7 +1399,7 @@ function FactInputNodeView({
         >
           {saving ? <Loader2 size={11} className="spin" /> : <Check size={12} />}
         </button>
-        {recordedValue && (
+        {hasRecorded && (
           <button
             type="button"
             className="editor-fact-chip-cancel"
@@ -1283,6 +1451,7 @@ export const SeshatFactInputNode = Node.create<SeshatFactInputOptions>({
       unit: { default: "" },
       valueType: { default: "number" },
       recordedValue: { default: "" },
+      recordedNote: { default: "" },
       recordedFactId: { default: "" },
       recordedAt: { default: "" },
     };
@@ -1293,17 +1462,322 @@ export const SeshatFactInputNode = Node.create<SeshatFactInputOptions>({
   },
 
   renderHTML({ HTMLAttributes }) {
-    const val = HTMLAttributes.recordedValue
-      ? `: ${HTMLAttributes.recordedValue}${HTMLAttributes.unit ? ` ${HTMLAttributes.unit}` : ""}`
+    const valPart = HTMLAttributes.recordedValue
+      ? `${HTMLAttributes.recordedValue}${HTMLAttributes.unit && HTMLAttributes.valueType === "number" ? ` ${HTMLAttributes.unit}` : ""}`
       : "";
+    const notePart = HTMLAttributes.recordedNote ? String(HTMLAttributes.recordedNote) : "";
+    const combined = [valPart, notePart].filter(Boolean).join(" · ");
     return [
       "span",
       mergeAttributes(HTMLAttributes, { "data-type": "seshat-fact-input" }),
-      `${HTMLAttributes.predicateIcon ?? "⚡"} ${HTMLAttributes.predicateTitle ?? ""}${val}`,
+      `${HTMLAttributes.predicateIcon ?? "⚡"} ${HTMLAttributes.predicateTitle ?? ""}${combined ? `: ${combined}` : ""}`,
     ];
   },
 
   addNodeView() {
     return ReactNodeViewRenderer(FactInputNodeView);
+  },
+});
+
+// ==================== Interactive Mermaid Diagram Block ====================
+
+const DEFAULT_MERMAID_CODE = `flowchart TD
+    A[Start] --> B{Entscheidung}
+    B -->|Ja| C[Aktion 1]
+    B -->|Nein| D[Aktion 2]`;
+
+const MERMAID_TEMPLATES: { id: string; labelDe: string; labelEn: string; code: string }[] = [
+  {
+    id: "flowchart",
+    labelDe: "Flowchart",
+    labelEn: "Flowchart",
+    code: DEFAULT_MERMAID_CODE,
+  },
+  {
+    id: "sequence",
+    labelDe: "Sequenzdiagramm",
+    labelEn: "Sequence diagram",
+    code: `sequenceDiagram
+    participant A as Nutzer
+    participant B as Seshat
+    A->>B: Anfrage senden
+    B-->>A: Antwort anzeigen`,
+  },
+  {
+    id: "mindmap",
+    labelDe: "Mindmap",
+    labelEn: "Mindmap",
+    code: `mindmap
+  root((Thema))
+    Idee 1
+      Detail A
+      Detail B
+    Idee 2
+      Detail C`,
+  },
+  {
+    id: "timeline",
+    labelDe: "Timeline",
+    labelEn: "Timeline",
+    code: `timeline
+    title Ablauf
+    Phase 1 : Planung
+    Phase 2 : Umsetzung
+    Phase 3 : Review`,
+  },
+  {
+    id: "state",
+    labelDe: "Zustandsdiagramm",
+    labelEn: "State diagram",
+    code: `stateDiagram-v2
+    [*] --> Entwurf
+    Entwurf --> Aktiv : Freigeben
+    Aktiv --> Erledigt : Abschließen
+    Erledigt --> [*]`,
+  },
+  {
+    id: "gantt",
+    labelDe: "Gantt-Plan",
+    labelEn: "Gantt chart",
+    code: `gantt
+    title Projektplan
+    dateFormat YYYY-MM-DD
+    section Phase 1
+    Aufgabe A :a1, 2026-01-01, 5d
+    Aufgabe B :after a1, 4d`,
+  },
+  {
+    id: "er",
+    labelDe: "ER-Diagramm",
+    labelEn: "ER diagram",
+    code: `erDiagram
+    KUNDE ||--o{ AUFTRAG : erteilt
+    AUFTRAG ||--|{ POSITION : enthaelt`,
+  },
+  {
+    id: "pie",
+    labelDe: "Kreisdiagramm",
+    labelEn: "Pie chart",
+    code: `pie title Verteilung
+    "Kategorie A" : 45
+    "Kategorie B" : 35
+    "Kategorie C" : 20`,
+  },
+];
+
+function MermaidNodeView({ node, updateAttributes, deleteNode, selected }: NodeViewProps) {
+  const { tx } = useI18n();
+  const code = String(node.attrs.code ?? "");
+  const caption = String(node.attrs.caption ?? "");
+  const rawMode = String(node.attrs.viewMode ?? "preview");
+  const mode: "preview" | "split" | "code" =
+    rawMode === "code" || rawMode === "split" ? rawMode : "preview";
+
+  const [copied, setCopied] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if ((mode === "code" || mode === "split") && textareaRef.current) {
+      const ta = textareaRef.current;
+      ta.style.height = "auto";
+      ta.style.height = `${Math.max(120, Math.min(480, ta.scrollHeight))}px`;
+    }
+  }, [code, mode]);
+
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  return (
+    <NodeViewWrapper
+      className={selected ? "editor-mermaid-block is-selected" : "editor-mermaid-block"}
+      contentEditable={false}
+    >
+      <div className="editor-mermaid-head" onMouseDown={(e) => e.stopPropagation()}>
+        <span className="editor-mermaid-badge">
+          <GitBranch size={13} />
+          <span>Mermaid</span>
+        </span>
+        <input
+          type="text"
+          className="editor-mermaid-caption-input"
+          value={caption}
+          placeholder={tx("Titel / Beschriftung (optional)…", "Title / caption (optional)…")}
+          aria-label={tx("Diagramm-Titel", "Diagram title")}
+          onMouseDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          onChange={(e) => updateAttributes({ caption: e.target.value })}
+        />
+
+        <div className="editor-mermaid-controls">
+          <div className="prop-view-toggle" role="group" aria-label={tx("Ansicht", "View mode")}>
+            <button
+              type="button"
+              className="prop-view-btn"
+              data-active={mode === "preview"}
+              onClick={() => updateAttributes({ viewMode: "preview" })}
+              title={tx("Nur Diagramm anzeigen", "Preview only")}
+            >
+              <Eye size={13} />
+            </button>
+            <button
+              type="button"
+              className="prop-view-btn"
+              data-active={mode === "split"}
+              onClick={() => updateAttributes({ viewMode: "split" })}
+              title={tx("Code & Live-Vorschau nebeneinander", "Split code & live preview")}
+            >
+              <Columns2 size={13} />
+            </button>
+            <button
+              type="button"
+              className="prop-view-btn"
+              data-active={mode === "code"}
+              onClick={() => updateAttributes({ viewMode: "code" })}
+              title={tx("Nur Mermaid-Code bearbeiten", "Code only")}
+            >
+              <Code2 size={13} />
+            </button>
+          </div>
+
+          {(mode === "code" || mode === "split") && (
+            <select
+              className="select editor-mermaid-tpl-select"
+              value=""
+              aria-label={tx("Mermaid-Vorlage einfügen", "Insert Mermaid template")}
+              onMouseDown={(e) => e.stopPropagation()}
+              onChange={(e) => {
+                const tpl = MERMAID_TEMPLATES.find((t) => t.id === e.target.value);
+                if (tpl) updateAttributes({ code: tpl.code });
+              }}
+            >
+              <option value="">{tx("Vorlage…", "Template…")}</option>
+              {MERMAID_TEMPLATES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {tx(t.labelDe, t.labelEn)}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => {
+              void handleCopyCode();
+            }}
+            title={tx("Mermaid-Code kopieren", "Copy Mermaid code")}
+            aria-label={tx("Mermaid-Code kopieren", "Copy Mermaid code")}
+          >
+            {copied ? <Check size={13} /> : <Copy size={13} />}
+          </button>
+          <button
+            type="button"
+            className="icon-btn btn-danger"
+            onClick={() => deleteNode()}
+            title={tx("Mermaid-Block entfernen", "Delete Mermaid block")}
+            aria-label={tx("Mermaid-Block entfernen", "Delete Mermaid block")}
+          >
+            <Trash2 size={13} />
+          </button>
+        </div>
+      </div>
+
+      <div className="editor-mermaid-body" data-mode={mode}>
+        {(mode === "code" || mode === "split") && (
+          <div className="editor-mermaid-code-pane">
+            <textarea
+              ref={textareaRef}
+              className="editor-mermaid-textarea"
+              value={code}
+              spellCheck={false}
+              placeholder={DEFAULT_MERMAID_CODE}
+              aria-label={tx("Mermaid-Diagrammcode", "Mermaid diagram code")}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => updateAttributes({ code: e.target.value })}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Tab") {
+                  e.preventDefault();
+                  const el = e.currentTarget;
+                  const start = el.selectionStart;
+                  const end = el.selectionEnd;
+                  const next = `${code.slice(0, start)}  ${code.slice(end)}`;
+                  updateAttributes({ code: next });
+                  requestAnimationFrame(() => {
+                    el.selectionStart = el.selectionEnd = start + 2;
+                  });
+                }
+              }}
+            />
+          </div>
+        )}
+        {(mode === "preview" || mode === "split") && (
+          <div className="editor-mermaid-preview-pane">
+            <MermaidDiagram
+              code={code}
+              caption={mode === "preview" ? caption : undefined}
+              onDoubleClick={() => updateAttributes({ viewMode: "split" })}
+            />
+          </div>
+        )}
+      </div>
+    </NodeViewWrapper>
+  );
+}
+
+export const SeshatMermaidNode = Node.create({
+  name: "seshatMermaid",
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: true,
+
+  addAttributes() {
+    return {
+      code: { default: DEFAULT_MERMAID_CODE },
+      viewMode: { default: "split" },
+      caption: { default: "" },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: 'div[data-type="seshat-mermaid"]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      "div",
+      mergeAttributes(HTMLAttributes, { "data-type": "seshat-mermaid" }),
+      HTMLAttributes.code ?? "",
+    ];
+  },
+
+  addInputRules() {
+    return [
+      new InputRule({
+        find: /^```mermaid\s$/,
+        handler: ({ state, range }) => {
+          const { tr } = state;
+          const node = this.type.create({
+            code: DEFAULT_MERMAID_CODE,
+            viewMode: "split",
+            caption: "",
+          });
+          tr.replaceWith(range.from - 1, range.to, node);
+        },
+      }),
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(MermaidNodeView);
   },
 });

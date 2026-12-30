@@ -76,6 +76,7 @@ import type {
   UpdateProgressEvent,
   TimelineEntry,
   TimelineFilter,
+  UpdateFactInput,
   UpdatePredicateInput,
   WorkspaceOverview,
 } from "./types";
@@ -477,6 +478,8 @@ export function App() {
     saveShortcutMap(next);
   }, []);
   const [findInNoteTick, setFindInNoteTick] = useState(0);
+  const [splitFindInNoteTick, setSplitFindInNoteTick] = useState(0);
+  const activeSplitPaneRef = useRef<"left" | "right">("left");
   const [pwaUpdateVersion, setPwaUpdateVersion] = useState<string | null>(null);
   const [pwaBannerDismissed, setPwaBannerDismissed] = useState(false);
   const [pwaChecking, setPwaChecking] = useState(false);
@@ -1365,10 +1368,34 @@ export function App() {
         setQuickPrefill("");
         setQuickOpen((prev) => !prev);
       } else if (matchesShortcut(e, shortcuts.findInNote)) {
-        if (!inModal && (nav.view === "entity" || nav.view === "journal")) {
-          e.preventDefault();
-          e.stopPropagation();
-          setFindInNoteTick((t) => t + 1);
+        if (!inModal) {
+          const paneEl =
+            target?.closest<HTMLElement>("[data-split-pane]") ??
+            (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-split-pane]");
+          const focusedPane =
+            paneEl?.dataset.splitPane === "right"
+              ? "right"
+              : paneEl?.dataset.splitPane === "left"
+                ? "left"
+                : activeSplitPaneRef.current;
+          const rightCanFind = Boolean(
+            splitNav && (splitNav.view === "entity" || splitNav.view === "journal"),
+          );
+          const leftCanFind = nav.view === "entity" || nav.view === "journal";
+
+          if (splitNav && focusedPane === "right" && rightCanFind) {
+            e.preventDefault();
+            e.stopPropagation();
+            setSplitFindInNoteTick((t) => t + 1);
+          } else if (leftCanFind) {
+            e.preventDefault();
+            e.stopPropagation();
+            setFindInNoteTick((t) => t + 1);
+          } else if (rightCanFind) {
+            e.preventDefault();
+            e.stopPropagation();
+            setSplitFindInNoteTick((t) => t + 1);
+          }
         }
       } else if (matchesShortcut(e, shortcuts.search)) {
         e.preventDefault();
@@ -1446,11 +1473,31 @@ export function App() {
           e.preventDefault();
           handleGoForward();
         }
-      } else if (nav.view === "entity" && !inPlainInput && !inModal) {
+      } else if (
+        !inPlainInput &&
+        !inModal &&
+        (nav.view === "entity" ||
+          nav.view === "journal" ||
+          splitNav?.view === "entity" ||
+          splitNav?.view === "journal")
+      ) {
+        const paneEl =
+          target?.closest<HTMLElement>("[data-split-pane]") ??
+          (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-split-pane]");
+        const targetPane: "left" | "right" =
+          splitNav &&
+          (paneEl?.dataset.splitPane === "right" ||
+            (!paneEl && activeSplitPaneRef.current === "right"))
+            ? "right"
+            : "left";
         for (const actionId of EDITOR_SHORTCUT_ACTION_IDS) {
           if (matchesShortcut(e, shortcuts[actionId])) {
             e.preventDefault();
-            window.dispatchEvent(new CustomEvent("seshat:editor-action", { detail: actionId }));
+            window.dispatchEvent(
+              new CustomEvent("seshat:editor-action", {
+                detail: { action: actionId, pane: targetPane },
+              }),
+            );
             break;
           }
         }
@@ -1463,6 +1510,7 @@ export function App() {
     shortcutsOpen,
     shortcuts,
     nav.view,
+    splitNav,
     isDesktop,
     openInTab,
     handleOpenTodayJournal,
@@ -1605,6 +1653,12 @@ export function App() {
 
   const handleRecordFact = async (input: RecordFactInput) => {
     await api.recordFact(input);
+    await reloadAll();
+    scheduleAutoSync();
+  };
+
+  const handleUpdateFact = async (input: UpdateFactInput) => {
+    await api.updateFact(input);
     await reloadAll();
     scheduleAutoSync();
   };
@@ -1790,7 +1844,12 @@ export function App() {
 
   const handleQuickCreateEntity = (
     title: string,
-    opts?: { inTaskItem?: boolean; typeIds?: string[] },
+    opts?: {
+      inTaskItem?: boolean;
+      typeIds?: string[];
+      initialDate?: string;
+      initialPropValues?: Record<string, string>;
+    },
   ): Promise<Entity | null> => {
     // Cancel any previous pending quick-create dialog cleanly
     if (pendingQuickCreateResolveRef.current) {
@@ -1812,6 +1871,8 @@ export function App() {
       pendingQuickCreateResolveRef.current = resolve;
       setNewDialogTypeIds(explicitTypes.length === 1 ? explicitTypes : []);
       setNewDialogInitialTitle(title);
+      setNewDialogInitialDate(opts?.initialDate);
+      setNewDialogInitialPropValues(opts?.initialPropValues);
       setNewDialogPrioritizedTypeIds(prioritized);
       setNewDialogSubmitLabel(tx("Anlegen & verlinken", "Create & link"));
       setNewDialogKind("object");
@@ -2223,7 +2284,16 @@ export function App() {
               : undefined
           }
         >
-        <main className="main-pane">
+        <main
+          className="main-pane"
+          data-split-pane="left"
+          onFocusCapture={() => {
+            activeSplitPaneRef.current = "left";
+          }}
+          onPointerDownCapture={() => {
+            activeSplitPaneRef.current = "left";
+          }}
+        >
         {isDesktop && overview && overview.entities.length === 0 && overview.archivedEntities.length === 0 && (
           <div className="main-inner">
             <div className="login-card" style={{ marginInline: "auto", marginBlockStart: "1rem" }}>
@@ -2311,7 +2381,9 @@ export function App() {
             onDeleteEntity={handleDeleteEntity}
             onToggleType={handleToggleType}
             onRecordFact={handleRecordFact}
+            onUpdateFact={handleUpdateFact}
             onRetractFact={handleRetractFact}
+            onUpdatePredicate={handleUpdatePredicate}
             onAddAttachment={handleAddAttachment}
             onDeleteAttachment={handleDeleteAttachment}
             onQuickCreateEntity={handleQuickCreateEntity}
@@ -2391,6 +2463,7 @@ export function App() {
               journalNextcloudSyncing={journalNextcloudSyncing}
               journalNextcloudFeedback={journalNextcloudFeedback}
               onDismissJournalNextcloudFeedback={() => setJournalNextcloudFeedback(null)}
+              onUpdateFact={handleUpdateFact}
               onRetractFact={handleRetractFact}
               onOpenQuickCapture={() => {
                 inlineCommitCallbackRef.current = null;
@@ -2454,7 +2527,17 @@ export function App() {
               onPointerDown={handleSplitDividerPointerDown}
               onDoubleClick={() => setSplitRatio(0.5)}
             />
-            <aside className="split-pane" aria-label={tx("Zweite Ansicht (Split-View)", "Secondary Split-View pane")}>
+            <aside
+              className="split-pane"
+              data-split-pane="right"
+              aria-label={tx("Zweite Ansicht (Split-View)", "Secondary Split-View pane")}
+              onFocusCapture={() => {
+                activeSplitPaneRef.current = "right";
+              }}
+              onPointerDownCapture={() => {
+                activeSplitPaneRef.current = "right";
+              }}
+            >
               <div className="split-pane-head">
                 <select
                   className="select split-pane-select"
@@ -2542,7 +2625,7 @@ export function App() {
                     allPredicates={overview?.predicates ?? []}
                     dailyRefreshTick={dailyRefreshTick}
                     jumpTodayTick={0}
-                    findInNoteTick={0}
+                    findInNoteTick={splitFindInNoteTick}
                     onSelectEntity={(id) => setSplitNav({ view: "entity", entityId: id })}
                     onWorkspaceMutated={() => {
                       loadWorkspace(false).catch(() => {});
@@ -2599,7 +2682,9 @@ export function App() {
                     onDeleteEntity={handleDeleteEntity}
                     onToggleType={handleToggleSplitType}
                     onRecordFact={handleRecordFact}
+                    onUpdateFact={handleUpdateFact}
                     onRetractFact={handleRetractFact}
+                    onUpdatePredicate={handleUpdatePredicate}
                     onAddAttachment={handleAddAttachment}
                     onDeleteAttachment={handleDeleteAttachment}
                     onQuickCreateEntity={handleQuickCreateEntity}
@@ -2616,7 +2701,7 @@ export function App() {
                     journalNextcloudFeedback={journalNextcloudFeedback}
                     onDismissJournalNextcloudFeedback={() => setJournalNextcloudFeedback(null)}
                     dailyRefreshTick={dailyRefreshTick}
-                    findInNoteTick={0}
+                    findInNoteTick={splitFindInNoteTick}
                     onSelectEntity={(id) => setSplitNav({ view: "entity", entityId: id })}
                     onOpenType={(typeId) => setSplitNav({ view: "types", typeId })}
                     onOpenTypeInSplit={(typeId) => openInTab({ view: "types", typeId })}
@@ -2681,6 +2766,7 @@ export function App() {
                     journalNextcloudSyncing={journalNextcloudSyncing}
                     journalNextcloudFeedback={journalNextcloudFeedback}
                     onDismissJournalNextcloudFeedback={() => setJournalNextcloudFeedback(null)}
+                    onUpdateFact={handleUpdateFact}
                     onRetractFact={handleRetractFact}
                     onOpenQuickCapture={() => {
                       inlineCommitCallbackRef.current = null;

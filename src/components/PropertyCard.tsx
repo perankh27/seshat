@@ -6,8 +6,9 @@ import {
   formatDateTime,
   formatFactValue,
   formatNumber,
-  parseLocalizedNumber,
+  parseNumericFactInput,
   temporalModeLabel,
+  toLocalDayKey,
 } from "../utils/format";
 import { EntityPicker } from "./EntityPicker";
 import { Sparkline } from "./Sparkline";
@@ -42,6 +43,7 @@ export function PropertyCard({
   const [saving, setSaving] = useState(false);
 
   const isNumeric = predicate.valueType === "number";
+  const isText = predicate.valueType === "text";
   const isEntityRef = predicate.valueType === "entity_ref";
   const isMultiEntityRef = isEntityRef && predicate.cardinality === "many";
   const isBoolean = predicate.valueType === "boolean";
@@ -84,7 +86,11 @@ export function PropertyCard({
     return true;
   });
 
-  const canQuickAdd = isBoolean ? true : Boolean(draft.trim());
+  const canQuickAdd = isBoolean
+    ? true
+    : isNumeric
+      ? Boolean(draft.trim() || noteDraft.trim())
+      : Boolean(draft.trim());
 
   const startFixedCorrection = () => {
     if (latestFact) {
@@ -97,6 +103,7 @@ export function PropertyCard({
       } else if (latestFact.valueText) {
         setDraft(latestFact.valueText);
       }
+      setNoteDraft(latestFact.note ?? "");
     }
     setEditingFixed(true);
   };
@@ -108,16 +115,14 @@ export function PropertyCard({
     setSaving(true);
     try {
       if (isNumeric) {
-        // Allow optional inline note after number: "4,68 morgens"
-        const [first, ...rest] = draft.trim().split(/\s+/);
-        const num = parseLocalizedNumber(first);
-        if (num === null) return;
-        const note = rest.join(" ").trim() || undefined;
+        // Supports "150", "100g Dose Sorte 1", or pure text like "ausnahmsweise etwas Rindfleisch"
+        const parsed = parseNumericFactInput(draft, noteDraft, predicate.unit);
+        if (parsed.valueNumber === undefined && !parsed.note) return;
         await onRecordFact({
           subjectId,
           predicateId: predicate.id,
-          valueNumber: num,
-          note,
+          valueNumber: parsed.valueNumber,
+          note: parsed.note,
         });
       } else if (isEntityRef) {
         await onRecordFact({
@@ -306,6 +311,35 @@ export function PropertyCard({
 
         <div className="prop-subtext">{subLabel}</div>
 
+        {!isComputed && predicate.temporalMode === "cumulative" && (() => {
+          const todayKey = toLocalDayKey(new Date());
+          const todayEntries = summary.recentFacts.filter(
+            (f) => toLocalDayKey(new Date(f.observedAt)) === todayKey,
+          );
+          if (todayEntries.length === 0) return null;
+          return (
+            <div className="prop-today-breakdown">
+              {todayEntries.slice(0, 5).map((f) => {
+                const time = new Date(f.observedAt).toLocaleTimeString([], {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                });
+                const amt =
+                  f.valueNumber !== null && f.valueNumber !== undefined
+                    ? `${formatNumber(f.valueNumber)}${predicate.unit ? ` ${predicate.unit}` : ""}`
+                    : "";
+                return (
+                  <span key={f.id} className="prop-today-chip">
+                    <span className="prop-today-time">{time}</span>
+                    {amt && <strong>{amt}</strong>}
+                    {f.note && <span className="prop-today-note">{f.note}</span>}
+                  </span>
+                );
+              })}
+            </div>
+          );
+        })()}
+
         {(predicate.temporalMode === "timeseries" || predicate.temporalMode === "cumulative") && (
           <button
             type="button"
@@ -363,11 +397,30 @@ export function PropertyCard({
                 <option value="true">{tx("Ja", "Yes")}</option>
                 <option value="false">{tx("Nein", "No")}</option>
               </select>
+            ) : isText && !isFixed ? (
+              <textarea
+                rows={2}
+                className="quick-add-input quick-add-textarea"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleQuickAdd(e as unknown as FormEvent);
+                  }
+                }}
+                placeholder={
+                  predicate.temporalMode === "snapshot"
+                    ? tx("Aktualisieren…", "Update…")
+                    : tx("+ Freitext / Beobachtung eingeben… (Enter = Speichern)", "+ Enter observation… (Enter = Save)")
+                }
+                aria-label={tx(`${predicate.title} erfassen`, `Record ${predicate.title}`)}
+              />
             ) : (
               <input
                 className="quick-add-input"
                 type={predicate.valueType === "date" ? "date" : "text"}
-                inputMode={isNumeric ? "decimal" : "text"}
+                inputMode="text"
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 placeholder={
@@ -380,8 +433,8 @@ export function PropertyCard({
                       : tx("Wert festlegen…", "Set value…")
                     : isNumeric
                       ? tx(
-                          `+ ${predicate.unit ? `Wert (${predicate.unit})` : "Wert"} …`,
-                          `+ ${predicate.unit ? `Value (${predicate.unit})` : "Value"} …`,
+                          `+ ${predicate.unit ? `z. B. 100 ${predicate.unit} Sorte 1 oder Text…` : "Wert oder Notiz…"}`,
+                          `+ ${predicate.unit ? `e.g. 100 ${predicate.unit} variety or note…` : "Value or note…"}`,
                         )
                       : predicate.temporalMode === "snapshot"
                         ? tx("Aktualisieren…", "Update…")

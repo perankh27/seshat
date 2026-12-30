@@ -160,7 +160,7 @@ export function PredicateDialog({
       setTargetTypeIds(initialTargetTypeId ? [initialTargetTypeId] : []);
       setInverseLabel("");
       setCardinality("one");
-      setShowAsTab(true);
+      setShowAsTab(startValueType === "entity_ref");
       setIsComputed(false);
       setFormulaPreset("age");
       setSourceSlug(pickDefaultDateSlug(allPredicates));
@@ -261,7 +261,7 @@ export function PredicateDialog({
           formula: isComputed ? formula.trim() : "",
           inverseLabel: isRel ? inverseLabel.trim() : "",
           cardinality: isRel ? cardinality : "",
-          showAsTab: isRel ? showAsTab : false,
+          showAsTab: !isComputed ? showAsTab : false,
         });
       } else {
         await onCreate({
@@ -275,7 +275,7 @@ export function PredicateDialog({
           formula: isComputed ? formula.trim() : undefined,
           inverseLabel: isRel && inverseLabel.trim() ? inverseLabel.trim() : undefined,
           cardinality: isRel ? cardinality : undefined,
-          showAsTab: isRel ? showAsTab : undefined,
+          showAsTab: !isComputed ? showAsTab : undefined,
         });
       }
       onClose();
@@ -570,27 +570,36 @@ export function PredicateDialog({
                       <option value="many">{tx("1:N / M:N — Mehrfachverknüpfung (mehrere Ziele)", "1:N / M:N — Multi-link (multiple targets)")}</option>
                     </select>
                   </div>
-                  <div className="field field-full">
-                    <label className="type-role-check" style={{ margin: 0 }}>
-                      <input
-                        type="checkbox"
-                        checked={showAsTab}
-                        onChange={(e) => setShowAsTab(e.target.checked)}
-                      />
-                      <span>
-                        <strong>
-                          {tx("Als eigenen Tab auf Quell- & Ziel-Objekten anzeigen", "Show as dedicated tab on source & target objects")}
-                        </strong>
-                        <small>
-                          {tx(
+                </div>
+              </div>
+            )}
+            {!isComputed && (
+              <div className="field field-full">
+                <label className="type-role-check" style={{ margin: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={showAsTab}
+                    onChange={(e) => setShowAsTab(e.target.checked)}
+                  />
+                  <span>
+                    <strong>
+                      {valueType === "entity_ref"
+                        ? tx("Als eigenen Tab auf Quell- & Ziel-Objekten anzeigen", "Show as dedicated tab on source & target objects")
+                        : tx("Verlauf als eigenen Tab auf Objekten anzeigen", "Show property history as a dedicated tab on objects")}
+                    </strong>
+                    <small>
+                      {valueType === "entity_ref"
+                        ? tx(
                             "Blendet verknüpfte Objekte direkt als eigenen Tab (mit aufklappbaren Live-Karten & Direkt-Verknüpfen) ein — genau wie Journal → Kommunikation.",
                             "Shows linked objects as their own tab (with expandable live cards & quick linking) — just like Journal → Communication.",
+                          )
+                        : tx(
+                            "Zeigt eine chronologische Liste & Schnelleingabe dieser Eigenschaft als eigenen Tab direkt am Objekt (z. B. Beobachtungen oder Futtermenge).",
+                            "Shows a chronological list & quick entry for this property as its own tab directly on objects (e.g. Observations or Food amount).",
                           )}
-                        </small>
-                      </span>
-                    </label>
-                  </div>
-                </div>
+                    </small>
+                  </span>
+                </label>
               </div>
             )}
             <div className="field field-full">

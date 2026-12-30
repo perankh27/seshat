@@ -215,6 +215,41 @@ fn collect_text(node: &JsonValue, out: &mut String) {
             out.push_str(title);
             out.push('\n');
         }
+    } else if node_type == "seshatMermaid" {
+        if let Some(attrs) = node.get("attrs") {
+            if let Some(cap) = attrs.get("caption").and_then(|s| s.as_str()).filter(|s| !s.trim().is_empty()) {
+                out.push_str(cap);
+                out.push('\n');
+            }
+            if let Some(code) = attrs.get("code").and_then(|s| s.as_str()).filter(|s| !s.trim().is_empty()) {
+                out.push_str(code);
+                out.push('\n');
+            }
+        }
+    } else if node_type == "seshatFactInput" {
+        if let Some(attrs) = node.get("attrs") {
+            let p_title = attrs.get("predicateTitle").and_then(|s| s.as_str()).unwrap_or("");
+            let val = attrs.get("recordedValue").and_then(|s| s.as_str()).unwrap_or("");
+            let unit = attrs.get("unit").and_then(|s| s.as_str()).unwrap_or("");
+            let note = attrs.get("recordedNote").and_then(|s| s.as_str()).unwrap_or("");
+            if !p_title.is_empty() {
+                out.push_str(p_title);
+                if !val.is_empty() {
+                    out.push_str(": ");
+                    out.push_str(val);
+                    if !unit.is_empty() {
+                        out.push(' ');
+                        out.push_str(unit);
+                    }
+                }
+                if !note.is_empty() {
+                    out.push_str(" (");
+                    out.push_str(note);
+                    out.push(')');
+                }
+                out.push(' ');
+            }
+        }
     }
     if let Some(text) = node.get("text").and_then(|t| t.as_str()) {
         out.push_str(text);
@@ -358,9 +393,24 @@ fn render_block(node: &JsonValue, out: &mut String, indent: usize) {
             out.push('\n');
         }
         "codeBlock" => {
+            let lang = node
+                .get("attrs")
+                .and_then(|a| a.get("language"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("");
             let text = extract_doc_text(node);
-            out.push_str("```\n");
+            out.push_str(&format!("```{lang}\n"));
             out.push_str(&text);
+            out.push_str("\n```\n\n");
+        }
+        "seshatMermaid" => {
+            let code = node
+                .get("attrs")
+                .and_then(|a| a.get("code"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("");
+            out.push_str("```mermaid\n");
+            out.push_str(code.trim());
             out.push_str("\n```\n\n");
         }
         "horizontalRule" => {

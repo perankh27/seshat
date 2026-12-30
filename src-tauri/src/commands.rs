@@ -11,7 +11,7 @@ use seshat_core::models::{
     AddAttachmentInput, AttachmentData, AttachmentMeta, CreateEntityInput, CreatePredicateInput,
     DayRelatedEntity, Entity, EntityDetail, EntityRefBadge, EntityRevision, Fact, JournalNoteEntry,
     PredicateDef, QuickCapturePreview, RecordFactInput, SearchHit, TimelineEntry, TimelineFilter,
-    TypeDatabaseView, UpdateEntityInput, UpdatePredicateInput, WorkspaceOverview, ZipExportResult,
+    TypeDatabaseView, UpdateEntityInput, UpdateFactInput, UpdatePredicateInput, WorkspaceOverview, ZipExportResult,
 };
 use seshat_core::sync::{HealthResponse, SyncConfig, SyncRunResult, SyncStatus};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -172,6 +172,13 @@ pub fn update_predicate(
 pub fn record_fact(state: State<'_, AppState>, input: RecordFactInput) -> Result<Fact, String> {
     lock_db(&state)?
         .record_fact(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_fact(state: State<'_, AppState>, input: UpdateFactInput) -> Result<Fact, String> {
+    lock_db(&state)?
+        .update_fact(input)
         .map_err(|e| e.to_string())
 }
 

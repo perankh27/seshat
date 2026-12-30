@@ -12,6 +12,7 @@ const TRAILING_PARAGRAPH_AFTER = new Set([
   "seshatToggle",
   "seshatCallout",
   "seshatEmbed",
+  "seshatMermaid",
 ]);
 const trailingParagraphPluginKey = new PluginKey("seshatTrailingParagraph");
 const multiSelectPluginKey = new PluginKey<MultiSelectPluginState>("seshatMultiSelect");
@@ -161,6 +162,10 @@ function describeUnit(unit: FlatUnit): string {
     const icon = String(node.attrs.icon || "📌");
     const title = String(node.attrs.title || "Objekt").trim();
     return `${icon} ${title.slice(0, 36)}`;
+  }
+  if (node.type.name === "seshatMermaid") {
+    const caption = String(node.attrs.caption || "").trim();
+    return caption ? `📊 ${caption.slice(0, 36)}` : "📊 Mermaid-Diagramm";
   }
   const text = node.textContent.replace(/\s+/g, " ").trim();
   if (text.length > 0) {
@@ -367,10 +372,97 @@ export function moveFlatUnit(editor: Editor, fromIdx: number, toSlotIdx: number)
   return true;
 }
 
+/**
+ * Returns the inclusive flat-unit index range covered by the current editor selection.
+ * If the selection ends cleanly at offset 0 of a subsequent block, that trailing block
+ * is not pulled in unintentionally.
+ */
+export function getSelectedUnitRange(
+  editor: Editor,
+): { startIdx: number; endIdx: number } | null {
+  const { doc, selection } = editor.state;
+  const startIdx = findUnitIndexAtPos(doc, selection.from);
+  if (startIdx < 0) return null;
+  if (selection.empty) return { startIdx, endIdx: startIdx };
+
+  const effectiveTo =
+    selection.to > selection.from && selection.$to.parentOffset === 0
+      ? Math.max(selection.from, selection.to - 1)
+      : selection.to;
+  const rawEnd = findUnitIndexAtPos(doc, effectiveTo);
+  const endIdx = rawEnd >= startIdx ? rawEnd : startIdx;
+  return { startIdx, endIdx };
+}
+
+/**
+ * Moves a contiguous range of flat units [startIdx..=endIdx] up or down by one step,
+ * preserving the exact text selection (anchor & head, including backward selections)
+ * across the moved blocks so repeated Alt+↑ / Alt+↓ presses work smoothly.
+ */
+export function moveFlatUnitRange(
+  editor: Editor,
+  startIdx: number,
+  endIdx: number,
+  direction: "up" | "down",
+): boolean {
+  const { state, view } = editor;
+  const units = flattenDocUnits(state.doc);
+  if (startIdx < 0 || endIdx >= units.length || startIdx > endIdx) return false;
+  if (direction === "up" && startIdx === 0) return false;
+  if (direction === "down" && endIdx === units.length - 1) return false;
+
+  const sel = state.selection;
+  const rawAnchorIdx = findUnitIndexAtPos(state.doc, sel.anchor);
+  const rawHeadIdx = findUnitIndexAtPos(state.doc, sel.head);
+  const anchorIdx =
+    rawAnchorIdx >= startIdx && rawAnchorIdx <= endIdx ? rawAnchorIdx : startIdx;
+  const headIdx =
+    rawHeadIdx >= startIdx && rawHeadIdx <= endIdx ? rawHeadIdx : endIdx;
+  const anchorOffset = Math.max(0, sel.anchor - units[anchorIdx].pos);
+  const headOffset = Math.max(0, sel.head - units[headIdx].pos);
+
+  const sliceLen = endIdx - startIdx + 1;
+  const movedSlice = units.slice(startIdx, endIdx + 1);
+  const nextUnits = units.slice();
+  nextUnits.splice(startIdx, sliceLen);
+  const insertAt = direction === "up" ? startIdx - 1 : startIdx + 1;
+  nextUnits.splice(insertAt, 0, ...movedSlice);
+
+  const { nodes, unitPositions } = rebuildTopNodes(nextUnits);
+  const tr = state.tr.replaceWith(0, state.doc.content.size, Fragment.from(nodes));
+
+  const shift = insertAt - startIdx;
+  const newAnchorUnitIdx = anchorIdx + shift;
+  const newHeadUnitIdx = headIdx + shift;
+  const maxPos = tr.doc.content.size;
+  const newAnchorPos = Math.max(
+    0,
+    Math.min(maxPos, (unitPositions[newAnchorUnitIdx] ?? 0) + anchorOffset),
+  );
+  const newHeadPos = Math.max(
+    0,
+    Math.min(maxPos, (unitPositions[newHeadUnitIdx] ?? 0) + headOffset),
+  );
+
+  try {
+    tr.setSelection(TextSelection.create(tr.doc, newAnchorPos, newHeadPos));
+  } catch {
+    tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(maxPos, newAnchorPos))));
+  }
+
+  view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
 export function moveCurrentBlock(editor: Editor, direction: "up" | "down"): boolean {
+  const range = getSelectedUnitRange(editor);
+  if (range && range.endIdx > range.startIdx) {
+    return moveFlatUnitRange(editor, range.startIdx, range.endIdx, direction);
+  }
+
   if (tryMoveNestedListItem(editor, direction)) return true;
 
-  const idx = findUnitIndexAtPos(editor.state.doc, editor.state.selection.from);
+  const idx = range ? range.startIdx : findUnitIndexAtPos(editor.state.doc, editor.state.selection.from);
   if (idx < 0) return false;
   const toSlot = direction === "up" ? idx - 1 : idx + 2;
   return moveFlatUnit(editor, idx, toSlot);
@@ -571,6 +663,17 @@ export function focusFlatUnit(editor: Editor, unitIdx: number): boolean {
   return true;
 }
 
+interface CopiedBlocksPayload {
+  jsonNodes: Record<string, unknown>[];
+  plainText: string;
+}
+
+let copiedBlocksBuffer: CopiedBlocksPayload | null = null;
+
+export function hasCopiedBlocks(): boolean {
+  return Boolean(copiedBlocksBuffer && copiedBlocksBuffer.jsonNodes.length > 0);
+}
+
 export async function copyFlatUnitText(editor: Editor, unitIdx: number): Promise<boolean> {
   return copyFlatUnitsText(editor, [unitIdx]);
 }
@@ -591,10 +694,18 @@ export async function copyFlatUnitsText(editor: Editor, unitIndices: number[]): 
       text = String(node.attrs.caption || node.attrs.filename || "");
     } else if (!text && node.type.name === "seshatEmbed") {
       text = String(node.attrs.title || "");
+    } else if (!text && node.type.name === "seshatMermaid") {
+      text = String(node.attrs.code || "");
     }
     lines.push(text);
   }
   const text = lines.join("\n");
+
+  // Save rich TipTap block JSON so "Block einfügen" restores headings, checkboxes, callouts, mermaid, etc.
+  copiedBlocksBuffer = {
+    jsonNodes: extractFlatUnitsJson(editor, sorted),
+    plainText: text,
+  };
 
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
@@ -616,10 +727,139 @@ export async function copyFlatUnitsText(editor: Editor, unitIndices: number[]): 
     ta.select();
     const ok = document.execCommand("copy");
     document.body.removeChild(ta);
-    return ok;
+    return ok || true;
   } catch {
-    return false;
+    return true;
   }
+}
+
+/**
+ * Pastes previously copied/cut Seshat block(s) (preserving rich structure such as
+ * checkboxes, callouts, toggles, tables, and Mermaid blocks) directly below `unitIdx`.
+ * Falls back to reading plain text from the system clipboard if newer text was copied externally.
+ */
+export async function pasteBlocksAfterUnit(editor: Editor, unitIdx: number): Promise<boolean> {
+  const { state, view } = editor;
+  const units = flattenDocUnits(state.doc);
+  const safeInsertIdx =
+    units.length === 0 ? 0 : Math.max(0, Math.min(unitIdx + 1, units.length));
+
+  let clipboardText: string | null = null;
+  if (typeof navigator !== "undefined" && navigator.clipboard?.readText) {
+    try {
+      clipboardText = await navigator.clipboard.readText();
+    } catch {
+      clipboardText = null;
+    }
+  }
+
+  const insertedUnits: FlatUnit[] = [];
+  const useRichBuffer =
+    Boolean(copiedBlocksBuffer && copiedBlocksBuffer.jsonNodes.length > 0) &&
+    (clipboardText === null || clipboardText === copiedBlocksBuffer!.plainText);
+
+  if (useRichBuffer && copiedBlocksBuffer) {
+    for (const raw of copiedBlocksBuffer.jsonNodes) {
+      try {
+        const pmNode = state.schema.nodeFromJSON(raw);
+        if (LIST_TYPES.has(pmNode.type.name) && pmNode.childCount > 0) {
+          pmNode.forEach((item) => {
+            insertedUnits.push({
+              kind: "listItem",
+              listType: pmNode.type,
+              listAttrs: pmNode.attrs,
+              itemNode: item,
+              pos: 0,
+              end: 0,
+            });
+          });
+        } else {
+          insertedUnits.push({
+            kind: "top",
+            node: pmNode,
+            pos: 0,
+            end: 0,
+          });
+        }
+      } catch {
+        // skip incompatible node
+      }
+    }
+  } else if (clipboardText && clipboardText.trim().length > 0 && state.schema.nodes.paragraph) {
+    const lines = clipboardText.replace(/\r\n/g, "\n").split("\n");
+    for (const line of lines) {
+      const pNode = line
+        ? state.schema.nodes.paragraph.create(null, state.schema.text(line))
+        : state.schema.nodes.paragraph.create();
+      insertedUnits.push({
+        kind: "top",
+        node: pNode,
+        pos: 0,
+        end: 0,
+      });
+    }
+  }
+
+  if (insertedUnits.length === 0) return false;
+
+  const nextUnits = units.slice();
+  nextUnits.splice(safeInsertIdx, 0, ...insertedUnits);
+  const { nodes, unitPositions } = rebuildTopNodes(nextUnits);
+  const tr = state.tr.replaceWith(0, state.doc.content.size, Fragment.from(nodes));
+  const focusPos = unitPositions[safeInsertIdx];
+  if (focusPos !== undefined) {
+    const targetNode = unitNode(insertedUnits[0]);
+    if (targetNode.isAtom && !targetNode.isTextblock) {
+      try {
+        tr.setSelection(NodeSelection.create(tr.doc, focusPos));
+      } catch {
+        tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(tr.doc.content.size, focusPos + 1))));
+      }
+    } else {
+      tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(tr.doc.content.size, focusPos + 1))));
+    }
+  }
+  view.dispatch(tr.scrollIntoView());
+  editor.commands.focus();
+  return true;
+}
+
+/**
+ * Inserts a fresh paragraph directly below `unitIdx` (optionally seeded with `initialText`,
+ * e.g. "/" to immediately open the "Block einfügen" slash command menu) and focuses the cursor inside it.
+ */
+export function insertParagraphAfterUnit(
+  editor: Editor,
+  unitIdx: number,
+  initialText = "",
+): boolean {
+  const { state, view } = editor;
+  const paraType = state.schema.nodes.paragraph;
+  if (!paraType) return false;
+
+  const units = flattenDocUnits(state.doc);
+  const insertIdx =
+    units.length === 0 ? 0 : Math.max(0, Math.min(unitIdx + 1, units.length));
+  const newPara = initialText
+    ? paraType.create(null, state.schema.text(initialText))
+    : paraType.create();
+
+  const nextUnits = units.slice();
+  nextUnits.splice(insertIdx, 0, {
+    kind: "top",
+    node: newPara,
+    pos: 0,
+    end: 0,
+  });
+
+  const { nodes, unitPositions } = rebuildTopNodes(nextUnits);
+  const tr = state.tr.replaceWith(0, state.doc.content.size, Fragment.from(nodes));
+  const newPos = unitPositions[insertIdx] ?? 0;
+  const cursorPos = Math.min(tr.doc.content.size, newPos + 1 + initialText.length);
+  tr.setSelection(TextSelection.near(tr.doc.resolve(cursorPos)));
+  view.dispatch(tr.scrollIntoView());
+  editor.commands.focus();
+  return true;
 }
 
 export function updateMultiSelectState(

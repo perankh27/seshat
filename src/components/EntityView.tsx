@@ -26,6 +26,7 @@ import {
   ListChecks,
   MessageSquarePlus,
   MoreHorizontal,
+  Pencil,
   Plus,
   RefreshCw,
   ScrollText,
@@ -54,6 +55,8 @@ import type {
   PropertySummary,
   RecordFactInput,
   TimelineEntry,
+  UpdateFactInput,
+  UpdatePredicateInput,
 } from "../types";
 import { downloadTextFile, formatDateTime, formatFactValue, toLocalDayKey } from "../utils/format";
 import { isBirthdayPredicate } from "../utils/predicatePickers";
@@ -65,8 +68,10 @@ import {
 import { AttachmentsSection } from "./AttachmentsSection";
 import { EmbedObjectCard } from "./EmbedObjectCard";
 import { EntityPicker } from "./EntityPicker";
+import { FactEditInlineForm } from "./FactEditInlineForm";
 import { ModalDialog } from "./ModalDialog";
 import { PropertyCard } from "./PropertyCard";
+import { PropertyHistoryTab } from "./PropertyHistoryTab";
 import { PropertyTable, type BirthdayCalendarControl } from "./PropertyTable";
 import { RichEditor } from "./RichEditor";
 import { ConflictResolveDialog } from "./ConflictResolveDialog";
@@ -89,12 +94,19 @@ interface EntityViewProps {
   onDeleteEntity: (entityId: string) => Promise<void>;
   onToggleType: (typeId: string) => Promise<void>;
   onRecordFact: (input: RecordFactInput) => Promise<void>;
+  onUpdateFact?: (input: UpdateFactInput) => Promise<void>;
   onRetractFact: (factId: string) => Promise<void>;
+  onUpdatePredicate?: (input: UpdatePredicateInput) => Promise<void>;
   onAddAttachment: (input: AddAttachmentInput) => Promise<AttachmentMeta>;
   onDeleteAttachment: (attachmentId: string) => Promise<void>;
   onQuickCreateEntity: (
     title: string,
-    opts?: { inTaskItem?: boolean; typeIds?: string[] },
+    opts?: {
+      inTaskItem?: boolean;
+      typeIds?: string[];
+      initialDate?: string;
+      initialPropValues?: Record<string, string>;
+    },
   ) => Promise<Entity | null>;
   onOpenJournalDay?: (dayKey: string) => void;
   onOpenJournalStream?: () => void;
@@ -213,7 +225,9 @@ export function EntityView({
   onDeleteEntity,
   onToggleType,
   onRecordFact,
+  onUpdateFact,
   onRetractFact,
+  onUpdatePredicate,
   onAddAttachment,
   onDeleteAttachment,
   onQuickCreateEntity,
@@ -242,6 +256,7 @@ export function EntityView({
   const [iconDraft, setIconDraft] = useState(entity.icon);
   const [activeTab, setActiveTab] = useState<string>("notes");
   const [activePredId, setActivePredId] = useState<string | null>(null);
+  const [editingRecentFactId, setEditingRecentFactId] = useState<string | null>(null);
   const [propViewMode, setPropViewMode] = useState<"table" | "cards">(loadPropViewMode);
   const [hideEmptyProps, setHideEmptyProps] = useState(false);
   const [propFilter, setPropFilter] = useState("");
@@ -710,15 +725,37 @@ export function EntityView({
     return out;
   }, [properties, backlinks, allPredicates, allEntities, allTypes, types, entity.id]);
 
-  // If the currently open relation tab gets hidden (e.g. showAsTab disabled), return safely to notes
+  // Dynamic property history tabs for non-relation properties with `showAsTab` enabled (e.g. Beobachtung, Futtermenge)
+  const objectPropertyTabs = useMemo(
+    () =>
+      properties
+        .filter(
+          (p) =>
+            p.predicate.valueType !== "entity_ref" &&
+            !p.predicate.formula?.trim() &&
+            p.predicate.showAsTab,
+        )
+        .map((summary) => ({
+          key: `prop:${summary.predicate.id}`,
+          summary,
+        })),
+    [properties],
+  );
+
+  // If the currently open relation or property tab gets hidden (e.g. showAsTab disabled), return safely to notes
   useEffect(() => {
     if (
       (activeTab.startsWith("relout:") || activeTab.startsWith("relin:")) &&
       !objectRelationTabs.some((t) => t.key === activeTab)
     ) {
       setActiveTab("notes");
+    } else if (
+      activeTab.startsWith("prop:") &&
+      !objectPropertyTabs.some((t) => t.key === activeTab)
+    ) {
+      setActiveTab("notes");
     }
-  }, [activeTab, objectRelationTabs]);
+  }, [activeTab, objectRelationTabs, objectPropertyTabs]);
 
   const immichMeta = useImmichDayPhotoMeta(journalDayKey);
   const carryoverCountRaw = useCarryoverTasksCount(
@@ -756,12 +793,20 @@ export function EntityView({
         ...(immichMeta.configured ? ["photos"] : []),
         ...(onEnsureJournalDay ? ["carryover"] : []),
         ...objectRelationTabs.map((r) => r.key),
+        ...objectPropertyTabs.map((p) => p.key),
         "media",
         "properties",
         "links",
         "daylog",
       ]
-    : ["notes", ...objectRelationTabs.map((r) => r.key), "media", "properties", "links"];
+    : [
+        "notes",
+        ...objectRelationTabs.map((r) => r.key),
+        ...objectPropertyTabs.map((p) => p.key),
+        "media",
+        "properties",
+        "links",
+      ];
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const curIdx = Math.max(0, tabOrder.indexOf(activeTab));
     let nextTab: string | null = null;
@@ -1723,6 +1768,30 @@ export function EntityView({
             <span className="entity-tab-count">{relTab.items.length}</span>
           </button>
         ))}
+        {objectPropertyTabs.map(({ key: propKey, summary: propSum }) => (
+          <button
+            key={propKey}
+            ref={(el) => {
+              tabRefs.current[propKey] = el;
+            }}
+            type="button"
+            role="tab"
+            id={`entity-tab-${propKey}`}
+            aria-selected={activeTab === propKey}
+            tabIndex={activeTab === propKey ? 0 : -1}
+            className="entity-tab"
+            data-active={activeTab === propKey}
+            onClick={() => setActiveTab(propKey)}
+            title={tx(
+              `${propSum.predicate.title}-Verlauf & Schnelleingabe`,
+              `${propSum.predicate.title} history & quick entry`,
+            )}
+          >
+            <span>{propSum.predicate.icon}</span>
+            <span>{propSum.predicate.title}</span>
+            <span className="entity-tab-count">{propSum.totalCount}</span>
+          </button>
+        ))}
         <button
           ref={(el) => {
             tabRefs.current.media = el;
@@ -2165,11 +2234,16 @@ export function EntityView({
                     if (busy) return;
                     const created = await onQuickCreateEntity("", {
                       typeIds: relTab.createTypeIds,
+                      initialDate: relTab.direction === "in" ? todayKey : undefined,
+                      initialPropValues:
+                        relTab.direction === "in"
+                          ? { [relTab.predicate.id]: entity.id }
+                          : undefined,
                     });
                     if (!created) return;
-                    setRelBusyKey(relTab.key);
-                    try {
-                      if (relTab.direction === "out") {
+                    if (relTab.direction === "out") {
+                      setRelBusyKey(relTab.key);
+                      try {
                         const prevFactId =
                           isOutSingle && relTab.items[0]?.factId ? relTab.items[0].factId : undefined;
                         await onRecordFact({
@@ -2178,15 +2252,9 @@ export function EntityView({
                           valueEntityId: created.id,
                           supersedesFactId: prevFactId,
                         });
-                      } else {
-                        await onRecordFact({
-                          subjectId: created.id,
-                          predicateId: relTab.predicate.id,
-                          valueEntityId: entity.id,
-                        });
+                      } finally {
+                        setRelBusyKey(null);
                       }
-                    } finally {
-                      setRelBusyKey(null);
                     }
                   }}
                   title={
@@ -2310,6 +2378,32 @@ export function EntityView({
           </div>
         );
       })}
+
+      {/* Dynamic Property History Tabs (e.g. Beobachtung, Futtermenge, Gewicht) */}
+      {objectPropertyTabs.map(({ key: propKey, summary: propSum }) => (
+        <div
+          key={propKey}
+          id={`entity-panel-${propKey}`}
+          role="tabpanel"
+          aria-labelledby={`entity-tab-${propKey}`}
+          className="entity-tab-panel"
+          hidden={activeTab !== propKey}
+        >
+          {activeTab === propKey && (
+            <PropertyHistoryTab
+              subjectId={entity.id}
+              subjectTitle={entity.title}
+              summary={propSum}
+              allEntities={allEntities}
+              allTypes={allTypes}
+              onRecordFact={onRecordFact}
+              onUpdateFact={onUpdateFact}
+              onRetractFact={onRetractFact}
+              onOpenChartDialog={(s) => setActivePredId(s.predicate.id)}
+            />
+          )}
+        </div>
+      ))}
 
       {/* Tab 1: Notizen */}
       <div
@@ -2824,42 +2918,77 @@ export function EntityView({
             </div>
           ) : (
             <div className="timeline-list">
-              {recentEvents.map((entry) => (
-                <div key={entry.fact.id} className="timeline-row">
-                  <span>{entry.predicate.icon}</span>
-                  <div className="timeline-main">
-                    <div className="timeline-headline">
-                      <span style={{ color: "var(--text-muted)" }}>{entry.predicate.title}:</span>
-                      {!entry.valueEntity && (
-                        <span className="timeline-value">
-                          {formatFactValue(entry.fact, entry.predicate)}
-                        </span>
-                      )}
-                      {entry.valueEntity && (
-                        <button
-                          type="button"
-                          className="timeline-subject-btn"
-                          onClick={() => onSelectEntity(entry.valueEntity!.id)}
-                        >
-                          <span>{entry.valueEntity.icon}</span>
-                          <span>{entry.valueEntity.title}</span>
-                        </button>
+              {recentEvents.map((entry) => {
+                const isEditing = editingRecentFactId === entry.fact.id;
+                const isNoteOnlyNumeric =
+                  entry.predicate.valueType === "number" &&
+                  entry.fact.valueNumber === null &&
+                  Boolean(entry.fact.note);
+                if (isEditing && onUpdateFact) {
+                  return (
+                    <div key={entry.fact.id} className="timeline-row timeline-row-editing">
+                      <FactEditInlineForm
+                        fact={entry.fact}
+                        predicate={entry.predicate}
+                        subjectId={entity.id}
+                        allEntities={allEntities}
+                        allTypes={allTypes}
+                        onSave={onUpdateFact}
+                        onCancel={() => setEditingRecentFactId(null)}
+                      />
+                    </div>
+                  );
+                }
+                return (
+                  <div key={entry.fact.id} className="timeline-row">
+                    <span>{entry.predicate.icon}</span>
+                    <div className="timeline-main">
+                      <div className="timeline-headline">
+                        <span style={{ color: "var(--text-muted)" }}>{entry.predicate.title}:</span>
+                        {!entry.valueEntity && (
+                          <span className="timeline-value" style={{ whiteSpace: "pre-wrap" }}>
+                            {formatFactValue(entry.fact, entry.predicate)}
+                          </span>
+                        )}
+                        {entry.valueEntity && (
+                          <button
+                            type="button"
+                            className="timeline-subject-btn"
+                            onClick={() => onSelectEntity(entry.valueEntity!.id)}
+                          >
+                            <span>{entry.valueEntity.icon}</span>
+                            <span>{entry.valueEntity.title}</span>
+                          </button>
+                        )}
+                      </div>
+                      {entry.fact.note && !isNoteOnlyNumeric && (
+                        <div className="timeline-note">{entry.fact.note}</div>
                       )}
                     </div>
-                    {entry.fact.note && <div className="timeline-note">{entry.fact.note}</div>}
+                    <div className="timeline-meta">{formatDateTime(entry.fact.observedAt)}</div>
+                    {onUpdateFact && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={tx("Fact bearbeiten", "Edit fact")}
+                        aria-label={tx("Fact bearbeiten", "Edit fact")}
+                        onClick={() => setEditingRecentFactId(entry.fact.id)}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="icon-btn btn-danger"
+                      title={tx("Fact widerrufen", "Retract fact")}
+                      aria-label={tx("Fact widerrufen", "Retract fact")}
+                      onClick={() => onRetractFact(entry.fact.id)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
                   </div>
-                  <div className="timeline-meta">{formatDateTime(entry.fact.observedAt)}</div>
-                  <button
-                    type="button"
-                    className="icon-btn btn-danger"
-                    title={tx("Fact widerrufen", "Retract fact")}
-                    aria-label={tx("Fact widerrufen", "Retract fact")}
-                    onClick={() => onRetractFact(entry.fact.id)}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -2898,7 +3027,15 @@ export function EntityView({
         allTypes={allTypes}
         onClose={() => setActivePredId(null)}
         onRecordFact={onRecordFact}
+        onUpdateFact={onUpdateFact}
         onRetractFact={onRetractFact}
+        onToggleShowAsTab={
+          onUpdatePredicate
+            ? async (predicateId, next) => {
+                await onUpdatePredicate({ id: predicateId, showAsTab: next });
+              }
+            : undefined
+        }
       />
 
       {/* Edit Object Types / Traits Modal */}

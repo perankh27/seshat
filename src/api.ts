@@ -62,6 +62,7 @@ import type {
   ToggleNextcloudTaskResult,
   TypeDatabaseView,
   UpdateEntityInput,
+  UpdateFactInput,
   UpdatePredicateInput,
   UpdateServerSettingsInput,
   WhatsappImportPreview,
@@ -339,6 +340,14 @@ export const api = {
     if (isTauriRuntime()) return invoke<Fact>("record_fact", { input });
     return webFetch<Fact>("/api/v1/web/facts", {
       method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateFact(input: UpdateFactInput): Promise<Fact> {
+    if (isTauriRuntime()) return invoke<Fact>("update_fact", { input });
+    return webFetch<Fact>(`/api/v1/web/facts/${encodeURIComponent(input.factId)}`, {
+      method: "PUT",
       body: JSON.stringify(input),
     });
   },

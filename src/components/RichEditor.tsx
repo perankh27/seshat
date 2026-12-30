@@ -25,12 +25,14 @@ import {
   ChevronRight,
   ChevronUp,
   ClipboardCopy,
+  ClipboardPaste,
   Clock,
   Code,
   Copy,
   CornerDownLeft,
   ExternalLink,
   FileCode2,
+  GitBranch,
   GripVertical,
   Heading1,
   Heading2,
@@ -120,9 +122,11 @@ import {
   formatFlatUnits,
   getActiveBlockFormat,
   getMeasuredUnits,
+  insertParagraphAfterUnit,
   moveCurrentBlock,
   moveFlatUnit,
   moveFlatUnits,
+  pasteBlocksAfterUnit,
   selectFlatUnit,
   toggleMarkOnFlatUnits,
   updateMultiSelectState,
@@ -144,6 +148,7 @@ import {
   SeshatFactInputNode,
   SeshatImageNode,
   SeshatMentionNode,
+  SeshatMermaidNode,
   SeshatToggleNode,
   type InlineImagePreviewInfo,
 } from "./editorNodes";
@@ -835,6 +840,7 @@ export function RichEditor({
             api.openExternalUrl(href).catch(() => {});
           },
         }),
+        SeshatMermaidNode,
         BlockMoverExtension,
         NoteSearchExtension.configure({
           getEntities: () => entitiesRef.current,
@@ -1726,6 +1732,13 @@ export function RichEditor({
     }
   };
 
+  const isVisibleRef = useRef(isVisible);
+  isVisibleRef.current = isVisible;
+  const multiSelectModeRef = useRef(multiSelectMode);
+  multiSelectModeRef.current = multiSelectMode;
+  const selectedUnitsRef = useRef(selectedUnits);
+  selectedUnitsRef.current = selectedUnits;
+
   // Listen for all configurable editor & block-menu keyboard shortcuts dispatched from App.tsx
   const editorActionHandlerRef = useRef<(action: EditorShortcutActionId) => void>(() => {});
   editorActionHandlerRef.current = (action: EditorShortcutActionId) => {
@@ -1785,14 +1798,22 @@ export function RichEditor({
         break;
       }
       case "blockMoveUp":
-        moveCurrentBlock(ed, "up");
-        ed.commands.focus();
-        requestAnimationFrame(() => syncHandleToSelection(ed));
+        if (multiSelectModeRef.current && selectedUnitsRef.current.length > 0) {
+          setSelectedUnits(moveFlatUnits(ed, selectedUnitsRef.current, "up"));
+        } else {
+          moveCurrentBlock(ed, "up");
+          ed.commands.focus();
+          requestAnimationFrame(() => syncHandleToSelection(ed));
+        }
         break;
       case "blockMoveDown":
-        moveCurrentBlock(ed, "down");
-        ed.commands.focus();
-        requestAnimationFrame(() => syncHandleToSelection(ed));
+        if (multiSelectModeRef.current && selectedUnitsRef.current.length > 0) {
+          setSelectedUnits(moveFlatUnits(ed, selectedUnitsRef.current, "down"));
+        } else {
+          moveCurrentBlock(ed, "down");
+          ed.commands.focus();
+          requestAnimationFrame(() => syncHandleToSelection(ed));
+        }
         break;
       case "blockMoveToTomorrow": {
         const idx = currentIdx();
@@ -1852,7 +1873,19 @@ export function RichEditor({
 
   useEffect(() => {
     const onEditorAction = (e: Event) => {
-      const action = (e as CustomEvent<EditorShortcutActionId>).detail;
+      if (!isVisibleRef.current) return;
+      const raw = (e as CustomEvent<EditorShortcutActionId | { action: EditorShortcutActionId; pane?: "left" | "right" }>).detail;
+      const action = typeof raw === "string" ? raw : raw.action;
+      const targetPane = typeof raw === "string" ? undefined : raw.pane;
+      const myPaneEl = wrapRef.current?.closest<HTMLElement>("[data-split-pane]");
+      if (targetPane && myPaneEl?.dataset.splitPane && myPaneEl.dataset.splitPane !== targetPane) {
+        return;
+      }
+      const activeEl = document.activeElement as HTMLElement | null;
+      const focusedEditorWrap = activeEl?.closest(".tiptap-wrap");
+      if (focusedEditorWrap && wrapRef.current && focusedEditorWrap !== wrapRef.current) {
+        return;
+      }
       editorActionHandlerRef.current(action);
     };
     window.addEventListener("seshat:editor-action", onEditorAction);
@@ -2327,6 +2360,29 @@ export function RichEditor({
         keywords: "code codeblock snippet terminal",
         icon: <FileCode2 size={15} />,
         run: (ed) => ed.chain().focus().toggleCodeBlock().run(),
+      },
+      {
+        id: "mermaid",
+        label: tx("Mermaid-Diagramm", "Mermaid diagram"),
+        description: tx(
+          "Flowchart, Sequenz-, Mindmap-, Timeline- oder Gantt-Diagramm live rendern",
+          "Render flowchart, sequence, mindmap, timeline, or Gantt diagram live",
+        ),
+        keywords: "mermaid diagramm diagram flowchart graph mindmap sequence gantt timeline er chart",
+        icon: <GitBranch size={15} />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: "seshatMermaid",
+              attrs: {
+                code: `flowchart TD\n    A[Start] --> B{Entscheidung}\n    B -->|Ja| C[Aktion 1]\n    B -->|Nein| D[Aktion 2]`,
+                viewMode: "split",
+                caption: "",
+              },
+            })
+            .run(),
       },
       {
         id: "divider",
@@ -2805,30 +2861,82 @@ export function RichEditor({
         >
           <Lightbulb size={15} />
         </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={editor.isActive("seshatMermaid")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() =>
+            editor
+              .chain()
+              .focus()
+              .insertContent({
+                type: "seshatMermaid",
+                attrs: {
+                  code: `flowchart TD\n    A[Start] --> B{Entscheidung}\n    B -->|Ja| C[Aktion 1]\n    B -->|Nein| D[Aktion 2]`,
+                  viewMode: "split",
+                  caption: "",
+                },
+              })
+              .run()
+          }
+          title={tx("Mermaid-Diagramm einfügen (/mermaid)", "Insert Mermaid diagram (/mermaid)")}
+          aria-label={tx("Mermaid-Diagramm einfügen", "Insert Mermaid diagram")}
+        >
+          <GitBranch size={15} />
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={trigger?.kind === "slash"}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            const { from } = editor.state.selection;
+            const prevChar =
+              from > 1 ? editor.state.doc.textBetween(from - 1, from, "\n", "\0") : "";
+            const needsSpace = prevChar !== "" && !/\s/.test(prevChar);
+            editor.chain().focus().insertContent(needsSpace ? " /" : "/").run();
+          }}
+          title={tx("Block einfügen (/ Menü öffnen)", "Insert block (open / menu)")}
+          aria-label={tx("Block einfügen", "Insert block")}
+        >
+          <Plus size={14} />
+          <span>{tx("Block", "Block")}</span>
+        </button>
         <span className="toolbar-sep" />
         <button
           type="button"
           className="toolbar-btn"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
-            moveCurrentBlock(editor, "up");
-            editor.commands.focus();
-            requestAnimationFrame(() => syncHandleToSelection(editor));
+            if (multiSelectMode && selectedUnits.length > 0) {
+              setSelectedUnits(moveFlatUnits(editor, selectedUnits, "up"));
+            } else {
+              moveCurrentBlock(editor, "up");
+              editor.commands.focus();
+              requestAnimationFrame(() => syncHandleToSelection(editor));
+            }
           }}
-          title={tx("Zeile / Block nach oben (Alt+↑)", "Move line / block up (Alt+↑)")}
-          aria-label={tx("Zeile nach oben verschieben", "Move line up")}
+          title={tx("Zeile / Auswahl nach oben (Alt+↑)", "Move line / selection up (Alt+↑)")}
+          aria-label={tx("Zeile oder Auswahl nach oben verschieben", "Move line or selection up")}
         >
           <ArrowUp size={15} />
         </button>
         <button
           type="button"
           className="toolbar-btn"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
-            moveCurrentBlock(editor, "down");
-            editor.commands.focus();
-            requestAnimationFrame(() => syncHandleToSelection(editor));
+            if (multiSelectMode && selectedUnits.length > 0) {
+              setSelectedUnits(moveFlatUnits(editor, selectedUnits, "down"));
+            } else {
+              moveCurrentBlock(editor, "down");
+              editor.commands.focus();
+              requestAnimationFrame(() => syncHandleToSelection(editor));
+            }
           }}
-          title={tx("Zeile / Block nach unten (Alt+↓)", "Move line / block down (Alt+↓)")}
-          aria-label={tx("Zeile nach unten verschieben", "Move line down")}
+          title={tx("Zeile / Auswahl nach unten (Alt+↓)", "Move line / selection down (Alt+↓)")}
+          aria-label={tx("Zeile oder Auswahl nach unten verschieben", "Move line or selection down")}
         >
           <ArrowDown size={15} />
         </button>
@@ -3635,6 +3743,26 @@ export function RichEditor({
                 <button
                   type="button"
                   className="btn btn-sm"
+                  onClick={async () => {
+                    const targetIdx =
+                      selectedUnits.length > 0
+                        ? Math.max(...selectedUnits)
+                        : Math.max(0, flattenDocUnits(editor.state.doc).length - 1);
+                    const ok = await pasteBlocksAfterUnit(editor, targetIdx);
+                    if (ok) {
+                      triggerCopyFeedback(tx("Eingefügt ✓", "Pasted ✓"));
+                    } else {
+                      triggerCopyFeedback(tx("Zwischenablage leer", "Clipboard empty"));
+                    }
+                  }}
+                  title={tx("Kopierten Block darunter einfügen", "Paste copied block below")}
+                >
+                  <ClipboardPaste size={13} />
+                  <span>{tx("Einfügen", "Paste")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
                   onClick={() => {
                     const newIdx = duplicateFlatUnits(editor, selectedUnits);
                     setSelectedUnits(newIdx);
@@ -3776,27 +3904,43 @@ export function RichEditor({
           }
         }}
       >
-        {/* Anytype-Style Left Gutter Drag Handle */}
+        {/* Anytype-Style Left Gutter: + Insert Block & Drag Handle */}
         {!multiSelectMode && hoveredHandle && (
-          <button
-            ref={handleBtnRef}
-            type="button"
-            className="editor-block-handle"
-            data-dragging={dragOverlay ? "true" : "false"}
-            data-menu-open={blockMenu?.idx === hoveredHandle.idx ? "true" : "false"}
-            style={{ top: hoveredHandle.top }}
-            title={tx(
-              "Ziehen zum Verschieben · Klick für Aktionen (Alt+↑ / Alt+↓)",
-              "Drag to move · Click for actions (Alt+↑ / Alt+↓)",
-            )}
-            aria-label={tx("Block verschieben oder bearbeiten", "Move or edit block")}
-            onPointerDown={handleGripPointerDown}
-            onPointerMove={handleGripPointerMove}
-            onPointerUp={(e) => finishGripPointer(e, false)}
-            onPointerCancel={(e) => finishGripPointer(e, true)}
-          >
-            <GripVertical size={15} />
-          </button>
+          <div className="editor-gutter-controls" style={{ top: hoveredHandle.top }}>
+            <button
+              type="button"
+              className="editor-block-add"
+              title={tx("Neuen Block darunter einfügen (/)", "Insert new block below (/)")}
+              aria-label={tx("Neuen Block darunter einfügen", "Insert new block below")}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setBlockMenu(null);
+                insertParagraphAfterUnit(editor, hoveredHandle.idx, "/");
+              }}
+            >
+              <Plus size={14} />
+            </button>
+            <button
+              ref={handleBtnRef}
+              type="button"
+              className="editor-block-handle"
+              data-dragging={dragOverlay ? "true" : "false"}
+              data-menu-open={blockMenu?.idx === hoveredHandle.idx ? "true" : "false"}
+              title={tx(
+                "Ziehen zum Verschieben · Klick für Aktionen (Alt+↑ / Alt+↓)",
+                "Drag to move · Click for actions (Alt+↑ / Alt+↓)",
+              )}
+              aria-label={tx("Block verschieben oder bearbeiten", "Move or edit block")}
+              onPointerDown={handleGripPointerDown}
+              onPointerMove={handleGripPointerMove}
+              onPointerUp={(e) => finishGripPointer(e, false)}
+              onPointerCancel={(e) => finishGripPointer(e, true)}
+            >
+              <GripVertical size={15} />
+            </button>
+          </div>
         )}
 
         {/* Drag Source Highlight, Drop Line & Ghost Badge */}
@@ -3942,6 +4086,41 @@ export function RichEditor({
               {shortcutMap.blockCut && (
                 <span className="kbd">{formatShortcutDisplay(shortcutMap.blockCut, locale)}</span>
               )}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="editor-block-menu-item"
+              title={tx("Kopierten Block (oder Zwischenablage) direkt darunter einfügen", "Paste copied block (or clipboard) directly below")}
+              onClick={async () => {
+                const idx = blockMenu.idx;
+                setBlockMenu(null);
+                const ok = await pasteBlocksAfterUnit(editor, idx);
+                if (ok) {
+                  requestAnimationFrame(() => syncHandleToSelection(editor));
+                  triggerCopyFeedback(tx("Eingefügt ✓", "Pasted ✓"));
+                } else {
+                  triggerCopyFeedback(tx("Zwischenablage leer", "Clipboard empty"));
+                }
+              }}
+            >
+              <ClipboardPaste size={14} />
+              <span>{tx("Block einfügen", "Paste block")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="editor-block-menu-item"
+              title={tx("Neuen leeren Block darunter anlegen & /-Menü öffnen", "Insert new block below & open / menu")}
+              onClick={() => {
+                const idx = blockMenu.idx;
+                setBlockMenu(null);
+                insertParagraphAfterUnit(editor, idx, "/");
+              }}
+            >
+              <Plus size={14} />
+              <span>{tx("Neuer Block darunter", "Insert block below")}</span>
+              <span className="kbd">/</span>
             </button>
             <button
               type="button"

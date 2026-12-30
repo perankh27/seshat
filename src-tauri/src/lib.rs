@@ -90,6 +90,7 @@ pub fn run() {
             commands::create_predicate,
             commands::update_predicate,
             commands::record_fact,
+            commands::update_fact,
             commands::update_fact_note,
             commands::retract_fact,
             commands::list_timeline,
