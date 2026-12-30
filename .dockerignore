@@ -2,8 +2,12 @@
 node_modules
 dist
 target
-docs
+docs/*
+!docs/USER_GUIDE.md
+!docs/USER_GUIDE.de.md
 *.md
+!docs/USER_GUIDE.md
+!docs/USER_GUIDE.de.md
 .DS_Store
 .env
 seshat.env

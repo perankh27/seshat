@@ -6,6 +6,7 @@ RUN corepack enable && corepack prepare pnpm@11.20.0 --activate
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json vite.config.ts index.html ./
 COPY public ./public
+COPY docs/USER_GUIDE.md docs/USER_GUIDE.de.md ./docs/
 COPY src ./src
 
 RUN pnpm install --frozen-lockfile && pnpm build

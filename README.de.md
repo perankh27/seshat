@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>Deutsch</strong> · <a href="docs/QUICKSTART.md">Schnellstart-Anleitung</a> · <a href="docs/self-hosting.md">Self-Hosting (EN)</a>
+  <a href="README.md">English</a> · <strong>Deutsch</strong> · <a href="docs/USER_GUIDE.de.md">Benutzerhandbuch (DE)</a> · <a href="docs/USER_GUIDE.md">User Guide (EN)</a> · <a href="docs/QUICKSTART.md">Schnellstart</a> · <a href="docs/self-hosting.md">Self-Hosting (EN)</a>
 </p>
 
 ---

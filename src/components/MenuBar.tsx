@@ -404,7 +404,7 @@ export function MenuBar({
         {
           type: "item",
           id: "help-guide",
-          label: tx("Hilfe & Tastenkürzel", "Help & shortcuts"),
+          label: tx("Benutzerhandbuch & Hilfe", "User Guide & Help"),
           shortcut: sc(shortcuts.openHelp),
           onSelect: onOpenHelp,
         },

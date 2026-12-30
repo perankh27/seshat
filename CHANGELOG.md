@@ -4,6 +4,18 @@ Alle wesentlichen Änderungen an **Seshat** werden in dieser Datei dokumentiert.
 
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) und [Semantic Versioning](https://semver.org/).
 
+## [0.5.2] - 2026-12-30
+
+### Hinzugefügt
+- **Zweisprachiges Benutzerhandbuch (DE/EN) direkt im Hilfe-Dialog:** Neue ausführliche Handbücher (`docs/USER_GUIDE.de.md` & `docs/USER_GUIDE.md`) inklusive durchsuchbarem Reader, Kapitel-Navigation, Mermaid-Diagrammen und Download-Option direkt unter *Hilfe → Benutzerhandbuch & Hilfe* (sowie im README verlinkt).
+- **Editierbare Fakten, Eigenschafts-Verlauf-Tabs & UX-Paket:** Inline-Bearbeitung bestehender Fakten (`FactEditInlineForm`), dedizierte Verlauf-Tabs (`PropertyHistoryTab`), flexiblere Food-/Notiz-Erfassung, Block-Paste/-Insert, mehrzeiliges Block-Verschieben, Mermaid-Diagramme im Editor sowie `Strg+F` in der Split-Ansicht.
+- **Kompakte, durchsuchbare Eigenschaften-Übersicht:** Sortierbare Tabelle als Standard (`[Tabelle | Karten]`-Umschalter) mit Live-Suche, Typ-Dropdown, Kategorie-Filtern (`Alle`, `Relationen`, `Formeln (ƒx)`, `Zeitreihen`, `Ohne Typ`) und 1-Klick-`📑 Tab`-Toggle.
+- **Zeitstempel-Fußzeile auf Objektseiten:** Zeigt `Erstellt`, `Zuletzt geändert` und einen Schnelllink zur Historie.
+
+### Verbessert & Behoben
+- **E-Mail-Import (IMAP / `.eml`) drastisch beschleunigt:** Kontakt-Zuordnung (`match_contact_for_email`) und Duplikat-Prüfung (`find_existing_email_entity`) nutzen jetzt direkte SQL-Abfragen statt einer `get_entity_detail`-Schleife über alle Entitäten (verhindert mehrminütiges Blockieren des Servers bei größeren Workspaces).
+- **CI/CD auf Node 24 aktualisiert:** GitHub-Actions-Workflows auf Node-24-kompatible Action-Majors angehoben.
+
 ## [0.5.1] - 2026-12-29
 
 ### Hinzugefügt
