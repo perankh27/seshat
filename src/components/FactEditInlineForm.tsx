@@ -193,9 +193,7 @@ export function FactEditInlineForm({
 
         <div className={isText ? "field" : "field field-full"}>
           <label>
-            {isNumeric
-              ? tx("Sorte / Detail / Notiz", "Variety / detail / note")
-              : tx("Notiz (optional)", "Note (optional)")}
+            {tx("Notiz (optional)", "Note (optional)")}
           </label>
           <input
             className="input"
@@ -204,7 +202,7 @@ export function FactEditInlineForm({
             onChange={(e) => setNoteInput(e.target.value)}
             placeholder={
               isNumeric
-                ? tx("z. B. Dose Sorte 1, ausnahmsweise etwas Rindfleisch…", "e.g. Brand 1 can, some beef…")
+                ? tx("Kontext, Detail oder reine Textnotiz…", "Context, detail, or text-only note…")
                 : tx("Zusätzlicher Kontext…", "Additional context…")
             }
           />

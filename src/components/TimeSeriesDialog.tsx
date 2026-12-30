@@ -357,7 +357,7 @@ export function TimeSeriesDialog({
                   onChange={(e) => setValueInput(e.target.value)}
                   placeholder={
                     isNumeric
-                      ? tx("z. B. 150 oder „100g Dose Sorte 1“ (leer für reine Notiz)", "e.g. 150 or '100g Brand 1' (leave empty for note-only)")
+                      ? tx("z. B. 11,45 (oder leer lassen für reine Textnotiz)", "e.g. 11.45 (or leave empty for note-only)")
                       : tx("Text / Beschreibung", "Text / description")
                   }
                   autoFocus
@@ -387,7 +387,7 @@ export function TimeSeriesDialog({
             <div className={isText ? "field" : "field field-full"}>
               <label htmlFor="fact-note">
                 {isNumeric
-                  ? tx("Sorte / Detail / Notiz (auch ohne Zahl möglich)", "Variety / detail / note (also works without number)")
+                  ? tx("Notiz / Kontext (auch ohne Zahl möglich)", "Note / Context (also works without number)")
                   : tx("Kontext / Notiz (optional)", "Context / Note (optional)")}
               </label>
               <input
@@ -396,11 +396,7 @@ export function TimeSeriesDialog({
                 type="text"
                 value={noteInput}
                 onChange={(e) => setNoteInput(e.target.value)}
-                placeholder={
-                  isNumeric
-                    ? tx("z. B. Dose Sorte 1, später Dose Sorte 2, etwas Rindfleisch…", "e.g. Brand 1 can, later Brand 2, some beef…")
-                    : tx("z. B. Waage, vor dem Fressen…", "e.g. scale, before meal…")
-                }
+                placeholder={tx("z. B. Kontext, Detail oder Hinweis…", "e.g. context, detail, or remark…")}
               />
             </div>
           </div>

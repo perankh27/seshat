@@ -400,7 +400,7 @@ function PropertyTableRow({
                   className="quick-add-input prop-table-note-input"
                   value={noteDraft}
                   onChange={(e) => setNoteDraft(e.target.value)}
-                  placeholder={tx("Sorte / Notiz (optional)…", "Variety / note (optional)…")}
+                  placeholder={tx("Notiz (optional)…", "Note (optional)…")}
                   aria-label={tx(`${predicate.title} Notiz`, `${predicate.title} note`)}
                 />
               </>

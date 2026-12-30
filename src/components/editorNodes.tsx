@@ -1319,9 +1319,7 @@ function FactInputNodeView({
               disabled={saving}
               placeholder={
                 isNumber
-                  ? unit
-                    ? `0 ${unit}`
-                    : tx("Wert…", "Value…")
+                  ? tx("Wert…", "Value…")
                   : tx("Eingeben…", "Enter…")
               }
               aria-label={`${predicateTitle} (${entityTitle})`}
@@ -1355,7 +1353,7 @@ function FactInputNodeView({
                 className="editor-fact-chip-note-input"
                 value={noteDraft}
                 disabled={saving}
-                placeholder={tx("Sorte / Notiz (optional)…", "Variety / note (optional)…")}
+                placeholder={tx("Notiz (optional)…", "Note (optional)…")}
                 aria-label={tx(`Notiz zu ${predicateTitle}`, `Note for ${predicateTitle}`)}
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}

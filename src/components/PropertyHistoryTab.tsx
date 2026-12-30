@@ -396,7 +396,7 @@ export function PropertyHistoryTab({
           <div className={isText ? "field" : "field field-full"}>
             <label htmlFor={`prop-tab-note-${predicate.id}`}>
               {isNumeric
-                ? tx("Sorte / Detail / Ausnahme (z. B. Dose Sorte 1, etwas Rindfleisch…)", "Variety / detail / note (e.g. Brand 1 can, some beef…)")
+                ? tx("Notiz / Kontext (auch ohne Zahl möglich)", "Note / Context (also works without number)")
                 : tx("Zusatz-Notiz (optional)", "Additional note (optional)")}
             </label>
             <input
@@ -407,7 +407,7 @@ export function PropertyHistoryTab({
               onChange={(e) => setNoteInput(e.target.value)}
               placeholder={
                 isNumeric
-                  ? tx("z. B. Dose Sorte 1 morgens · oder ausnahmsweise etwas Rindfleisch", "e.g. Brand 1 can morning · or some beef")
+                  ? tx("Kontext, Detail oder reine Textnotiz…", "Context, detail, or text-only note…")
                   : tx("Optionaler Kontext…", "Optional context…")
               }
             />

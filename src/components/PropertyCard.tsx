@@ -433,8 +433,8 @@ export function PropertyCard({
                       : tx("Wert festlegen…", "Set value…")
                     : isNumeric
                       ? tx(
-                          `+ ${predicate.unit ? `z. B. 100 ${predicate.unit} Sorte 1 oder Text…` : "Wert oder Notiz…"}`,
-                          `+ ${predicate.unit ? `e.g. 100 ${predicate.unit} variety or note…` : "Value or note…"}`,
+                          `+ ${predicate.unit ? `Wert (${predicate.unit}) oder Notiz…` : "Wert oder Notiz…"}`,
+                          `+ ${predicate.unit ? `Value (${predicate.unit}) or note…` : "Value or note…"}`,
                         )
                       : predicate.temporalMode === "snapshot"
                         ? tx("Aktualisieren…", "Update…")
