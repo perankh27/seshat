@@ -3518,6 +3518,76 @@ impl SeshatDb {
         Ok(applied)
     }
 
+    fn resolve_remote_predicate_slug(
+        &self,
+        predicate_id: &str,
+        desired_slug: &str,
+    ) -> Result<String> {
+        let conflicting_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT predicate_id FROM predicate_defs WHERE slug = ?1 AND predicate_id != ?2",
+                params![desired_slug, predicate_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        match conflicting_id {
+            None => Ok(desired_slug.to_string()),
+            Some(other_id) => {
+                if predicate_id < other_id.as_str() {
+                    // Deterministic tie-breaker: smaller predicate_id (earlier UUIDv7) keeps
+                    // the canonical slug, and the other predicate gets a stable suffix.
+                    let other_slug =
+                        self.find_available_disambiguated_slug(desired_slug, &other_id)?;
+                    self.conn.execute(
+                        "UPDATE predicate_defs SET slug = ?1 WHERE predicate_id = ?2",
+                        params![other_slug, other_id],
+                    )?;
+                    Ok(desired_slug.to_string())
+                } else {
+                    self.find_available_disambiguated_slug(desired_slug, predicate_id)
+                }
+            }
+        }
+    }
+
+    fn find_available_disambiguated_slug(
+        &self,
+        base_slug: &str,
+        owner_id: &str,
+    ) -> Result<String> {
+        let clean: String = owner_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_lowercase();
+        let suffix = if clean.len() >= 8 {
+            &clean[clean.len() - 8..]
+        } else if !clean.is_empty() {
+            clean.as_str()
+        } else {
+            "dup"
+        };
+        let mut candidate = format!("{base_slug}-{suffix}");
+        let mut n = 2usize;
+        loop {
+            let taken: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT predicate_id FROM predicate_defs WHERE slug = ?1 AND predicate_id != ?2",
+                    params![candidate, owner_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if taken.is_none() {
+                return Ok(candidate);
+            }
+            candidate = format!("{base_slug}-{suffix}-{n}");
+            n += 1;
+        }
+    }
+
     fn apply_single_payload(&self, payload: &SyncOpPayload) -> Result<()> {
         match payload {
             SyncOpPayload::UpsertEntity {
@@ -3615,6 +3685,7 @@ impl SeshatDb {
                 );
                 let primary_target_id = effective_target_ids.first().cloned();
                 let show_as_tab_int = if show_as_tab.unwrap_or(false) { 1i64 } else { 0i64 };
+                let effective_slug = self.resolve_remote_predicate_slug(predicate_id, slug)?;
                 self.conn.execute(
                     "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula, inverse_label, cardinality, show_as_tab)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
@@ -3631,7 +3702,7 @@ impl SeshatDb {
                         show_as_tab = excluded.show_as_tab",
                     params![
                         predicate_id,
-                        slug,
+                        effective_slug,
                         value_type.as_str(),
                         temporal_mode.as_str(),
                         unit,
@@ -7529,6 +7600,152 @@ mod tests {
         assert_eq!(
             obs_prop_b.latest_fact.as_ref().and_then(|f| f.value_text.as_deref()),
             Some("Gras gefressen und später gut getrunken")
+        );
+    }
+
+    #[test]
+    fn concurrent_predicate_slug_collision_converges_deterministically_during_sync() {
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        let dev_b = SeshatDb::open_in_memory().unwrap();
+        let dev_c = SeshatDb::open_in_memory().unwrap();
+
+        // Device A and Device B independently create a "Kanal" predicate with slug "kanal"
+        let pred_a = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Kanal".into(),
+                slug: Some("kanal".into()),
+                icon: Some("📡".into()),
+                color: None,
+                value_type: ValueType::Text,
+                temporal_mode: TemporalMode::Snapshot,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
+            })
+            .unwrap();
+        let ent_a = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "E-Mail Nachricht".into(),
+                icon: None,
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+        dev_a
+            .record_fact(RecordFactInput {
+                subject_id: ent_a.id.clone(),
+                predicate_id: pred_a.id.clone(),
+                value_number: None,
+                value_text: Some("E-Mail".into()),
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: None,
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+
+        let pred_b = dev_b
+            .create_predicate(CreatePredicateInput {
+                title: "Kanal".into(),
+                slug: Some("kanal".into()),
+                icon: Some("📡".into()),
+                color: None,
+                value_type: ValueType::Text,
+                temporal_mode: TemporalMode::Fixed,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
+            })
+            .unwrap();
+        let ent_b = dev_b
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "WhatsApp Chat".into(),
+                icon: None,
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+        dev_b
+            .record_fact(RecordFactInput {
+                subject_id: ent_b.id.clone(),
+                predicate_id: pred_b.id.clone(),
+                value_number: None,
+                value_text: Some("WhatsApp".into()),
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: None,
+                note: None,
+                meta_json: None,
+                supersedes_fact_id: None,
+            })
+            .unwrap();
+
+        let ops_a = dev_a.pending_sync_ops(200).unwrap();
+        let ops_b = dev_b.pending_sync_ops(200).unwrap();
+
+        // Cross-sync both directions AND apply to a fresh third device in B-then-A order
+        dev_a.apply_remote_ops(&ops_b).unwrap();
+        dev_b.apply_remote_ops(&ops_a).unwrap();
+        dev_c.apply_remote_ops(&ops_b).unwrap();
+        dev_c.apply_remote_ops(&ops_a).unwrap();
+
+        // All three devices must converge to identical slugs and preserve both facts
+        let (winner_id, loser_id) = if pred_a.id < pred_b.id {
+            (&pred_a.id, &pred_b.id)
+        } else {
+            (&pred_b.id, &pred_a.id)
+        };
+        for db in [&dev_a, &dev_b, &dev_c] {
+            let winner = db.get_predicate(winner_id).unwrap();
+            let loser = db.get_predicate(loser_id).unwrap();
+            assert_eq!(winner.slug, "kanal");
+            assert!(loser.slug.starts_with("kanal-"), "got {}", loser.slug);
+            assert_eq!(
+                db.get_entity_detail(&ent_a.id)
+                    .unwrap()
+                    .properties
+                    .iter()
+                    .find(|p| p.predicate.id == pred_a.id)
+                    .and_then(|p| p.latest_fact.as_ref())
+                    .and_then(|f| f.value_text.as_deref()),
+                Some("E-Mail")
+            );
+            assert_eq!(
+                db.get_entity_detail(&ent_b.id)
+                    .unwrap()
+                    .properties
+                    .iter()
+                    .find(|p| p.predicate.id == pred_b.id)
+                    .and_then(|p| p.latest_fact.as_ref())
+                    .and_then(|f| f.value_text.as_deref()),
+                Some("WhatsApp")
+            );
+        }
+        assert_eq!(
+            dev_a.get_predicate(loser_id).unwrap().slug,
+            dev_b.get_predicate(loser_id).unwrap().slug
+        );
+        assert_eq!(
+            dev_b.get_predicate(loser_id).unwrap().slug,
+            dev_c.get_predicate(loser_id).unwrap().slug
         );
     }
 }

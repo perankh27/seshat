@@ -210,10 +210,12 @@ pub async fn run_sync(
         latest_seq = latest_seq.max(push_res.latest_seq);
 
         {
-            let guard = db.lock().map_err(|e| format!("DB lock: {e}"))?;
+            let guard = db
+                .lock()
+                .map_err(|e| record_err(&runtime, format!("DB lock: {e}")))?;
             guard
                 .mark_ops_acked(&push_res.acked)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| record_err(&runtime, format!("Push-Bestätigung fehlgeschlagen: {e}")))?;
         }
         total_pushed += batch_len;
         if batch_len < 200 {
@@ -253,10 +255,12 @@ pub async fn run_sync(
         latest_seq = latest_seq.max(pull_res.latest_seq);
 
         if !pull_res.ops.is_empty() {
-            let guard = db.lock().map_err(|e| format!("DB lock: {e}"))?;
+            let guard = db
+                .lock()
+                .map_err(|e| record_err(&runtime, format!("DB lock: {e}")))?;
             let applied = guard
                 .apply_remote_ops(&pull_res.ops)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| record_err(&runtime, format!("Sync-Daten konnten nicht angewendet werden: {e}")))?;
             total_pulled += applied;
         }
 
@@ -267,10 +271,12 @@ pub async fn run_sync(
 
     let synced_at = Utc::now().to_rfc3339();
     {
-        let guard = db.lock().map_err(|e| format!("DB lock: {e}"))?;
+        let guard = db
+            .lock()
+            .map_err(|e| record_err(&runtime, format!("DB lock: {e}")))?;
         guard
             .record_sync_success(&synced_at)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| record_err(&runtime, format!("Sync-Status konnte nicht gespeichert werden: {e}")))?;
     }
     if let Ok(mut rt) = runtime.lock() {
         rt.last_error = None;
