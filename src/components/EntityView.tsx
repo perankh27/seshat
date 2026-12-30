@@ -30,6 +30,7 @@ import {
   Plus,
   RefreshCw,
   ScrollText,
+  Search,
   Settings,
   SlidersHorizontal,
   Star,
@@ -263,6 +264,8 @@ export function EntityView({
   const [addPropOpen, setAddPropOpen] = useState(false);
   const [typesModalOpen, setTypesModalOpen] = useState(false);
   const [typeSearch, setTypeSearch] = useState("");
+  const [typeHighlightIdx, setTypeHighlightIdx] = useState(0);
+  const typeSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [typeMenu, setTypeMenu] = useState<{
     type: EntityRefBadge;
     x: number;
@@ -938,11 +941,28 @@ export function EntityView({
       return !q || t.title.toLowerCase().includes(q);
     })
     .sort((a, b) => {
-      const aActive = assignedTypeIds.has(a.id) ? 0 : 1;
-      const bActive = assignedTypeIds.has(b.id) ? 0 : 1;
-      if (aActive !== bActive) return aActive - bActive;
+      const q = typeSearch.trim().toLowerCase();
+      if (q) {
+        const aPrefix = a.title.toLowerCase().startsWith(q) ? 0 : 1;
+        const bPrefix = b.title.toLowerCase().startsWith(q) ? 0 : 1;
+        if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+      } else {
+        const aActive = assignedTypeIds.has(a.id) ? 0 : 1;
+        const bActive = assignedTypeIds.has(b.id) ? 0 : 1;
+        if (aActive !== bActive) return aActive - bActive;
+      }
       return a.title.localeCompare(b.title, "de");
     });
+
+  useEffect(() => {
+    setTypeHighlightIdx(0);
+  }, [typeSearch, typesModalOpen]);
+
+  useEffect(() => {
+    if (!typesModalOpen) return;
+    const raf = window.requestAnimationFrame(() => typeSearchInputRef.current?.focus());
+    return () => window.cancelAnimationFrame(raf);
+  }, [typesModalOpen]);
 
   const handleExportMarkdown = async () => {
     const md = await api.exportEntityMarkdown(entity.id);
@@ -3051,29 +3071,84 @@ export function EntityView({
               "Choose which types / traits are assigned to this object (multi-select):",
             )}
           </p>
-          {allTypes.length > 6 && (
-            <input
-              className="input"
-              value={typeSearch}
-              onChange={(e) => setTypeSearch(e.target.value)}
-              placeholder={tx("Typen filtern…", "Filter types…")}
-              aria-label={tx("Typen filtern", "Filter types")}
-              autoFocus
-            />
+          {allTypes.length > 4 && (
+            <div className="sidebar-filter-wrap">
+              <Search size={14} className="sidebar-filter-icon" />
+              <input
+                ref={typeSearchInputRef}
+                className="input type-assign-search-input"
+                value={typeSearch}
+                onChange={(e) => setTypeSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  const trimmed = typeSearch.trim();
+                  if (e.key === "Escape" && trimmed) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTypeSearch("");
+                    return;
+                  }
+                  if (filteredModalTypes.length === 0) return;
+                  if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+                    e.preventDefault();
+                    setTypeHighlightIdx((i) => (i + 1) % filteredModalTypes.length);
+                  } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    setTypeHighlightIdx(
+                      (i) => (i - 1 + filteredModalTypes.length) % filteredModalTypes.length,
+                    );
+                  } else if (e.key === "Enter" && trimmed) {
+                    e.preventDefault();
+                    const target =
+                      filteredModalTypes[Math.min(typeHighlightIdx, filteredModalTypes.length - 1)];
+                    if (target) {
+                      void onToggleType(target.id);
+                      setTypeSearch("");
+                      setTypeHighlightIdx(0);
+                    }
+                  }
+                }}
+                placeholder={tx(
+                  "Typ filtern (z. B. „fi“ → Firma, Enter zum Umschalten)…",
+                  'Filter types (e.g. "co" → Company, Enter to toggle)…',
+                )}
+                aria-label={tx("Typen filtern", "Filter types")}
+                autoFocus
+              />
+              {typeSearch && (
+                <button
+                  type="button"
+                  className="sidebar-filter-clear"
+                  onClick={() => {
+                    setTypeSearch("");
+                    typeSearchInputRef.current?.focus();
+                  }}
+                  aria-label={tx("Typ-Filter leeren", "Clear type filter")}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
           )}
           {filteredModalTypes.length === 0 ? (
             <div className="empty-state">{tx("Kein passender Typ gefunden.", "No matching type found.")}</div>
           ) : (
             <div className="type-assign-grid">
-              {filteredModalTypes.map((t) => {
+              {filteredModalTypes.map((t, idx) => {
                 const active = assignedTypeIds.has(t.id);
+                const highlighted =
+                  Boolean(typeSearch.trim()) &&
+                  idx === Math.min(typeHighlightIdx, filteredModalTypes.length - 1);
                 return (
                   <button
                     key={t.id}
                     type="button"
                     className="type-assign-option"
                     data-active={active}
+                    data-highlighted={highlighted}
                     aria-pressed={active}
+                    onMouseEnter={() => {
+                      if (typeSearch.trim()) setTypeHighlightIdx(idx);
+                    }}
                     onClick={() => onToggleType(t.id)}
                   >
                     <span className="type-assign-check" aria-hidden="true">

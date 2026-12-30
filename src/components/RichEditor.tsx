@@ -103,6 +103,7 @@ import {
   type ShortcutMap,
 } from "../utils/shortcuts";
 import { ModalDialog } from "./ModalDialog";
+import { TypeFilterSelect } from "./TypeFilterSelect";
 import {
   applyBlockFormat,
   BlockMoverExtension,
@@ -3338,18 +3339,14 @@ export function RichEditor({
         >
           <div className="editor-quick-embed-row">
             <Sparkles size={14} className="editor-extract-icon" />
-            <select
-              className="select editor-quick-embed-type"
+            <TypeFilterSelect
+              className="editor-quick-embed-type"
+              types={allTypes}
               value={quickEmbedTypeId}
-              onChange={(e) => setQuickEmbedTypeId(e.target.value)}
-              aria-label={tx("Objekttyp wählen", "Choose object type")}
-            >
-              {allTypes.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.icon} {t.title}
-                </option>
-              ))}
-            </select>
+              onChange={(typeId) => setQuickEmbedTypeId(typeId)}
+              onSelectDone={() => quickEmbedInputRef.current?.focus()}
+              ariaLabel={tx("Objekttyp wählen", "Choose object type")}
+            />
             <input
               ref={quickEmbedInputRef}
               className="input editor-quick-embed-input"

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Seshat Web Clipper & Archiver",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Clippt Webseiten & KI-Chats (Gemini, ChatGPT, Claude, Perplexity) bereinigt nach Seshat und archiviert eBay-/Etsy-Bestellungen inkl. Fotos.",
   "action": {
     "default_popup": "popup.html",

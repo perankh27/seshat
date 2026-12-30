@@ -269,10 +269,8 @@ function extractReadablePageInTab() {
           ? firstUser.text.split("\n")[0].slice(0, 90)
           : `${provider}-Chat`;
 
-    const htmlParts = [
-      `<blockquote><p><strong>${escapeHtml(provider)}-Chat</strong> · ${turns.length} Nachrichten · archiviert aus <a href="${escapeHtml(location.href)}">${escapeHtml(location.hostname)}</a></p></blockquote>`,
-    ];
-    const textParts = [`${provider}-Chat (${turns.length} Nachrichten)\nQuelle: ${location.href}`];
+    const htmlParts = [];
+    const textParts = [`${provider}-Chat (${turns.length} Nachrichten)\nLink: ${location.href}`];
 
     for (const turn of turns) {
       const heading = turn.role === "user" ? "🧑 Frage" : `🤖 ${provider}`;

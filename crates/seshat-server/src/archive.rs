@@ -1563,25 +1563,45 @@ pub fn save_clipped_page_to_seshat_with_blocks(
     // Build rich TipTap document from clipped HTML or plain text
     let mut blocks: Vec<JsonValue> = Vec::new();
 
-    // Source metadata callout at top
+    // Source metadata callout at top (with visible, clickable full URL)
+    let source_label = site_name.as_deref().unwrap_or(&url);
     let mut meta_inline: Vec<JsonValue> = vec![
         json!({ "type": "text", "text": "Quelle: ", "marks": [{ "type": "bold" }] }),
-        json!({
-            "type": "text",
-            "text": site_name.as_deref().unwrap_or(&url),
-            "marks": [{ "type": "link", "attrs": { "href": url, "target": "_blank", "rel": "noopener noreferrer" } }]
-        }),
+        json!({ "type": "text", "text": source_label }),
     ];
-    if let Some(author) = req.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(author) = req
+        .author
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(source_label))
+    {
         meta_inline.push(json!({ "type": "text", "text": format!(" · Autor: {author}") }));
     }
     let today_str = Local::now().format("%d.%m.%Y").to_string();
     meta_inline.push(json!({ "type": "text", "text": format!(" · Geclippt am {today_str}") }));
 
+    let mut callout_content: Vec<JsonValue> = vec![json!({
+        "type": "paragraph",
+        "content": meta_inline,
+    })];
+    if !url.is_empty() {
+        callout_content.push(json!({
+            "type": "paragraph",
+            "content": [
+                { "type": "text", "text": "Link: ", "marks": [{ "type": "bold" }] },
+                {
+                    "type": "text",
+                    "text": url,
+                    "marks": [{ "type": "link", "attrs": { "href": url, "target": "_blank", "rel": "noopener noreferrer" } }]
+                }
+            ]
+        }));
+    }
+
     blocks.push(json!({
         "type": "seshatCallout",
         "attrs": { "tone": "info", "emoji": "🌐" },
-        "content": [{ "type": "paragraph", "content": meta_inline }]
+        "content": callout_content
     }));
 
     if let Some(excerpt) = req.excerpt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
