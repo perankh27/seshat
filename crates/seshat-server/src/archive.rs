@@ -89,6 +89,10 @@ pub struct ClipPageResponse {
     pub attachments_created: usize,
     pub block_count: usize,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub appended_turns: usize,
+    #[serde(default)]
+    pub unchanged: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1615,6 +1619,44 @@ pub fn save_clipped_page_to_seshat_with_blocks(
         build_clip_content_blocks(req.content_html.as_deref(), req.content_text.as_deref())
     });
 
+    // Intelligent incremental append for existing AI chats (Gemini, ChatGPT, Claude, Perplexity):
+    // Preserves all user annotations, @-mentions, custom title, and older lazy-loaded turns,
+    // and appends ONLY genuinely new conversation turns at the bottom.
+    if let Some(existing_det) = existing_detail.as_ref() {
+        if let Some(merged) = merge_existing_ai_chat_doc(
+            &existing_det.entity.doc_json,
+            &content_blocks,
+            &url,
+            &attached_images,
+        ) {
+            let block_count = merged.blocks.len();
+            if merged.doc_changed {
+                db.update_entity(UpdateEntityInput {
+                    id: entity_id.clone(),
+                    title: None, // keep existing (possibly user-customized) title
+                    icon: None,
+                    color: None,
+                    doc_json: Some(json!({ "type": "doc", "content": merged.blocks })),
+                    archived: None,
+                })
+                .map_err(|e| e.to_string())?;
+            }
+
+            return Ok(ClipPageResponse {
+                entity_id,
+                title: existing_det.entity.title.clone(),
+                type_name: type_title,
+                url,
+                updated: true,
+                attachments_created,
+                block_count,
+                warnings,
+                appended_turns: merged.appended_turns,
+                unchanged: merged.appended_turns == 0 && attachments_created == 0,
+            });
+        }
+    }
+
     blocks.extend(content_blocks);
 
     if !attached_images.is_empty() {
@@ -1665,6 +1707,8 @@ pub fn save_clipped_page_to_seshat_with_blocks(
         attachments_created,
         block_count,
         warnings,
+        appended_turns: 0,
+        unchanged: false,
     })
 }
 
@@ -1694,13 +1738,369 @@ fn find_or_create_clip_type(db: &SeshatDb, name: &str) -> Result<(String, String
     Ok((created.id, created.title, created.icon))
 }
 
+fn canonicalize_ai_chat_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let without_frag = trimmed.split('#').next().unwrap_or(trimmed);
+    let without_query = without_frag.split('?').next().unwrap_or(without_frag);
+    let clean = without_query.trim_end_matches('/');
+    let rest = clean
+        .strip_prefix("https://")
+        .or_else(|| clean.strip_prefix("http://"))?;
+    let mut parts = rest.splitn(2, '/');
+    let host = parts.next()?.to_ascii_lowercase();
+    let path = parts.next().unwrap_or("").trim_end_matches('/');
+
+    if host == "gemini.google.com" {
+        // Normalize account-scoped URLs like /u/0/app/<id> -> /app/<id>
+        let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        let norm_path = if segs.len() >= 4
+            && segs[0] == "u"
+            && segs[1].chars().all(|c| c.is_ascii_digit())
+            && segs[2] == "app"
+        {
+            format!("app/{}", segs[3..].join("/"))
+        } else {
+            segs.join("/")
+        };
+        if norm_path.starts_with("app/") && norm_path.len() > 4 {
+            return Some(format!("https://gemini.google.com/{norm_path}"));
+        }
+        return None;
+    }
+
+    if host == "chatgpt.com" || host == "chat.openai.com" {
+        if path.starts_with("c/") && path.len() > 2 {
+            return Some(format!("https://chatgpt.com/{path}"));
+        }
+        return None;
+    }
+
+    if host == "claude.ai" {
+        if path.starts_with("chat/") && path.len() > 5 {
+            return Some(format!("https://claude.ai/{path}"));
+        }
+        return None;
+    }
+
+    if host == "perplexity.ai" || host == "www.perplexity.ai" {
+        if path.starts_with("search/") && path.len() > 7 {
+            return Some(format!("https://www.perplexity.ai/{path}"));
+        }
+        return None;
+    }
+
+    None
+}
+
 fn find_existing_entity_by_url(
     db: &SeshatDb,
     pred_url_id: &str,
     url: &str,
 ) -> Result<Option<String>, String> {
-    db.find_entity_id_by_url_fact(pred_url_id, url)
-        .map_err(|e| e.to_string())
+    if let Some(exact) = db
+        .find_entity_id_by_url_fact(pred_url_id, url)
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(Some(exact));
+    }
+
+    if let Some(target_canon) = canonicalize_ai_chat_url(url) {
+        let rows = db
+            .list_active_url_facts(pred_url_id)
+            .map_err(|e| e.to_string())?;
+        for (entity_id, stored_url) in rows {
+            if canonicalize_ai_chat_url(&stored_url).as_deref() == Some(target_canon.as_str()) {
+                return Ok(Some(entity_id));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+#[derive(Debug, Clone)]
+struct AiTurnBlock {
+    role: &'static str,
+    body_norm: String,
+    blocks: Vec<JsonValue>,
+}
+
+struct MergedAiChatDoc {
+    blocks: Vec<JsonValue>,
+    appended_turns: usize,
+    doc_changed: bool,
+}
+
+fn normalize_turn_text(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn ai_turn_heading_role(block: &JsonValue) -> Option<&'static str> {
+    if block.get("type").and_then(|t| t.as_str()) != Some("heading") {
+        return None;
+    }
+    let level = block
+        .get("attrs")
+        .and_then(|a| a.get("level"))
+        .and_then(|l| l.as_u64())
+        .unwrap_or(0);
+    if level != 2 {
+        return None;
+    }
+    let txt = seshat_core::util::extract_doc_text(block);
+    let trimmed = txt.trim();
+    if trimmed.starts_with("🧑") || trimmed.starts_with("👤") {
+        Some("user")
+    } else if trimmed.starts_with("🤖") {
+        Some("assistant")
+    } else {
+        None
+    }
+}
+
+fn is_empty_paragraph(block: &JsonValue) -> bool {
+    if block.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
+        return false;
+    }
+    match block.get("content") {
+        None => true,
+        Some(JsonValue::Array(arr)) => arr.is_empty(),
+        _ => false,
+    }
+}
+
+fn split_tiptap_ai_turns(blocks: &[JsonValue]) -> Vec<AiTurnBlock> {
+    let mut turns: Vec<AiTurnBlock> = Vec::new();
+    let mut cur_role: Option<&'static str> = None;
+    let mut cur_blocks: Vec<JsonValue> = Vec::new();
+
+    let flush = |turns: &mut Vec<AiTurnBlock>, role: &'static str, mut blk: Vec<JsonValue>| {
+        while blk.len() > 1 && is_empty_paragraph(blk.last().unwrap()) {
+            blk.pop();
+        }
+        let body_text = blk
+            .iter()
+            .skip(1)
+            .map(seshat_core::util::extract_doc_text)
+            .collect::<Vec<_>>()
+            .join(" ");
+        turns.push(AiTurnBlock {
+            role,
+            body_norm: normalize_turn_text(&body_text),
+            blocks: blk,
+        });
+    };
+
+    for block in blocks {
+        if let Some(role) = ai_turn_heading_role(block) {
+            if let Some(prev_role) = cur_role.take() {
+                flush(&mut turns, prev_role, std::mem::take(&mut cur_blocks));
+            }
+            cur_role = Some(role);
+            cur_blocks.push(block.clone());
+            continue;
+        }
+        if let Some(role) = cur_role {
+            // Stop collecting turns before a continuation divider or auto-appended "Bilder" section
+            let kind = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            if kind == "horizontalRule" {
+                flush(&mut turns, role, std::mem::take(&mut cur_blocks));
+                cur_role = None;
+                continue;
+            }
+            if kind == "heading" {
+                let h_txt = seshat_core::util::extract_doc_text(block);
+                if h_txt.trim().eq_ignore_ascii_case("bilder") {
+                    flush(&mut turns, role, std::mem::take(&mut cur_blocks));
+                    cur_role = None;
+                    continue;
+                }
+            }
+            cur_blocks.push(block.clone());
+        }
+    }
+    if let Some(role) = cur_role {
+        flush(&mut turns, role, cur_blocks);
+    }
+
+    turns
+}
+
+fn turn_matches(existing: &AiTurnBlock, incoming: &AiTurnBlock) -> bool {
+    if existing.role != incoming.role {
+        return false;
+    }
+    let a = existing.body_norm.as_str();
+    let b = incoming.body_norm.as_str();
+    if a == b {
+        return true;
+    }
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    // Tolerate user annotations added inside an existing turn in Seshat
+    // (or slight HTML-to-text spacing diffs) for non-trivial turns.
+    let min_len = a.len().min(b.len());
+    if min_len >= 24 && (a.contains(b) || b.contains(a)) {
+        return true;
+    }
+    let prefix_a: String = a.chars().take(80).collect();
+    let prefix_b: String = b.chars().take(80).collect();
+    prefix_a.chars().count() >= 32 && prefix_a == prefix_b
+}
+
+/// Finds the starting index in `incoming` of turns that are strictly newer than `existing`.
+/// Uses sequence-aware tail anchoring so:
+/// - repeated short user prompts ("ja bitte") later in the chat are NOT dropped,
+/// - lazy-loaded browser DOMs (missing oldest turns at the top) still align cleanly,
+/// - manual edits/annotations inside the last existing turn don't cause duplicate re-appends.
+fn find_new_turns_start_index(existing: &[AiTurnBlock], incoming: &[AiTurnBlock]) -> usize {
+    if existing.is_empty() || incoming.is_empty() {
+        return 0;
+    }
+    let last_e = existing.len() - 1;
+
+    // 1. Best match: anchor the last TWO existing turns consecutively in `incoming` (rightmost)
+    if existing.len() >= 2 && incoming.len() >= 2 {
+        for j in (1..incoming.len()).rev() {
+            if turn_matches(&existing[last_e], &incoming[j])
+                && turn_matches(&existing[last_e - 1], &incoming[j - 1])
+            {
+                return j + 1;
+            }
+        }
+    }
+
+    // 2. Anchor the single last existing turn (rightmost)
+    for j in (0..incoming.len()).rev() {
+        if turn_matches(&existing[last_e], &incoming[j]) {
+            return j + 1;
+        }
+    }
+
+    // 3. Fallback: if user heavily edited the very last turn in Seshat, anchor `existing[last - 1]`
+    // and skip `incoming[j + 1]` if it has the same role as `existing[last]`
+    if existing.len() >= 2 {
+        for j in (0..incoming.len()).rev() {
+            if turn_matches(&existing[last_e - 1], &incoming[j]) {
+                if j + 1 < incoming.len() && incoming[j + 1].role == existing[last_e].role {
+                    return j + 2;
+                }
+                return j + 1;
+            }
+        }
+    }
+
+    // 4. General fallback: find the rightmost turn in `incoming` that matches ANY earlier existing turn
+    for e_idx in (0..existing.len()).rev() {
+        for j in (0..incoming.len()).rev() {
+            if turn_matches(&existing[e_idx], &incoming[j]) {
+                let remaining_existing = last_e - e_idx;
+                return (j + 1 + remaining_existing).min(incoming.len());
+            }
+        }
+    }
+
+    0
+}
+
+fn ensure_callout_has_visible_link(blocks: &mut [JsonValue], url: &str) -> bool {
+    if url.trim().is_empty() {
+        return false;
+    }
+    let Some(first) = blocks.first_mut() else {
+        return false;
+    };
+    if first.get("type").and_then(|t| t.as_str()) != Some("seshatCallout") {
+        return false;
+    }
+    let text = seshat_core::util::extract_doc_text(first);
+    if text.contains(url) {
+        return false;
+    }
+    if let Some(arr) = first.get_mut("content").and_then(|c| c.as_array_mut()) {
+        arr.push(json!({
+            "type": "paragraph",
+            "content": [
+                { "type": "text", "text": "Link: ", "marks": [{ "type": "bold" }] },
+                {
+                    "type": "text",
+                    "text": url,
+                    "marks": [{ "type": "link", "attrs": { "href": url, "target": "_blank", "rel": "noopener noreferrer" } }]
+                }
+            ]
+        }));
+        return true;
+    }
+    false
+}
+
+fn merge_existing_ai_chat_doc(
+    existing_doc: &JsonValue,
+    incoming_blocks: &[JsonValue],
+    url: &str,
+    _attached_images: &[(String, String)],
+) -> Option<MergedAiChatDoc> {
+    let existing_blocks = existing_doc
+        .get("content")
+        .and_then(|c| c.as_array())?
+        .clone();
+    let existing_turns = split_tiptap_ai_turns(&existing_blocks);
+    let incoming_turns = split_tiptap_ai_turns(incoming_blocks);
+
+    // Only activate intelligent append when both existing and incoming docs contain AI chat turns
+    if existing_turns.is_empty() || incoming_turns.is_empty() {
+        return None;
+    }
+
+    let start_idx = find_new_turns_start_index(&existing_turns, &incoming_turns);
+    let new_turns = &incoming_turns[start_idx..];
+
+    let mut merged_blocks = existing_blocks;
+    let added_link = ensure_callout_has_visible_link(&mut merged_blocks, url);
+
+    if new_turns.is_empty() {
+        return Some(MergedAiChatDoc {
+            blocks: merged_blocks,
+            appended_turns: 0,
+            doc_changed: added_link,
+        });
+    }
+
+    // Trim trailing empty paragraphs before appending continuation
+    while merged_blocks.last().is_some_and(is_empty_paragraph) {
+        merged_blocks.pop();
+    }
+
+    let now_label = Local::now().format("%d.%m.%Y %H:%M").to_string();
+    let msg_word = if new_turns.len() == 1 {
+        "neue Nachricht"
+    } else {
+        "neue Nachrichten"
+    };
+    merged_blocks.push(json!({ "type": "horizontalRule" }));
+    merged_blocks.push(json!({
+        "type": "paragraph",
+        "content": [{
+            "type": "text",
+            "text": format!("Ergänzt am {now_label} (+{} {msg_word})", new_turns.len()),
+            "marks": [{ "type": "italic" }]
+        }]
+    }));
+
+    for turn in new_turns {
+        merged_blocks.extend(turn.blocks.iter().cloned());
+    }
+    merged_blocks.push(json!({ "type": "paragraph" }));
+
+    Some(MergedAiChatDoc {
+        blocks: merged_blocks,
+        appended_turns: new_turns.len(),
+        doc_changed: true,
+    })
 }
 
 fn collapse_ws(s: &str) -> String {
@@ -2139,5 +2539,152 @@ mod tests {
                 .iter()
                 .any(|b| b.to_string().contains("Normale Zeile"))
         );
+    }
+
+    #[test]
+    fn ai_chat_reclip_appends_only_new_turns_preserving_user_notes_and_handles_lazy_dom() {
+        let db = SeshatDb::open_in_memory().unwrap();
+        let initial_req = ClipPageRequest {
+            url: "https://gemini.google.com/app/8932b6aa9c38f250?hl=de".into(),
+            title: Some("Gemini: Laptop Bootproblem".into()),
+            author: Some("Gemini".into()),
+            site_name: Some("Gemini".into()),
+            excerpt: Some("Gemini-Unterhaltung (2 Nachrichten)".into()),
+            content_html: Some(
+                r#"
+                <h2>🧑 Frage</h2>
+                <p>Mein Laptop startet nicht mehr nach dem BIOS-Update.</p>
+                <h2>🤖 Gemini</h2>
+                <p>Prüfe zuerst die Boot-Reihenfolge im UEFI und schalte Secure Boot testweise aus.</p>
+                "#
+                .into(),
+            ),
+            content_text: None,
+            type_name: Some("KI-Chat".into()),
+            image_urls: vec![],
+            download_images: false,
+        };
+
+        let first = save_clipped_page_to_seshat(&db, &initial_req, &[], vec![]).unwrap();
+        assert!(!first.updated);
+        assert_eq!(first.appended_turns, 0);
+
+        // User adds a manual annotation & renames the note inside Seshat
+        let mut detail = db.get_entity_detail(&first.entity_id).unwrap();
+        let mut blocks = detail
+            .entity
+            .doc_json
+            .get("content")
+            .and_then(|c| c.as_array())
+            .cloned()
+            .unwrap();
+        blocks.insert(
+            1,
+            json!({
+                "type": "paragraph",
+                "content": [{ "type": "text", "text": "Eigene Notiz: mit Max telefonieren" }]
+            }),
+        );
+        db.update_entity(UpdateEntityInput {
+            id: first.entity_id.clone(),
+            title: Some("Gemini: Laptop Bootproblem (gelöst)".into()),
+            icon: None,
+            color: None,
+            doc_json: Some(json!({ "type": "doc", "content": blocks })),
+            archived: None,
+        })
+        .unwrap();
+
+        // 1. Re-clipping unchanged chat (with normalized URL without ?hl=de and /u/0/) does NOT duplicate
+        let mut same_req = initial_req.clone();
+        same_req.url = "https://gemini.google.com/u/0/app/8932b6aa9c38f250".into();
+        let same_res = save_clipped_page_to_seshat(&db, &same_req, &[], vec![]).unwrap();
+        assert!(same_res.updated);
+        assert_eq!(same_res.entity_id, first.entity_id);
+        assert_eq!(same_res.appended_turns, 0);
+        assert!(same_res.unchanged);
+
+        // 2. Continue chat with 2 new turns (plus a repeated short prompt later)
+        let follow_req = ClipPageRequest {
+            url: "https://gemini.google.com/app/8932b6aa9c38f250".into(),
+            title: Some("Gemini: Laptop Bootproblem".into()),
+            author: Some("Gemini".into()),
+            site_name: Some("Gemini".into()),
+            excerpt: Some("Gemini-Unterhaltung (4 Nachrichten)".into()),
+            content_html: Some(
+                r#"
+                <h2>🧑 Frage</h2>
+                <p>Mein Laptop startet nicht mehr nach dem BIOS-Update.</p>
+                <h2>🤖 Gemini</h2>
+                <p>Prüfe zuerst die Boot-Reihenfolge im UEFI und schalte Secure Boot testweise aus.</p>
+                <h2>🧑 Frage</h2>
+                <p>ja bitte, wie komme ich ins UEFI?</p>
+                <h2>🤖 Gemini</h2>
+                <p>Halte direkt beim Einschalten F2 gedrückt, um das UEFI-Menü zu öffnen.</p>
+                "#
+                .into(),
+            ),
+            content_text: None,
+            type_name: Some("KI-Chat".into()),
+            image_urls: vec![],
+            download_images: false,
+        };
+
+        let second = save_clipped_page_to_seshat(&db, &follow_req, &[], vec![]).unwrap();
+        assert!(second.updated);
+        assert_eq!(second.entity_id, first.entity_id);
+        assert_eq!(second.appended_turns, 2);
+        assert!(!second.unchanged);
+        assert_eq!(second.title, "Gemini: Laptop Bootproblem (gelöst)");
+
+        detail = db.get_entity_detail(&first.entity_id).unwrap();
+        let plain = seshat_core::util::extract_doc_text(&detail.entity.doc_json);
+        assert!(plain.contains("Eigene Notiz: mit Max telefonieren"));
+        assert!(plain.contains("Ergänzt am "));
+        assert!(plain.contains("Halte direkt beim Einschalten F2 gedrückt"));
+        // Original question appears only once (no duplicate!)
+        assert_eq!(
+            plain.matches("startet nicht mehr nach dem BIOS-Update").count(),
+            1
+        );
+
+        // 3. Lazy-loaded DOM: browser only has last 2 turns + 2 brand-new turns
+        let lazy_req = ClipPageRequest {
+            url: "https://gemini.google.com/app/8932b6aa9c38f250?hl=de".into(),
+            title: Some("Gemini: Laptop Bootproblem".into()),
+            author: Some("Gemini".into()),
+            site_name: Some("Gemini".into()),
+            excerpt: Some("Gemini-Unterhaltung (4 Nachrichten)".into()),
+            content_html: Some(
+                r#"
+                <h2>🧑 Frage</h2>
+                <p>ja bitte, wie komme ich ins UEFI?</p>
+                <h2>🤖 Gemini</h2>
+                <p>Halte direkt beim Einschalten F2 gedrückt, um das UEFI-Menü zu öffnen.</p>
+                <h2>🧑 Frage</h2>
+                <p>ja bitte, wie komme ich ins UEFI?</p>
+                <h2>🤖 Gemini</h2>
+                <p>Alternativ kannst du unter Windows über Erweiterter Start ins UEFI booten.</p>
+                "#
+                .into(),
+            ),
+            content_text: None,
+            type_name: Some("KI-Chat".into()),
+            image_urls: vec![],
+            download_images: false,
+        };
+
+        let third = save_clipped_page_to_seshat(&db, &lazy_req, &[], vec![]).unwrap();
+        assert_eq!(third.appended_turns, 2);
+        detail = db.get_entity_detail(&first.entity_id).unwrap();
+        let plain3 = seshat_core::util::extract_doc_text(&detail.entity.doc_json);
+        // Oldest turn is STILL preserved even though lazy DOM omitted it!
+        assert!(plain3.contains("startet nicht mehr nach dem BIOS-Update"));
+        // Manual note STILL preserved!
+        assert!(plain3.contains("Eigene Notiz: mit Max telefonieren"));
+        // New turn appended!
+        assert!(plain3.contains("Erweiterter Start ins UEFI booten"));
+        // Previous F2 answer NOT duplicated!
+        assert_eq!(plain3.matches("Halte direkt beim Einschalten F2 gedrückt").count(), 1);
     }
 }

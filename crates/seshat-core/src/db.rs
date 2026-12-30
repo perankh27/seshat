@@ -4338,6 +4338,26 @@ impl SeshatDb {
         Ok(id)
     }
 
+    pub fn list_active_url_facts(&self, predicate_id: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.id, COALESCE(f.value_text, '')
+             FROM facts f
+             JOIN entities e ON e.id = f.subject_id
+             WHERE f.predicate_id = ?1
+               AND f.retracted_at IS NULL
+               AND e.archived = 0
+               AND e.kind = 'object'
+               AND trim(COALESCE(f.value_text, '')) <> ''
+             ORDER BY f.observed_at DESC, f.recorded_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![predicate_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn list_text_fact_values_for_predicate(
         &self,
         type_id: &str,

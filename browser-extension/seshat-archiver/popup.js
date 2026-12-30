@@ -586,9 +586,20 @@ clipBtn.addEventListener("click", async () => {
       throw new Error(data?.error || `HTTP ${response.status}`);
     }
 
-    resultBadge.textContent = `${data.updated ? "Aktualisiert" : "Geclippt"} · ${data.typeName}`;
+    if (data.unchanged) {
+      resultBadge.textContent = `Aktuell · ${data.typeName}`;
+    } else if (data.appendedTurns > 0) {
+      resultBadge.textContent = `Ergänzt (+${data.appendedTurns}) · ${data.typeName}`;
+    } else {
+      resultBadge.textContent = `${data.updated ? "Aktualisiert" : "Geclippt"} · ${data.typeName}`;
+    }
     resultTitle.textContent = data.title || "(ohne Titel)";
     const metaParts = [data.typeName];
+    if (data.appendedTurns > 0) {
+      metaParts.push(
+        `+${data.appendedTurns} neue Nachricht${data.appendedTurns === 1 ? "" : "en"}`,
+      );
+    }
     if (data.attachmentsCreated > 0) {
       metaParts.push(`${data.attachmentsCreated} Bild${data.attachmentsCreated === 1 ? "" : "er"}`);
     }
@@ -612,7 +623,16 @@ clipBtn.addEventListener("click", async () => {
     await chrome.storage.local.set({ [STORAGE_KEYS.recent]: nextRecent });
     renderRecent(nextRecent, cfg.serverUrl);
 
-    setStatus("Webseite erfolgreich in Seshat geclippt ✓", "ok");
+    if (data.unchanged) {
+      setStatus("Chat ist bereits aktuell (keine neuen Nachrichten) ✓", "ok");
+    } else if (data.appendedTurns > 0) {
+      setStatus(
+        `Chat ergänzt (+${data.appendedTurns} neue Nachricht${data.appendedTurns === 1 ? "" : "en"}) ✓`,
+        "ok",
+      );
+    } else {
+      setStatus("Erfolgreich in Seshat geclippt ✓", "ok");
+    }
   } catch (err) {
     setStatus(`Fehler: ${err.message}`, "err");
   } finally {
