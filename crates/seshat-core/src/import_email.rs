@@ -628,53 +628,28 @@ fn find_or_create_pred(
 }
 
 fn match_contact_for_email(db: &SeshatDb, email: &str, display_name: &str) -> Option<EmailMatchedContact> {
-    let preds = db.list_predicates().ok()?;
-    let email_pred = preds.iter().find(|p| {
-        let l = p.title.trim().to_lowercase();
-        l == "e-mail" || l == "email" || l == "mail"
-    });
-
     let target_email = email.trim().to_lowercase();
-    let target_name = display_name.trim().to_lowercase();
+    let target_name = display_name.trim();
 
-    let entities = db.list_entities(None).ok()?;
-    // 1. Exact email match via E-Mail predicate facts
+    // 1. Fast SQL email match via E-Mail predicate facts (avoids N+1 get_entity_detail calls)
     if !target_email.is_empty() {
-        if let Some(ep) = email_pred {
-            for ent in &entities {
-                if let Ok(detail) = db.get_entity_detail(&ent.id) {
-                    let has_match = detail.properties.iter().any(|ps| {
-                        ps.predicate.id == ep.id
-                            && ps
-                                .latest_fact
-                                .as_ref()
-                                .and_then(|f| f.value_text.as_deref())
-                                .map(|s| s.trim().to_lowercase().contains(&target_email))
-                                .unwrap_or(false)
-                    });
-                    if has_match {
-                        return Some(EmailMatchedContact {
-                            id: ent.id.clone(),
-                            title: ent.title.clone(),
-                            icon: ent.icon.clone(),
-                        });
-                    }
-                }
+        let preds = db.list_predicates().ok()?;
+        if let Some(ep) = preds.iter().find(|p| {
+            let l = p.title.trim().to_lowercase();
+            l == "e-mail" || l == "email" || l == "mail"
+        }) {
+            if let Ok(Some((id, title, icon))) =
+                db.find_entity_by_text_fact_contains(&ep.id, &target_email)
+            {
+                return Some(EmailMatchedContact { id, title, icon });
             }
         }
     }
 
-    // 2. Display name match against entity titles
-    if !target_name.is_empty() && target_name.len() >= 3 {
-        if let Some(ent) = entities
-            .iter()
-            .find(|e| e.title.trim().to_lowercase() == target_name)
-        {
-            return Some(EmailMatchedContact {
-                id: ent.id.clone(),
-                title: ent.title.clone(),
-                icon: ent.icon.clone(),
-            });
+    // 2. Display name match against entity titles (Unicode case-insensitive)
+    if target_name.chars().count() >= 3 {
+        if let Ok(Some((id, title, icon))) = db.find_entity_by_title_ci(target_name) {
+            return Some(EmailMatchedContact { id, title, icon });
         }
     }
     None
@@ -686,13 +661,9 @@ fn find_existing_email_entity(db: &SeshatDb, message_id: &str) -> Option<String>
         let l = p.title.trim().to_lowercase();
         l == "nachrichten-id" || l == "message-id" || l == "e-mail-id"
     })?;
-    let types = db.list_type_badges().ok()?;
-    for t in types {
-        if let Ok(Some(eid)) = db.find_entity_id_by_text_fact(&t.id, &mid_pred.id, message_id) {
-            return Some(eid);
-        }
-    }
-    None
+    db.find_entity_id_by_any_text_fact(&mid_pred.id, message_id)
+        .ok()
+        .flatten()
 }
 
 fn build_email_doc_json(parsed: &ParsedEmail) -> JsonValue {
@@ -1110,5 +1081,55 @@ mod tests {
         let second = db.import_email_bytes(req).unwrap();
         assert!(second.skipped_duplicate);
         assert_eq!(second.entity_id, first.entity_id);
+    }
+
+    #[test]
+    fn matches_contacts_by_email_fact_and_unicode_title() {
+        let db = SeshatDb::open_in_memory().unwrap();
+        let email_pred = db
+            .create_predicate(CreatePredicateInput {
+                title: "E-Mail".into(),
+                slug: None,
+                icon: None,
+                color: None,
+                value_type: ValueType::Text,
+                temporal_mode: TemporalMode::Snapshot,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
+            })
+            .unwrap();
+        let contact = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Praxis Dr. Müller".into(),
+                icon: Some("👤".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+        db.record_fact(text_fact(
+            &contact.id,
+            email_pred.id,
+            "Mueller@Example.ORG".into(),
+            None,
+            None,
+        ))
+        .unwrap();
+
+        let by_email = match_contact_for_email(&db, "mueller@example.org", "Unbekannt").unwrap();
+        assert_eq!(by_email.id, contact.id);
+
+        let by_title = match_contact_for_email(&db, "other@example.org", "praxis dr. müller").unwrap();
+        assert_eq!(by_title.id, contact.id);
+
+        assert!(match_contact_for_email(&db, "nobody@example.org", "Niemand").is_none());
     }
 }

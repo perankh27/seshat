@@ -4220,6 +4220,93 @@ impl SeshatDb {
         Ok(id)
     }
 
+    /// Fast SQL lookup of an active object across all types having an active text fact
+    /// matching `value` (trimmed) for `predicate_id`.
+    pub fn find_entity_id_by_any_text_fact(
+        &self,
+        predicate_id: &str,
+        value: &str,
+    ) -> Result<Option<String>> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let id = self
+            .conn
+            .query_row(
+                "SELECT e.id
+                 FROM facts f
+                 JOIN entities e ON e.id = f.subject_id
+                 WHERE f.predicate_id = ?1
+                   AND f.retracted_at IS NULL
+                   AND e.archived = 0
+                   AND e.kind = 'object'
+                   AND trim(COALESCE(f.value_text, '')) = ?2
+                 ORDER BY f.observed_at DESC, f.recorded_at DESC
+                 LIMIT 1",
+                params![predicate_id, trimmed],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(id)
+    }
+
+    /// Fast SQL lookup of an active entity having an active text fact for `predicate_id`
+    /// containing `needle` (case-insensitive for ASCII). Returns `(id, title, icon)`.
+    pub fn find_entity_by_text_fact_contains(
+        &self,
+        predicate_id: &str,
+        needle: &str,
+    ) -> Result<Option<(String, String, String)>> {
+        let target = needle.trim().to_lowercase();
+        if target.is_empty() {
+            return Ok(None);
+        }
+        let found = self
+            .conn
+            .query_row(
+                "SELECT e.id, e.title, e.icon
+                 FROM facts f
+                 JOIN entities e ON e.id = f.subject_id
+                 WHERE f.predicate_id = ?1
+                   AND f.retracted_at IS NULL
+                   AND e.archived = 0
+                   AND instr(lower(COALESCE(f.value_text, '')), ?2) > 0
+                 ORDER BY e.updated_at DESC, f.observed_at DESC, f.recorded_at DESC
+                 LIMIT 1",
+                params![predicate_id, target],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(found)
+    }
+
+    /// Fast Unicode-aware case-insensitive title lookup across active entities.
+    /// Returns `(id, title, icon)` without loading entity details or types.
+    pub fn find_entity_by_title_ci(
+        &self,
+        title: &str,
+    ) -> Result<Option<(String, String, String)>> {
+        let target = title.trim().to_lowercase();
+        if target.is_empty() {
+            return Ok(None);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, icon
+             FROM entities
+             WHERE archived = 0
+             ORDER BY updated_at DESC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let row_title: String = row.get(1)?;
+            if row_title.trim().to_lowercase() == target {
+                return Ok(Some((row.get(0)?, row_title, row.get(2)?)));
+            }
+        }
+        Ok(None)
+    }
+
     /// Fast SQL lookup of any active object entity (across all types) having an active text fact
     /// for `predicate_id` matching `url` (trimmed, ignoring trailing `/`).
     pub fn find_entity_id_by_url_fact(
