@@ -2291,19 +2291,78 @@ fn collect_html_blocks(
             let mut has_block_child = false;
             for child in el.children().filter_map(ElementRef::wrap) {
                 let cname = child.value().name().to_lowercase();
-                if matches!(
-                    cname.as_str(),
-                    "p" | "div" | "section" | "article" | "main" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-                        | "ul" | "ol" | "blockquote" | "pre" | "table" | "figure" | "hr"
-                ) {
+                if is_html_block_tag(&cname) {
                     has_block_child = true;
                     break;
                 }
             }
             if has_block_child {
-                for child in el.children().filter_map(ElementRef::wrap) {
-                    collect_html_blocks(child, out, depth + 1, nodes_visited);
+                let mut pending_inlines: Vec<JsonValue> = Vec::new();
+                let flush_inlines = |pending: &mut Vec<JsonValue>, out: &mut Vec<JsonValue>| {
+                    if !pending.is_empty() {
+                        out.push(json!({ "type": "paragraph", "content": std::mem::take(pending) }));
+                    }
+                };
+                for child in el.children() {
+                    if *nodes_visited >= MAX_HTML_NODES_VISITED || out.len() >= 400 {
+                        break;
+                    }
+                    match child.value() {
+                        scraper::node::Node::Element(elem) => {
+                            let Some(child_el) = ElementRef::wrap(child) else {
+                                continue;
+                            };
+                            let cname = elem.name().to_lowercase();
+                            if matches!(
+                                cname.as_str(),
+                                "script"
+                                    | "style"
+                                    | "noscript"
+                                    | "svg"
+                                    | "iframe"
+                                    | "form"
+                                    | "nav"
+                                    | "footer"
+                                    | "button"
+                                    | "input"
+                                    | "template"
+                            ) {
+                                continue;
+                            }
+                            if is_html_block_tag(&cname) {
+                                flush_inlines(&mut pending_inlines, out);
+                                collect_html_blocks(child_el, out, depth + 1, nodes_visited);
+                            } else {
+                                collect_html_inlines_into(
+                                    child_el,
+                                    &[],
+                                    0,
+                                    nodes_visited,
+                                    &mut pending_inlines,
+                                );
+                            }
+                        }
+                        scraper::node::Node::Text(t) => {
+                            let collapsed = collapse_ws(t);
+                            if !collapsed.is_empty() {
+                                let prefix = if !pending_inlines.is_empty()
+                                    && t.starts_with(char::is_whitespace)
+                                {
+                                    " "
+                                } else {
+                                    ""
+                                };
+                                let suffix = if t.ends_with(char::is_whitespace) { " " } else { "" };
+                                pending_inlines.push(json!({
+                                    "type": "text",
+                                    "text": format!("{prefix}{collapsed}{suffix}")
+                                }));
+                            }
+                        }
+                        _ => {}
+                    }
                 }
+                flush_inlines(&mut pending_inlines, out);
             } else {
                 let inlines = collect_html_inlines(el, &[], 0, nodes_visited);
                 if !inlines.is_empty() {
@@ -2312,6 +2371,39 @@ fn collect_html_blocks(
             }
         }
     }
+}
+
+fn is_html_block_tag(name: &str) -> bool {
+    name.contains('-')
+        || matches!(
+            name,
+            "p" | "div"
+                | "section"
+                | "article"
+                | "main"
+                | "aside"
+                | "header"
+                | "details"
+                | "summary"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "ul"
+                | "ol"
+                | "li"
+                | "dl"
+                | "dt"
+                | "dd"
+                | "blockquote"
+                | "pre"
+                | "table"
+                | "figure"
+                | "figcaption"
+                | "hr"
+        )
 }
 
 fn collect_html_inlines(
@@ -2686,5 +2778,30 @@ mod tests {
         assert!(plain3.contains("Erweiterter Start ins UEFI booten"));
         // Previous F2 answer NOT duplicated!
         assert_eq!(plain3.matches("Halte direkt beim Einschalten F2 gedrückt").count(), 1);
+    }
+
+    #[test]
+    fn html_to_tiptap_blocks_preserves_paragraphs_and_lists_inside_custom_elements() {
+        let gemini_html = r#"
+        <response-container>
+          <message-content>
+            <structured-content-container>
+              <p>Für die Dosierung gilt folgender Richtwert.</p>
+              <ul>
+                <li><strong>Tagesmenge:</strong> 80 bis 120 ml</li>
+                <li><strong>Pro Mahlzeit:</strong> 20 bis 30 ml</li>
+              </ul>
+              <h3>Tipps zur Anwendung</h3>
+              <p>Gut schütteln und zimmerwarm füttern.</p>
+            </structured-content-container>
+          </message-content>
+        </response-container>
+        "#;
+        let blocks = html_to_tiptap_blocks(gemini_html);
+        let types: Vec<&str> = blocks
+            .iter()
+            .filter_map(|b| b.get("type").and_then(|t| t.as_str()))
+            .collect();
+        assert_eq!(types, vec!["paragraph", "bulletList", "heading", "paragraph"]);
     }
 }
