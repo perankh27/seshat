@@ -58,15 +58,13 @@ fn canonical_block_key(node: &JsonValue) -> String {
     serde_json::to_string(node).unwrap_or_default()
 }
 
-/// Computes the Longest Common Subsequence index pairs between two block slices.
-fn lcs_pairs(a: &[JsonValue], b: &[JsonValue]) -> Vec<(usize, usize)> {
-    let m = a.len();
-    let n = b.len();
+/// Computes the Longest Common Subsequence index pairs between two key slices.
+fn lcs_pairs_keys<T: Eq>(keys_a: &[T], keys_b: &[T]) -> Vec<(usize, usize)> {
+    let m = keys_a.len();
+    let n = keys_b.len();
     if m == 0 || n == 0 {
         return Vec::new();
     }
-    let keys_a: Vec<String> = a.iter().map(canonical_block_key).collect();
-    let keys_b: Vec<String> = b.iter().map(canonical_block_key).collect();
 
     // Guard against huge docs: match prefix/suffix first
     let mut prefix = 0usize;
@@ -121,6 +119,299 @@ fn lcs_pairs(a: &[JsonValue], b: &[JsonValue]) -> Vec<(usize, usize)> {
         pairs.push((m - 1 - s, n - 1 - s));
     }
     pairs
+}
+
+/// Computes the Longest Common Subsequence index pairs between two block slices.
+fn lcs_pairs(a: &[JsonValue], b: &[JsonValue]) -> Vec<(usize, usize)> {
+    let keys_a: Vec<String> = a.iter().map(canonical_block_key).collect();
+    let keys_b: Vec<String> = b.iter().map(canonical_block_key).collect();
+    lcs_pairs_keys(&keys_a, &keys_b)
+}
+
+/// Losslessly splits text into alternating whitespace and non-whitespace runs.
+/// Keeping non-whitespace runs atomic ensures numbers, times (e.g. `14:00`), and words
+/// are never spliced mid-token.
+fn tokenize_preserving_ws(text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut iter = text.char_indices().peekable();
+    while let Some((start, ch)) = iter.next() {
+        let is_ws = ch.is_whitespace();
+        let mut end = start + ch.len_utf8();
+        while let Some(&(next_idx, next_ch)) = iter.peek() {
+            if next_ch.is_whitespace() == is_ws {
+                end = next_idx + next_ch.len_utf8();
+                iter.next();
+            } else {
+                break;
+            }
+        }
+        tokens.push(&text[start..end]);
+    }
+    tokens
+}
+
+/// Conservative 3-way word-level text merge.
+/// Returns `Some(merged)` only when both edits affect disjoint spans separated by at least
+/// one unchanged non-whitespace token. Any overlapping edit or colliding insertion returns `None`
+/// so the caller falls back cleanly to an explicit `(⚡ Konflikt: …)` marker.
+fn try_merge_plain_text_3way(base: &str, left: &str, right: &str) -> Option<String> {
+    if left == right {
+        return Some(left.to_string());
+    }
+    if left == base {
+        return Some(right.to_string());
+    }
+    if right == base {
+        return Some(left.to_string());
+    }
+    if base.is_empty() || left.is_empty() || right.is_empty() {
+        return None;
+    }
+
+    let b = tokenize_preserving_ws(base);
+    let l = tokenize_preserving_ws(left);
+    let r = tokenize_preserving_ws(right);
+
+    if b.len() > 4000 || l.len() > 4000 || r.len() > 4000 {
+        return None;
+    }
+
+    let pairs_l = lcs_pairs_keys(&b, &l);
+    let pairs_r = lcs_pairs_keys(&b, &r);
+
+    let mut base_to_l = vec![None; b.len()];
+    for (bi, li) in pairs_l {
+        base_to_l[bi] = Some(li);
+    }
+    let mut base_to_r = vec![None; b.len()];
+    for (bi, ri) in pairs_r {
+        base_to_r[bi] = Some(ri);
+    }
+
+    // Require at least one unchanged non-whitespace anchor token shared across all three versions
+    let has_shared_word_anchor = (0..b.len()).any(|i| {
+        base_to_l[i].is_some() && base_to_r[i].is_some() && !b[i].chars().all(char::is_whitespace)
+    });
+    if !has_shared_word_anchor {
+        return None;
+    }
+
+    let merge_insertion = |out: &mut String, ins_l: &[&str], ins_r: &[&str]| -> bool {
+        if ins_l == ins_r || ins_r.is_empty() {
+            for tok in ins_l {
+                out.push_str(tok);
+            }
+            true
+        } else if ins_l.is_empty() {
+            for tok in ins_r {
+                out.push_str(tok);
+            }
+            true
+        } else {
+            false
+        }
+    };
+
+    let mut out = String::with_capacity(left.len().max(right.len()) + 32);
+    let mut cur_b = 0usize;
+    let mut cur_l = 0usize;
+    let mut cur_r = 0usize;
+
+    while cur_b < b.len() {
+        match (base_to_l[cur_b], base_to_r[cur_b]) {
+            (Some(li), Some(ri)) => {
+                if !merge_insertion(&mut out, &l[cur_l..li], &r[cur_r..ri]) {
+                    return None;
+                }
+                out.push_str(b[cur_b]);
+                cur_b += 1;
+                cur_l = li + 1;
+                cur_r = ri + 1;
+            }
+            (Some(li), None) => {
+                // Left kept this span unchanged; Right edited or deleted it.
+                let mut end_b = cur_b + 1;
+                while end_b < b.len()
+                    && base_to_l[end_b] == Some(li + (end_b - cur_b))
+                    && base_to_r[end_b].is_none()
+                {
+                    end_b += 1;
+                }
+                let end_l = li + (end_b - cur_b);
+                if end_b == b.len() {
+                    if cur_l < li {
+                        return None;
+                    }
+                    for tok in &r[cur_r..] {
+                        out.push_str(tok);
+                    }
+                    cur_b = end_b;
+                    cur_l = end_l;
+                    cur_r = r.len();
+                } else if let Some(next_r) = base_to_r[end_b] {
+                    if cur_l < li {
+                        return None;
+                    }
+                    for tok in &r[cur_r..next_r] {
+                        out.push_str(tok);
+                    }
+                    cur_b = end_b;
+                    cur_l = end_l;
+                    cur_r = next_r;
+                } else {
+                    return None;
+                }
+            }
+            (None, Some(ri)) => {
+                // Right kept this span unchanged; Left edited or deleted it.
+                let mut end_b = cur_b + 1;
+                while end_b < b.len()
+                    && base_to_r[end_b] == Some(ri + (end_b - cur_b))
+                    && base_to_l[end_b].is_none()
+                {
+                    end_b += 1;
+                }
+                let end_r = ri + (end_b - cur_b);
+                if end_b == b.len() {
+                    if cur_r < ri {
+                        return None;
+                    }
+                    for tok in &l[cur_l..] {
+                        out.push_str(tok);
+                    }
+                    cur_b = end_b;
+                    cur_l = l.len();
+                    cur_r = end_r;
+                } else if let Some(next_l) = base_to_l[end_b] {
+                    if cur_r < ri {
+                        return None;
+                    }
+                    for tok in &l[cur_l..next_l] {
+                        out.push_str(tok);
+                    }
+                    cur_b = end_b;
+                    cur_l = next_l;
+                    cur_r = end_r;
+                } else {
+                    return None;
+                }
+            }
+            (None, None) => {
+                return None;
+            }
+        }
+    }
+
+    if cur_l < l.len() || cur_r < r.len() {
+        if !merge_insertion(&mut out, &l[cur_l..], &r[cur_r..]) {
+            return None;
+        }
+    }
+
+    Some(out)
+}
+
+fn extract_plain_inline_text(block: &JsonValue) -> Option<String> {
+    if !is_inline_text_block(block) {
+        return None;
+    }
+    let content = match block.get("content") {
+        None => return Some(String::new()),
+        Some(v) => v.as_array()?,
+    };
+    let mut text = String::new();
+    for node in content {
+        if node.get("type").and_then(|v| v.as_str()) != Some("text") {
+            return None;
+        }
+        if let Some(marks) = node.get("marks").and_then(|m| m.as_array()) {
+            if !marks.is_empty() {
+                return None;
+            }
+        }
+        text.push_str(node.get("text").and_then(|t| t.as_str())?);
+    }
+    Some(text)
+}
+
+fn with_plain_inline_text(template: &JsonValue, text: String) -> JsonValue {
+    let mut cloned = template.clone();
+    if let Some(obj) = cloned.as_object_mut() {
+        if text.is_empty() {
+            obj.remove("content");
+        } else {
+            obj.insert(
+                "content".into(),
+                json!([{ "type": "text", "text": text }]),
+            );
+        }
+    }
+    cloned
+}
+
+/// Attempts a lossless word-level 3-way merge for plain `paragraph`, `heading`,
+/// `taskItem`, or `listItem` blocks without marks or custom inline nodes.
+fn try_merge_text_block_3way(
+    base: &JsonValue,
+    left: &JsonValue,
+    right: &JsonValue,
+) -> Option<JsonValue> {
+    let ty = base.get("type").and_then(|v| v.as_str())?;
+    if left.get("type").and_then(|v| v.as_str()) != Some(ty)
+        || right.get("type").and_then(|v| v.as_str()) != Some(ty)
+    {
+        return None;
+    }
+
+    if is_inline_text_block(base) {
+        if base.get("attrs") != left.get("attrs") || base.get("attrs") != right.get("attrs") {
+            return None;
+        }
+        let bt = extract_plain_inline_text(base)?;
+        let lt = extract_plain_inline_text(left)?;
+        let rt = extract_plain_inline_text(right)?;
+        let merged = try_merge_plain_text_3way(&bt, &lt, &rt)?;
+        return Some(with_plain_inline_text(left, merged));
+    }
+
+    if matches!(ty, "taskItem" | "listItem") {
+        let b_children = base.get("content")?.as_array()?;
+        let l_children = left.get("content")?.as_array()?;
+        let r_children = right.get("content")?.as_array()?;
+        if b_children.len() != 1 || l_children.len() != 1 || r_children.len() != 1 {
+            return None;
+        }
+        let bt = extract_plain_inline_text(&b_children[0])?;
+        let lt = extract_plain_inline_text(&l_children[0])?;
+        let rt = extract_plain_inline_text(&r_children[0])?;
+        let merged_text = try_merge_plain_text_3way(&bt, &lt, &rt)?;
+
+        let mut merged_item = left.clone();
+        if ty == "taskItem" {
+            let b_chk = base.pointer("/attrs/checked").and_then(|v| v.as_bool()).unwrap_or(false);
+            let l_chk = left.pointer("/attrs/checked").and_then(|v| v.as_bool()).unwrap_or(false);
+            let r_chk = right.pointer("/attrs/checked").and_then(|v| v.as_bool()).unwrap_or(false);
+            let merged_chk = if l_chk == b_chk {
+                r_chk
+            } else if r_chk == b_chk {
+                l_chk
+            } else {
+                l_chk || r_chk
+            };
+            if let Some(amap) = merged_item
+                .as_object_mut()
+                .and_then(|o| o.entry("attrs").or_insert_with(|| json!({})).as_object_mut())
+            {
+                amap.insert("checked".into(), JsonValue::Bool(merged_chk));
+            }
+        }
+        if let Some(children) = merged_item.get_mut("content").and_then(|c| c.as_array_mut()) {
+            children[0] = with_plain_inline_text(&l_children[0], merged_text);
+        }
+        return Some(merged_item);
+    }
+
+    None
 }
 
 fn is_list_container(node: &JsonValue) -> bool {
@@ -323,6 +614,12 @@ fn resolve_conflict_segment(
         return sub_conflicts;
     }
     if seg_l.len() == 1 && seg_r.len() == 1 {
+        if seg_b.len() == 1 {
+            if let Some(merged_block) = try_merge_text_block_3way(&seg_b[0], &seg_l[0], &seg_r[0]) {
+                out.push(merged_block);
+                return 0;
+            }
+        }
         let resolved = build_block_conflict(&seg_l[0], &seg_r[0]);
         let text_l = extract_doc_text(&seg_l[0]);
         let text_r = extract_doc_text(&seg_r[0]);
@@ -709,5 +1006,115 @@ mod tests {
         assert_eq!(merged.conflict_count, 1);
         let text = extract_doc_text(&merged.doc_json);
         assert!(text.contains("Wichtig ergänzt (⚡ Konflikt: auf anderem Gerät gelöscht)"));
+    }
+
+    #[test]
+    fn merges_disjoint_word_edits_inside_same_paragraph_cleanly() {
+        let base = doc(vec![p("Heute einkaufen und später spazieren gehen")]);
+        let left = doc(vec![p("Heute früh einkaufen und später spazieren gehen")]);
+        let right = doc(vec![p("Heute einkaufen und später lange spazieren gehen")]);
+
+        let merged = merge_tiptap_docs(&base, &left, &right);
+        assert_eq!(merged.conflict_count, 0);
+        assert_eq!(
+            extract_doc_text(&merged.doc_json),
+            "Heute früh einkaufen und später lange spazieren gehen"
+        );
+    }
+
+    #[test]
+    fn merges_disjoint_replacements_and_deletions_inside_same_paragraph() {
+        let base = doc(vec![p("Morgens ganz früh Kaffee getrunken, abends gekocht.")]);
+        let left = doc(vec![p("Morgens früh Espresso getrunken, abends gekocht.")]);
+        let right = doc(vec![p("Morgens ganz früh Kaffee getrunken, abends Pizza gekocht.")]);
+
+        let merged = merge_tiptap_docs(&base, &left, &right);
+        assert_eq!(merged.conflict_count, 0);
+        assert_eq!(
+            extract_doc_text(&merged.doc_json),
+            "Morgens früh Espresso getrunken, abends Pizza gekocht."
+        );
+    }
+
+    #[test]
+    fn merges_disjoint_edit_and_checkbox_in_same_task_item() {
+        let base = doc(vec![json!({
+            "type": "taskList",
+            "content": [task_item("Einkaufen Milch und Käse", false)]
+        })]);
+        let left = doc(vec![json!({
+            "type": "taskList",
+            "content": [task_item("Einkaufen Bio-Milch und Käse", true)]
+        })]);
+        let right = doc(vec![json!({
+            "type": "taskList",
+            "content": [task_item("Einkaufen Milch und Ziegenkäse", false)]
+        })]);
+
+        let merged = merge_tiptap_docs(&base, &left, &right);
+        assert_eq!(merged.conflict_count, 0);
+        let item = &merged.doc_json["content"][0]["content"][0];
+        assert_eq!(item["attrs"]["checked"], true);
+        assert_eq!(
+            extract_doc_text(item),
+            "Einkaufen Bio-Milch und Ziegenkäse"
+        );
+    }
+
+    #[test]
+    fn keeps_conflict_marker_for_overlapping_word_or_number_edits() {
+        let base = doc(vec![p("Termin um 14:00 Uhr im Büro")]);
+        let left = doc(vec![p("Termin um 15:00 Uhr im Büro")]);
+        let right = doc(vec![p("Termin um 16:30 Uhr im Büro")]);
+
+        let merged = merge_tiptap_docs(&base, &left, &right);
+        assert_eq!(merged.conflict_count, 1);
+        let text = extract_doc_text(&merged.doc_json);
+        assert!(text.contains("Termin um 15:00 Uhr im Büro (⚡ Konflikt: Termin um 16:30 Uhr im Büro)"));
+    }
+
+    #[test]
+    fn merges_prepend_and_append_around_shared_anchor() {
+        let base = doc(vec![p("Besprechung")]);
+        let left = doc(vec![p("Wichtige Besprechung")]);
+        let right = doc(vec![p("Besprechung morgen")]);
+
+        let merged = merge_tiptap_docs(&base, &left, &right);
+        assert_eq!(merged.conflict_count, 0);
+        assert_eq!(
+            extract_doc_text(&merged.doc_json),
+            "Wichtige Besprechung morgen"
+        );
+    }
+
+    #[test]
+    fn falls_back_to_block_conflict_when_inline_marks_present() {
+        let base = doc(vec![json!({
+            "type": "paragraph",
+            "content": [
+                { "type": "text", "text": "Heute " },
+                { "type": "text", "marks": [{ "type": "bold" }], "text": "wichtig" },
+                { "type": "text", "text": " und ruhig" }
+            ]
+        })]);
+        let left = doc(vec![json!({
+            "type": "paragraph",
+            "content": [
+                { "type": "text", "text": "Heute früh " },
+                { "type": "text", "marks": [{ "type": "bold" }], "text": "wichtig" },
+                { "type": "text", "text": " und ruhig" }
+            ]
+        })]);
+        let right = doc(vec![json!({
+            "type": "paragraph",
+            "content": [
+                { "type": "text", "text": "Heute " },
+                { "type": "text", "marks": [{ "type": "bold" }], "text": "wichtig" },
+                { "type": "text", "text": " und sehr ruhig" }
+            ]
+        })]);
+
+        let merged = merge_tiptap_docs(&base, &left, &right);
+        assert_eq!(merged.conflict_count, 1);
     }
 }
