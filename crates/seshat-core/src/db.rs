@@ -693,11 +693,16 @@ impl SeshatDb {
                 .iter()
                 .map(|p| (p.id.as_str(), p.slug.as_str()))
                 .collect();
+            let computed_pred_ids: HashSet<&str> =
+                computed_preds.iter().map(|p| p.id.as_str()).collect();
 
             for (entity_id, _, _, _, _, _) in &raw_rows {
                 let row_vals = values_by_entity.entry(entity_id.clone()).or_default();
                 let mut ctx = FormulaContext::new(today_date);
                 for (pid, tv) in row_vals.iter() {
+                    if computed_pred_ids.contains(pid.as_str()) {
+                        continue;
+                    }
                     if let Some(slug) = slug_by_pred_id.get(pid.as_str()) {
                         ctx.insert(
                             slug,
@@ -709,13 +714,16 @@ impl SeshatDb {
                         );
                     }
                 }
+                let mut computed_done: HashSet<String> = HashSet::new();
                 for _pass in 0..2 {
                     let mut changed = false;
                     for pred in &computed_preds {
-                        if row_vals.contains_key(&pred.id) {
+                        if computed_done.contains(&pred.id) {
                             continue;
                         }
-                        let Some(formula) = pred.formula.as_deref().map(str::trim).filter(|f| !f.is_empty()) else {
+                        let Some(formula) =
+                            pred.formula.as_deref().map(str::trim).filter(|f| !f.is_empty())
+                        else {
                             continue;
                         };
                         if let Some(val) = evaluate_formula(formula, &ctx) {
@@ -741,6 +749,7 @@ impl SeshatDb {
                                     observed_at: now_rfc3339.clone(),
                                 },
                             );
+                            computed_done.insert(pred.id.clone());
                             changed = true;
                         }
                     }
@@ -2178,7 +2187,7 @@ impl SeshatDb {
         let now_rfc3339 = Utc::now().to_rfc3339();
         let mut properties = Vec::new();
         let mut formula_ctx = FormulaContext::new(today_date);
-        let mut computed_candidates: Vec<(PredicateDef, bool)> = Vec::new();
+        let mut computed_candidates: Vec<(PredicateDef, bool, Vec<Fact>)> = Vec::new();
 
         for pred in &all_predicates {
             let is_computed = pred
@@ -2193,10 +2202,12 @@ impl SeshatDb {
                 .any(|tid| type_ids.contains(tid));
 
             if is_computed {
-                // Include if default for one of the entity's types, or if it's the built-in Age predicate
-                // and the entity has a birthday fact (checked after ctx is populated).
-                if is_default_for_type || pred.id == AGE_PREDICATE_ID {
-                    computed_candidates.push((pred.clone(), is_default_for_type));
+                // Include if default for one of the entity's types, if legacy stored facts exist
+                // (so converting an existing property to a formula never hides stored values),
+                // or if it's the built-in Age predicate.
+                let stored_facts = facts_by_pred.remove(&pred.id).unwrap_or_default();
+                if is_default_for_type || !stored_facts.is_empty() || pred.id == AGE_PREDICATE_ID {
+                    computed_candidates.push((pred.clone(), is_default_for_type, stored_facts));
                 }
                 continue;
             }
@@ -2223,7 +2234,7 @@ impl SeshatDb {
             let mut computed_facts: HashMap<String, Fact> = HashMap::new();
             for _pass in 0..2 {
                 let mut changed = false;
-                for (pred, _) in &computed_candidates {
+                for (pred, _, _) in &computed_candidates {
                     if computed_facts.contains_key(&pred.id) {
                         continue;
                     }
@@ -2266,7 +2277,7 @@ impl SeshatDb {
                 }
             }
 
-            for (pred, is_default_for_type) in computed_candidates {
+            for (pred, is_default_for_type, stored_facts) in computed_candidates {
                 if let Some(synth) = computed_facts.remove(&pred.id) {
                     properties.push(PropertySummary {
                         predicate: pred,
@@ -2283,6 +2294,9 @@ impl SeshatDb {
                         daily_buckets: Vec::new(),
                         recent_facts: Vec::new(),
                     });
+                } else if !stored_facts.is_empty() {
+                    // Fallback to stored legacy facts when formula source property is missing
+                    properties.push(build_property_summary(pred, stored_facts, &today_local));
                 } else if is_default_for_type {
                     properties.push(PropertySummary {
                         predicate: pred,
@@ -7743,5 +7757,213 @@ mod tests {
             dev_b.get_predicate(loser_id).unwrap().slug,
             dev_c.get_predicate(loser_id).unwrap().slug
         );
+    }
+
+    #[test]
+    fn computed_property_falls_back_to_stored_fact_and_supports_coalesce() {
+        let db = SeshatDb::open_in_memory().unwrap();
+        let item_type = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Type,
+                title: "Beleg".into(),
+                icon: Some("🧾".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+        let datum_pred = db
+            .create_predicate(CreatePredicateInput {
+                title: "Datum".into(),
+                slug: None,
+                icon: Some("📅".into()),
+                color: None,
+                value_type: ValueType::Date,
+                temporal_mode: TemporalMode::Fixed,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: Some(vec![item_type.id.clone()]),
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
+            })
+            .unwrap();
+        let kauf_pred = db
+            .create_predicate(CreatePredicateInput {
+                title: "Kaufdatum".into(),
+                slug: None,
+                icon: Some("🛒".into()),
+                color: None,
+                value_type: ValueType::Date,
+                temporal_mode: TemporalMode::Fixed,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: Some(vec![item_type.id.clone()]),
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
+            })
+            .unwrap();
+        let jahr_pred = db
+            .create_predicate(CreatePredicateInput {
+                title: "Jahr".into(),
+                slug: None,
+                icon: Some("🗓️".into()),
+                color: None,
+                value_type: ValueType::Text,
+                temporal_mode: TemporalMode::Snapshot,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: Some(vec![item_type.id.clone()]),
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
+            })
+            .unwrap();
+
+        // 1) Legacy object: stored Jahr="2024", NO Datum/Kaufdatum
+        let legacy = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Altbeleg".into(),
+                icon: None,
+                color: None,
+                type_ids: Some(vec![item_type.id.clone()]),
+                doc_json: None,
+            })
+            .unwrap();
+        db.record_fact(RecordFactInput {
+            subject_id: legacy.id.clone(),
+            predicate_id: jahr_pred.id.clone(),
+            value_number: None,
+            value_text: Some("2024".into()),
+            value_bool: None,
+            value_entity_id: None,
+            observed_at: None,
+            note: None,
+            meta_json: None,
+            supersedes_fact_id: None,
+        })
+        .unwrap();
+
+        // 2) Object with stale stored Jahr="2024" AND fresh Datum="2026-05-10"
+        let with_datum = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Neubeleg".into(),
+                icon: None,
+                color: None,
+                type_ids: Some(vec![item_type.id.clone()]),
+                doc_json: None,
+            })
+            .unwrap();
+        db.record_fact(RecordFactInput {
+            subject_id: with_datum.id.clone(),
+            predicate_id: jahr_pred.id.clone(),
+            value_number: None,
+            value_text: Some("2024".into()),
+            value_bool: None,
+            value_entity_id: None,
+            observed_at: None,
+            note: None,
+            meta_json: None,
+            supersedes_fact_id: None,
+        })
+        .unwrap();
+        db.record_fact(RecordFactInput {
+            subject_id: with_datum.id.clone(),
+            predicate_id: datum_pred.id.clone(),
+            value_number: None,
+            value_text: Some("2026-05-10".into()),
+            value_bool: None,
+            value_entity_id: None,
+            observed_at: None,
+            note: None,
+            meta_json: None,
+            supersedes_fact_id: None,
+        })
+        .unwrap();
+
+        // 3) Object with Kaufdatum="2025-11-02" only (tests coalesce)
+        let with_kauf = db
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Einkauf".into(),
+                icon: None,
+                color: None,
+                type_ids: Some(vec![item_type.id.clone()]),
+                doc_json: None,
+            })
+            .unwrap();
+        db.record_fact(RecordFactInput {
+            subject_id: with_kauf.id.clone(),
+            predicate_id: kauf_pred.id.clone(),
+            value_number: None,
+            value_text: Some("2025-11-02".into()),
+            value_bool: None,
+            value_entity_id: None,
+            observed_at: None,
+            note: None,
+            meta_json: None,
+            supersedes_fact_id: None,
+        })
+        .unwrap();
+
+        // Convert Jahr into a coalesce formula
+        db.update_predicate(UpdatePredicateInput {
+            id: jahr_pred.id.clone(),
+            title: None,
+            slug: None,
+            icon: None,
+            color: None,
+            archived: None,
+            value_type: None,
+            temporal_mode: None,
+            unit: None,
+            default_for_type_id: None,
+            default_for_type_ids: None,
+            target_type_id: None,
+            target_type_ids: None,
+            formula: Some("year(coalesce(datum, kaufdatum))".into()),
+            inverse_label: None,
+            cardinality: None,
+            show_as_tab: None,
+        })
+        .unwrap();
+
+        let get_detail_jahr = |eid: &str| {
+            db.get_entity_detail(eid)
+                .unwrap()
+                .properties
+                .into_iter()
+                .find(|p| p.predicate.id == jahr_pred.id)
+                .and_then(|p| p.latest_fact)
+                .and_then(|f| f.value_text)
+        };
+        assert_eq!(get_detail_jahr(&legacy.id).as_deref(), Some("2024"));
+        assert_eq!(get_detail_jahr(&with_datum.id).as_deref(), Some("2026"));
+        assert_eq!(get_detail_jahr(&with_kauf.id).as_deref(), Some("2025"));
+
+        // Verify TypeDatabaseView agrees on all 3 objects
+        let view = db.get_type_database_view(&item_type.id).unwrap();
+        let get_table_jahr = |eid: &str| {
+            view.rows
+                .iter()
+                .find(|r| r.entity_id == eid)
+                .and_then(|r| r.values.get(&jahr_pred.id))
+                .and_then(|v| v.value_text.as_deref())
+        };
+        assert_eq!(get_table_jahr(&legacy.id), Some("2024"));
+        assert_eq!(get_table_jahr(&with_datum.id), Some("2026"));
+        assert_eq!(get_table_jahr(&with_kauf.id), Some("2025"));
     }
 }

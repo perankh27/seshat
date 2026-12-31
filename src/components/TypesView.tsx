@@ -28,6 +28,7 @@ import {
   saveCachedWorkspaceModel,
   WORKSPACE_MODEL_CHANGED_EVENT,
 } from "../utils/workspaceModel";
+import { analyzeFormulaDependenciesForType } from "../utils/formulaDeps";
 import { EmojiPicker } from "./EmojiPicker";
 import { ModalDialog } from "./ModalDialog";
 import { PredicateDialog } from "./PredicateDialog";
@@ -136,6 +137,100 @@ export function TypesView({
   const [predTargetTypeId, setPredTargetTypeId] = useState<string>("");
   const [predInitialValueType, setPredInitialValueType] = useState<"number" | "entity_ref" | undefined>(undefined);
   const [assigningTypeId, setAssigningTypeId] = useState<string | null>(null);
+  const [depNotice, setDepNotice] = useState<{
+    typeId: string;
+    kind: "info" | "warn";
+    message: string;
+    choicePreds?: PredicateDef[];
+  } | null>(null);
+
+  const assignPredicateToTypeWithDeps = async (pred: PredicateDef, typeId: string) => {
+    const nextIds = Array.from(new Set([...getPredTypeIds(pred), typeId]));
+    await onUpdatePredicate({ id: pred.id, defaultForTypeIds: nextIds });
+
+    if (!pred.formula?.trim()) {
+      setDepNotice((prev) => (prev && prev.typeId === typeId ? null : prev));
+      return;
+    }
+
+    const analysis = analyzeFormulaDependenciesForType(
+      pred.formula,
+      typeId,
+      predicates,
+      pred.id,
+    );
+    const autoAdded: PredicateDef[] = [];
+    for (const srcPred of analysis.autoAddPredicates) {
+      const srcNextIds = Array.from(new Set([...getPredTypeIds(srcPred), typeId]));
+      await onUpdatePredicate({ id: srcPred.id, defaultForTypeIds: srcNextIds });
+      autoAdded.push(srcPred);
+    }
+
+    const choiceCandidates: PredicateDef[] = [];
+    for (const grp of analysis.choiceGroups) {
+      for (const c of grp.candidates) {
+        if (!choiceCandidates.some((x) => x.id === c.id)) {
+          choiceCandidates.push(c);
+        }
+      }
+    }
+
+    if (autoAdded.length > 0 || choiceCandidates.length > 0) {
+      const parts: string[] = [];
+      if (autoAdded.length > 0) {
+        const names = autoAdded.map((p) => `${p.icon} ${p.title}`).join(", ");
+        parts.push(
+          tx(
+            `„${pred.title}“ (ƒx) benötigt ${names} — automatisch mit hinzugefügt.`,
+            `"${pred.title}" (ƒx) requires ${names} — added automatically.`,
+          ),
+        );
+      }
+      if (choiceCandidates.length > 0) {
+        parts.push(
+          tx(
+            `„${pred.title}“ (ƒx) nutzt eine dieser Quell-Eigenschaften — wähle eine zum Hinzufügen:`,
+            `"${pred.title}" (ƒx) uses one of these source properties — pick one to add:`,
+          ),
+        );
+      }
+      setDepNotice({
+        typeId,
+        kind: choiceCandidates.length > 0 ? "warn" : "info",
+        message: parts.join(" "),
+        choicePreds: choiceCandidates.length > 0 ? choiceCandidates : undefined,
+      });
+    }
+  };
+
+  const unlinkPredicateFromType = async (pred: PredicateDef, typeId: string) => {
+    const nextIds = getPredTypeIds(pred).filter((id) => id !== typeId);
+    await onUpdatePredicate({ id: pred.id, defaultForTypeIds: nextIds });
+
+    // Warn gently if another computed predicate still assigned to this type now misses its source
+    const simulated = predicates.map((item) =>
+      item.id === pred.id ? { ...item, defaultForTypeIds: nextIds, defaultForTypeId: nextIds[0] ?? null } : item,
+    );
+    const affected = simulated.filter(
+      (item) =>
+        item.id !== pred.id &&
+        Boolean(item.formula?.trim()) &&
+        getPredTypeIds(item).includes(typeId) &&
+        analyzeFormulaDependenciesForType(item.formula, typeId, simulated, item.id).missingGroups.length > 0,
+    );
+    if (affected.length > 0) {
+      const names = affected.map((p) => `${p.icon} ${p.title}`).join(", ");
+      setDepNotice({
+        typeId,
+        kind: "warn",
+        message: tx(
+          `Hinweis: ${names} (ƒx) verwendet „${pred.title}“ als Quell-Eigenschaft.`,
+          `Note: ${names} (ƒx) uses "${pred.title}" as a source property.`,
+        ),
+        choicePreds: [pred],
+      });
+    }
+  };
 
   // Per-Type Document Template Editor (stored in the Type entity's own docJson)
   const [templateType, setTemplateType] = useState<EntityRefBadge | null>(null);
@@ -568,10 +663,7 @@ export function TypesView({
                             type="button"
                             className="pill-editable-remove"
                             onClick={() => {
-                              const nextIds = getPredTypeIds(p).filter(
-                                (id) => id !== editingType.id,
-                              );
-                              onUpdatePredicate({ id: p.id, defaultForTypeIds: nextIds });
+                              unlinkPredicateFromType(p, editingType.id);
                             }}
                             title={tx(
                               `„${p.title}“ von ${editingType.title} lösen`,
@@ -586,6 +678,39 @@ export function TypesView({
                     </div>
                   )}
 
+                  {depNotice && depNotice.typeId === editingType.id && (
+                    <div className="formula-dep-notice" data-kind={depNotice.kind}>
+                      <div className="formula-dep-notice-row">
+                        <span>{depNotice.message}</span>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          onClick={() => setDepNotice(null)}
+                          aria-label={tx("Hinweis schließen", "Dismiss notice")}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                      {depNotice.choicePreds && depNotice.choicePreds.length > 0 && (
+                        <div className="formula-dep-actions" style={{ marginBlockStart: "0.35rem" }}>
+                          {depNotice.choicePreds.map((cand) => (
+                            <button
+                              key={cand.id}
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={async () => {
+                                await assignPredicateToTypeWithDeps(cand, editingType.id);
+                                setDepNotice(null);
+                              }}
+                            >
+                              + {cand.icon} {cand.title}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {editAssignablePreds.length > 0 && (
                     <select
                       className="select"
@@ -597,10 +722,7 @@ export function TypesView({
                         if (!predId) return;
                         const pred = predicates.find((p) => p.id === predId);
                         if (!pred) return;
-                        const nextIds = Array.from(
-                          new Set([...getPredTypeIds(pred), editingType.id]),
-                        );
-                        await onUpdatePredicate({ id: predId, defaultForTypeIds: nextIds });
+                        await assignPredicateToTypeWithDeps(pred, editingType.id);
                       }}
                     >
                       <option value="">
@@ -609,6 +731,7 @@ export function TypesView({
                       {editAssignablePreds.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.icon} {p.title}
+                          {p.formula?.trim() ? " (ƒx)" : ""}
                         </option>
                       ))}
                     </select>
@@ -1266,9 +1389,8 @@ export function TypesView({
                           if (!predId) return;
                           const pred = predicates.find((p) => p.id === predId);
                           if (!pred) return;
-                          const nextIds = Array.from(new Set([...predTypeIds(pred), t.id]));
                           setAssigningTypeId(null);
-                          await onUpdatePredicate({ id: predId, defaultForTypeIds: nextIds });
+                          await assignPredicateToTypeWithDeps(pred, t.id);
                         }}
                       >
                         <option value="">
@@ -1279,6 +1401,7 @@ export function TypesView({
                           return (
                             <option key={p.id} value={p.id}>
                               {p.icon} {p.title}
+                              {p.formula?.trim() ? " (ƒx)" : ""}
                               {curTypes.length > 0
                                 ? ` (${tx("auch bei", "also on")}: ${curTypes.map((c) => c.title).join(", ")})`
                                 : ""}
@@ -1294,6 +1417,39 @@ export function TypesView({
                       >
                         <X size={14} />
                       </button>
+                    </div>
+                  )}
+
+                  {depNotice && depNotice.typeId === t.id && !editingType && (
+                    <div className="formula-dep-notice" data-kind={depNotice.kind}>
+                      <div className="formula-dep-notice-row">
+                        <span>{depNotice.message}</span>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          onClick={() => setDepNotice(null)}
+                          aria-label={tx("Hinweis schließen", "Dismiss notice")}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                      {depNotice.choicePreds && depNotice.choicePreds.length > 0 && (
+                        <div className="formula-dep-actions" style={{ marginBlockStart: "0.35rem" }}>
+                          {depNotice.choicePreds.map((cand) => (
+                            <button
+                              key={cand.id}
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={async () => {
+                                await assignPredicateToTypeWithDeps(cand, t.id);
+                                setDepNotice(null);
+                              }}
+                            >
+                              + {cand.icon} {cand.title}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1334,8 +1490,7 @@ export function TypesView({
                             type="button"
                             className="pill-editable-remove"
                             onClick={() => {
-                              const nextIds = predTypeIds(p).filter((id) => id !== t.id);
-                              onUpdatePredicate({ id: p.id, defaultForTypeIds: nextIds });
+                              unlinkPredicateFromType(p, t.id);
                             }}
                             title={tx(
                               `„${p.title}“ von ${t.title} lösen (Werte & andere Typen bleiben erhalten)`,

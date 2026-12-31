@@ -580,6 +580,26 @@ impl Parser {
     }
 }
 
+fn validate_date_slug_arg(expr: &Expr, fn_name: &str) -> Result<(), String> {
+    match expr {
+        Expr::Ident(_) => Ok(()),
+        Expr::Call { name, args } if name == "coalesce" => {
+            if args.len() < 2 {
+                return Err(
+                    "Funktion coalesce(a, b, ...) erwartet mindestens 2 Argumente.".to_string(),
+                );
+            }
+            for a in args {
+                validate_date_slug_arg(a, fn_name)?;
+            }
+            Ok(())
+        }
+        _ => Err(format!(
+            "Funktion {fn_name}(...) erwartet einen Eigenschafts-Slug oder coalesce(slug1, slug2, ...), z. B. {fn_name}(datum) oder {fn_name}(coalesce(datum, kaufdatum))."
+        )),
+    }
+}
+
 fn validate_ast(expr: &Expr) -> Result<(), String> {
     match expr {
         Expr::Number(_) | Expr::Ident(_) => Ok(()),
@@ -592,10 +612,24 @@ fn validate_ast(expr: &Expr) -> Result<(), String> {
             match name.as_str() {
                 "age" | "age_text" | "days_until_anniversary" | "days_since" | "days_until"
                 | "months_since" | "year" | "month" | "month_name" => {
-                    if args.len() != 1 || !matches!(args[0], Expr::Ident(_)) {
+                    if args.is_empty() {
                         return Err(format!(
-                            "Funktion {name}(...) erwartet genau einen Eigenschafts-Slug, z. B. {name}(geburtsdatum)."
+                            "Funktion {name}(...) erwartet mindestens einen Eigenschafts-Slug, z. B. {name}(datum)."
                         ));
+                    }
+                    for a in args {
+                        validate_date_slug_arg(a, name)?;
+                    }
+                }
+                "coalesce" => {
+                    if args.len() < 2 {
+                        return Err(
+                            "Funktion coalesce(a, b, ...) erwartet mindestens 2 Argumente."
+                                .to_string(),
+                        );
+                    }
+                    for a in args {
+                        validate_ast(a)?;
                     }
                 }
                 "abs" | "floor" | "ceil" => {
@@ -627,7 +661,7 @@ fn validate_ast(expr: &Expr) -> Result<(), String> {
                 }
                 unknown => {
                     return Err(format!(
-                        "Unbekannte Funktion „{unknown}“. Erlaubt: age, age_text, days_until_anniversary, days_since, days_until, months_since, year, month, month_name, round, abs, floor, ceil, min, max."
+                        "Unbekannte Funktion „{unknown}“. Erlaubt: age, age_text, days_until_anniversary, days_since, days_until, months_since, year, month, month_name, coalesce, round, abs, floor, ceil, min, max."
                     ));
                 }
             }
@@ -731,26 +765,15 @@ fn lookup_part_as_number(part: &str, ctx: &FormulaContext) -> Option<f64> {
 fn eval_call(name: &str, args: &[Expr], ctx: &FormulaContext) -> Option<FormulaValue> {
     match name {
         "age" => {
-            let slug = extract_ident_arg(args)?;
-            let raw = ctx.get_date_prop(slug)?.value_text.as_deref()?;
-            match parse_date_str(raw)? {
-                ParsedDate::Full(d) => compute_age_years(d, ctx.today)
-                    .map(|y| FormulaValue::Number(y as f64)),
-                ParsedDate::MonthDay { .. } => None,
-            }
+            let d = resolve_first_full_date(args, ctx)?;
+            compute_age_years(d, ctx.today).map(|y| FormulaValue::Number(y as f64))
         }
         "age_text" => {
-            let slug = extract_ident_arg(args)?;
-            let raw = ctx.get_date_prop(slug)?.value_text.as_deref()?;
-            match parse_date_str(raw)? {
-                ParsedDate::Full(d) => compute_age_text(d, ctx.today).map(FormulaValue::Text),
-                ParsedDate::MonthDay { .. } => None,
-            }
+            let d = resolve_first_full_date(args, ctx)?;
+            compute_age_text(d, ctx.today).map(FormulaValue::Text)
         }
         "days_until_anniversary" => {
-            let slug = extract_ident_arg(args)?;
-            let raw = ctx.get_date_prop(slug)?.value_text.as_deref()?;
-            let (month, day) = match parse_date_str(raw)? {
+            let (month, day) = match resolve_first_date(args, ctx)? {
                 ParsedDate::Full(d) => (d.month(), d.day()),
                 ParsedDate::MonthDay { month, day } => (month, day),
             };
@@ -758,61 +781,35 @@ fn eval_call(name: &str, args: &[Expr], ctx: &FormulaContext) -> Option<FormulaV
                 .map(|days| FormulaValue::Number(days as f64))
         }
         "days_since" => {
-            let slug = extract_ident_arg(args)?;
-            let raw = ctx.get_date_prop(slug)?.value_text.as_deref()?;
-            match parse_date_str(raw)? {
-                ParsedDate::Full(d) => {
-                    Some(FormulaValue::Number((ctx.today - d).num_days() as f64))
-                }
-                ParsedDate::MonthDay { .. } => None,
-            }
+            let d = resolve_first_full_date(args, ctx)?;
+            Some(FormulaValue::Number((ctx.today - d).num_days() as f64))
         }
         "days_until" => {
-            let slug = extract_ident_arg(args)?;
-            let raw = ctx.get_date_prop(slug)?.value_text.as_deref()?;
-            match parse_date_str(raw)? {
-                ParsedDate::Full(d) => {
-                    Some(FormulaValue::Number((d - ctx.today).num_days() as f64))
-                }
-                ParsedDate::MonthDay { .. } => None,
-            }
+            let d = resolve_first_full_date(args, ctx)?;
+            Some(FormulaValue::Number((d - ctx.today).num_days() as f64))
         }
         "months_since" => {
-            let slug = extract_ident_arg(args)?;
-            let raw = ctx.get_date_prop(slug)?.value_text.as_deref()?;
-            match parse_date_str(raw)? {
-                ParsedDate::Full(d) => {
-                    let mut months =
-                        (ctx.today.year() - d.year()) * 12 + (ctx.today.month() as i32 - d.month() as i32);
-                    if ctx.today.day() < d.day() {
-                        months -= 1;
-                    }
-                    Some(FormulaValue::Number(months as f64))
-                }
-                ParsedDate::MonthDay { .. } => None,
+            let d = resolve_first_full_date(args, ctx)?;
+            let mut months =
+                (ctx.today.year() - d.year()) * 12 + (ctx.today.month() as i32 - d.month() as i32);
+            if ctx.today.day() < d.day() {
+                months -= 1;
             }
+            Some(FormulaValue::Number(months as f64))
         }
         "year" => {
-            let slug = extract_ident_arg(args)?;
-            let raw = ctx.get_date_prop(slug)?.value_text.as_deref()?;
-            match parse_date_str(raw)? {
-                ParsedDate::Full(d) => Some(FormulaValue::Number(d.year() as f64)),
-                ParsedDate::MonthDay { .. } => None,
-            }
+            let d = resolve_first_full_date(args, ctx)?;
+            Some(FormulaValue::Number(d.year() as f64))
         }
         "month" => {
-            let slug = extract_ident_arg(args)?;
-            let raw = ctx.get_date_prop(slug)?.value_text.as_deref()?;
-            let month = match parse_date_str(raw)? {
+            let month = match resolve_first_date(args, ctx)? {
                 ParsedDate::Full(d) => d.month(),
                 ParsedDate::MonthDay { month, .. } => month,
             };
             Some(FormulaValue::Number(month as f64))
         }
         "month_name" => {
-            let slug = extract_ident_arg(args)?;
-            let raw = ctx.get_date_prop(slug)?.value_text.as_deref()?;
-            let month = match parse_date_str(raw)? {
+            let month = match resolve_first_date(args, ctx)? {
                 ParsedDate::Full(d) => d.month(),
                 ParsedDate::MonthDay { month, .. } => month,
             };
@@ -832,6 +829,18 @@ fn eval_call(name: &str, args: &[Expr], ctx: &FormulaContext) -> Option<FormulaV
                 _ => return None,
             };
             Some(FormulaValue::Text(name.to_string()))
+        }
+        "coalesce" => {
+            for a in args {
+                if let Some(val) = eval_expr(a, ctx) {
+                    let is_empty_text =
+                        matches!(&val, FormulaValue::Text(s) if s.trim().is_empty());
+                    if !is_empty_text {
+                        return Some(val);
+                    }
+                }
+            }
+            None
         }
         "abs" => {
             let x = eval_num(args.first()?, ctx)?;
@@ -882,14 +891,155 @@ fn eval_call(name: &str, args: &[Expr], ctx: &FormulaContext) -> Option<FormulaV
     }
 }
 
-fn extract_ident_arg(args: &[Expr]) -> Option<&str> {
-    if args.len() != 1 {
-        return None;
+fn collect_date_slugs<'a>(args: &'a [Expr], out: &mut Vec<&'a str>) {
+    for arg in args {
+        match arg {
+            Expr::Ident(s) => out.push(s.as_str()),
+            Expr::Call { name, args: inner } if name == "coalesce" => {
+                collect_date_slugs(inner, out);
+            }
+            _ => {}
+        }
     }
-    match &args[0] {
-        Expr::Ident(s) => Some(s.as_str()),
-        _ => None,
+}
+
+fn resolve_first_date(args: &[Expr], ctx: &FormulaContext) -> Option<ParsedDate> {
+    let mut slugs = Vec::new();
+    collect_date_slugs(args, &mut slugs);
+    for slug in slugs {
+        if let Some(raw) = ctx.get_date_prop(slug).and_then(|p| p.value_text.as_deref()) {
+            if let Some(parsed) = parse_date_str(raw) {
+                return Some(parsed);
+            }
+        }
     }
+    None
+}
+
+fn resolve_first_full_date(args: &[Expr], ctx: &FormulaContext) -> Option<NaiveDate> {
+    let mut slugs = Vec::new();
+    collect_date_slugs(args, &mut slugs);
+    for slug in slugs {
+        if let Some(raw) = ctx.get_date_prop(slug).and_then(|p| p.value_text.as_deref()) {
+            if let Some(ParsedDate::Full(d)) = parse_date_str(raw) {
+                return Some(d);
+            }
+        }
+    }
+    None
+}
+
+fn collect_expr_idents(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Number(_) => {}
+        Expr::Ident(s) => {
+            let key = normalize_slug_key(s);
+            if !key.is_empty() && !out.contains(&key) {
+                out.push(key);
+            }
+        }
+        Expr::UnaryNeg(inner) => collect_expr_idents(inner, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_expr_idents(lhs, out);
+            collect_expr_idents(rhs, out);
+        }
+        Expr::Call { args, .. } => {
+            for a in args {
+                collect_expr_idents(a, out);
+            }
+        }
+    }
+}
+
+fn expr_has_constant_fallback(expr: &Expr) -> bool {
+    match expr {
+        Expr::Number(_) => true,
+        Expr::UnaryNeg(inner) => expr_has_constant_fallback(inner),
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_has_constant_fallback(lhs) && expr_has_constant_fallback(rhs)
+        }
+        Expr::Call { name, args } if name == "coalesce" => {
+            args.iter().any(expr_has_constant_fallback)
+        }
+        _ => false,
+    }
+}
+
+fn collect_dependency_groups(expr: &Expr, groups: &mut Vec<Vec<String>>) {
+    match expr {
+        Expr::Number(_) => {}
+        Expr::Ident(s) => {
+            let key = normalize_slug_key(s);
+            if !key.is_empty() {
+                groups.push(vec![key]);
+            }
+        }
+        Expr::UnaryNeg(inner) => collect_dependency_groups(inner, groups),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_dependency_groups(lhs, groups);
+            collect_dependency_groups(rhs, groups);
+        }
+        Expr::Call { name, args } => match name.as_str() {
+            "age" | "age_text" | "days_until_anniversary" | "days_since" | "days_until"
+            | "months_since" | "year" | "month" | "month_name" => {
+                let mut slugs = Vec::new();
+                collect_date_slugs(args, &mut slugs);
+                let mut unique = Vec::new();
+                for s in slugs {
+                    let key = normalize_slug_key(s);
+                    if !key.is_empty() && !unique.contains(&key) {
+                        unique.push(key);
+                    }
+                }
+                if !unique.is_empty() {
+                    groups.push(unique);
+                }
+            }
+            "coalesce" => {
+                if args.iter().any(expr_has_constant_fallback) {
+                    return;
+                }
+                let mut unique = Vec::new();
+                for a in args {
+                    collect_expr_idents(a, &mut unique);
+                }
+                if !unique.is_empty() {
+                    groups.push(unique);
+                }
+            }
+            _ => {
+                for a in args {
+                    collect_dependency_groups(a, groups);
+                }
+            }
+        },
+    }
+}
+
+/// Extracts required source-property slug groups from a formula.
+/// Each inner `Vec<String>` is an OR-group: at least one slug in each group must exist on a type.
+/// Example: `year(datum)` -> `[["datum"]]`; `year(coalesce(datum, kaufdatum))` -> `[["datum", "kaufdatum"]]`.
+pub fn extract_formula_dependencies(formula: &str) -> Vec<Vec<String>> {
+    let trimmed = formula.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(tokens) = tokenize(trimmed) else {
+        return Vec::new();
+    };
+    let mut parser = Parser::new(tokens);
+    let Ok(ast) = parser.parse_all() else {
+        return Vec::new();
+    };
+    let mut raw_groups = Vec::new();
+    collect_dependency_groups(&ast, &mut raw_groups);
+    let mut deduped: Vec<Vec<String>> = Vec::new();
+    for g in raw_groups {
+        if !deduped.contains(&g) {
+            deduped.push(g);
+        }
+    }
+    deduped
 }
 
 // ==================== Public API ====================
@@ -1085,12 +1235,71 @@ mod tests {
     }
 
     #[test]
+    fn coalesce_works_for_dates_numbers_and_dependencies() {
+        let mut ctx = ctx_on(2026, 12, 31);
+        ctx.insert("kaufdatum", text_prop("2025-07-19"));
+        assert_eq!(
+            evaluate_formula("year(coalesce(datum, kaufdatum, buchungsdatum))", &ctx),
+            Some(FormulaValue::Number(2025.0))
+        );
+        assert_eq!(
+            evaluate_formula("month_name(coalesce(datum, kaufdatum))", &ctx),
+            Some(FormulaValue::Text("Juli".to_string()))
+        );
+        // Shorthand multi-arg date fallback also works
+        assert_eq!(
+            evaluate_formula("year(datum, kaufdatum)", &ctx),
+            Some(FormulaValue::Number(2025.0))
+        );
+        // Primary date wins when present
+        ctx.insert("datum", text_prop("2026-02-01"));
+        assert_eq!(
+            evaluate_formula("year(coalesce(datum, kaufdatum))", &ctx),
+            Some(FormulaValue::Number(2026.0))
+        );
+
+        // Numeric coalesce with constant fallback
+        ctx.insert("menge", num_prop(3.0));
+        assert_eq!(
+            evaluate_formula("coalesce(preis, schaetzpreis, 10) * menge", &ctx),
+            Some(FormulaValue::Number(30.0))
+        );
+        ctx.insert("schaetzpreis", num_prop(12.5));
+        assert_eq!(
+            evaluate_formula("coalesce(preis, schaetzpreis, 10) * menge", &ctx),
+            Some(FormulaValue::Number(37.5))
+        );
+
+        // Dependency groups: AND of OR-groups
+        assert_eq!(
+            extract_formula_dependencies("year(datum)"),
+            vec![vec!["datum".to_string()]]
+        );
+        assert_eq!(
+            extract_formula_dependencies("year(coalesce(datum, kaufdatum, buchungsdatum))"),
+            vec![vec![
+                "datum".to_string(),
+                "kaufdatum".to_string(),
+                "buchungsdatum".to_string(),
+            ]]
+        );
+        assert_eq!(
+            extract_formula_dependencies("coalesce(preis, 0) * menge"),
+            vec![vec!["menge".to_string()]]
+        );
+    }
+
+    #[test]
     fn validate_formula_checks_syntax_and_unknown_functions() {
         assert!(validate_formula("age(geburtsdatum)").is_ok());
         assert!(validate_formula("year(datum)").is_ok());
+        assert!(validate_formula("year(coalesce(datum, kaufdatum))").is_ok());
+        assert!(validate_formula("coalesce(preis, 0) * menge").is_ok());
         assert!(validate_formula("month(datum)").is_ok());
         assert!(validate_formula("month_name(datum)").is_ok());
         assert!(validate_formula("round(preis * 1.19, 2)").is_ok());
+        assert!(validate_formula("coalesce(only_one)").is_err());
+        assert!(validate_formula("year(coalesce(datum, 123))").is_err());
         assert!(validate_formula("unknown_fn(x)").is_err());
         assert!(validate_formula("age(123)").is_err());
         assert!(validate_formula("(1 + 2").is_err());

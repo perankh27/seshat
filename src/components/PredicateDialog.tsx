@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Sparkles, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { AlertTriangle, Sparkles, Trash2 } from "lucide-react";
 import { useI18n } from "../i18n";
 import type {
   CreatePredicateInput,
@@ -9,6 +9,10 @@ import type {
   UpdatePredicateInput,
   ValueType,
 } from "../types";
+import {
+  analyzeFormulaDependenciesForTypes,
+  getPredicateDefaultTypeIds,
+} from "../utils/formulaDeps";
 import { EmojiPicker } from "./EmojiPicker";
 import { ModalDialog } from "./ModalDialog";
 import { resolveWorkspaceModel } from "../utils/workspaceModel";
@@ -49,14 +53,38 @@ const DATE_PRESETS: FormulaPreset[] = [
   "month_name",
 ];
 
-function parsePresetFromFormula(formula: string): { preset: FormulaPreset; slug: string } {
-  const m = formula
-    .trim()
-    .match(/^(age|age_text|days_until_anniversary|days_since|days_until|year|month|month_name)\(([a-zA-Z0-9_-]+)\)$/);
-  if (m) {
-    return { preset: m[1] as FormulaPreset, slug: m[2] };
+function parsePresetFromFormula(formula: string): {
+  preset: FormulaPreset;
+  slug: string;
+  slugs: string[];
+} {
+  const trimmed = formula.trim();
+  const single = trimmed.match(
+    /^(age|age_text|days_until_anniversary|days_since|days_until|year|month|month_name)\(([a-zA-Z0-9_-]+)\)$/,
+  );
+  if (single) {
+    return { preset: single[1] as FormulaPreset, slug: single[2], slugs: [single[2]] };
   }
-  return { preset: "custom", slug: "" };
+  const coal = trimmed.match(
+    /^(age|age_text|days_until_anniversary|days_since|days_until|year|month|month_name)\(coalesce\(([^)]+)\)\)$/,
+  );
+  if (coal) {
+    const slugs = coal[2]
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => /^[a-zA-Z0-9_-]+$/.test(s));
+    if (slugs.length >= 2) {
+      return { preset: coal[1] as FormulaPreset, slug: slugs[0], slugs };
+    }
+  }
+  return { preset: "custom", slug: "", slugs: [] };
+}
+
+function buildDatePresetFormula(preset: FormulaPreset, slugs: string[]): string {
+  const clean = Array.from(new Set(slugs.map((s) => s.trim()).filter(Boolean)));
+  if (clean.length === 0) return `${preset}(geburtsdatum)`;
+  if (clean.length === 1) return `${preset}(${clean[0]})`;
+  return `${preset}(coalesce(${clean.join(", ")}))`;
 }
 
 function pickDefaultDateSlug(preds: PredicateDef[]): string {
@@ -98,6 +126,8 @@ export function PredicateDialog({
   const [formula, setFormula] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [fixingDepId, setFixingDepId] = useState<string | null>(null);
+  const initKeyRef = useRef<string>("");
 
   const manualPredicates = useMemo(
     () => allPredicates.filter((p) => p.id !== editing?.id && !p.formula?.trim()),
@@ -118,7 +148,13 @@ export function PredicateDialog({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initKeyRef.current = "";
+      return;
+    }
+    const initKey = `${editing?.id ?? "new"}:${initialDefaultTypeId}:${initialTargetTypeId}:${initialValueType ?? ""}`;
+    if (initKeyRef.current === initKey) return;
+    initKeyRef.current = initKey;
     setError(null);
     if (editing) {
       setTitle(editing.title);
@@ -240,6 +276,44 @@ export function PredicateDialog({
   };
 
   const workspaceModel = useMemo(() => resolveWorkspaceModel(types), [types]);
+
+  const parsedCurrentFormula = useMemo(() => parsePresetFromFormula(formula), [formula]);
+
+  const depAnalysis = useMemo(() => {
+    if (!isComputed || !formula.trim() || defaultTypeIds.length === 0) {
+      return { byType: [], autoFixByPred: [] };
+    }
+    return analyzeFormulaDependenciesForTypes(
+      formula,
+      defaultTypeIds,
+      allPredicates,
+      editing?.id,
+    );
+  }, [isComputed, formula, defaultTypeIds, allPredicates, editing?.id]);
+
+  const handleAddSourceToTypes = async (sourcePred: PredicateDef, addTypeIds: string[]) => {
+    if (fixingDepId || addTypeIds.length === 0) return;
+    setFixingDepId(`${sourcePred.id}:${addTypeIds.join(",")}`);
+    setError(null);
+    try {
+      const nextIds = Array.from(new Set([...getPredicateDefaultTypeIds(sourcePred), ...addTypeIds]));
+      await onUpdate({ id: sourcePred.id, defaultForTypeIds: nextIds });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFixingDepId(null);
+    }
+  };
+
+  const handleAddFallbackDateSlug = (extraSlug: string) => {
+    if (!DATE_PRESETS.includes(formulaPreset)) return;
+    const baseSlugs =
+      parsedCurrentFormula.slugs.length > 0
+        ? parsedCurrentFormula.slugs
+        : [sourceSlug.trim() || "geburtsdatum"];
+    const nextSlugs = baseSlugs.includes(extraSlug) ? baseSlugs : [...baseSlugs, extraSlug];
+    setFormula(buildDatePresetFormula(formulaPreset, nextSlugs));
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -370,7 +444,14 @@ export function PredicateDialog({
                         }
                         onChange={(e) => {
                           if (e.target.value === "__custom__") return;
-                          applyPreset(formulaPreset, e.target.value, false);
+                          const nextPrimary = e.target.value;
+                          setSourceSlug(nextPrimary);
+                          const tail = parsedCurrentFormula.slugs.slice(1).filter((s) => s !== nextPrimary);
+                          if (tail.length > 0) {
+                            setFormula(buildDatePresetFormula(formulaPreset, [nextPrimary, ...tail]));
+                          } else {
+                            applyPreset(formulaPreset, nextPrimary, false);
+                          }
                         }}
                       >
                         {datePredicates.map((p) => (
@@ -394,6 +475,37 @@ export function PredicateDialog({
                   </div>
                 )}
 
+                {isDatePreset && datePredicates.length > 1 && (
+                  <div className="field field-full">
+                    <label>
+                      {tx(
+                        "Weitere Datums-Fallbacks für andere Typen ergänzen (coalesce)",
+                        "Add fallback date properties for other types (coalesce)",
+                      )}
+                    </label>
+                    <div className="formula-slug-chips">
+                      {datePredicates
+                        .filter((p) => !parsedCurrentFormula.slugs.includes(p.slug))
+                        .slice(0, 12)
+                        .map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className="pill pill-toggle"
+                            title={tx(
+                              `Als Fallback in coalesce(...) ergänzen (.${p.slug})`,
+                              `Add as fallback in coalesce(...) (.${p.slug})`,
+                            )}
+                            onClick={() => handleAddFallbackDateSlug(p.slug)}
+                          >
+                            <span>+ {p.icon}</span>
+                            <span>{p.title}</span>
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="field field-full">
                   <label htmlFor="pred-formula-expr">{tx("Formel", "Formula")}</label>
                   <input
@@ -412,8 +524,8 @@ export function PredicateDialog({
                   />
                   <span className="formula-syntax-hint">
                     {tx(
-                      "Funktionen: age(slug), age_text(slug), days_until_anniversary(slug), days_since(slug), days_until(slug), year(slug), month(slug), month_name(slug), round(x, 2), abs(x), min(a, b), max(a, b) sowie + - * /",
-                      "Functions: age(slug), age_text(slug), days_until_anniversary(slug), days_since(slug), days_until(slug), year(slug), month(slug), month_name(slug), round(x, 2), abs(x), min(a, b), max(a, b) plus + - * /",
+                      "Funktionen: age(slug), age_text(slug), days_until_anniversary(slug), days_since(slug), days_until(slug), year(slug), month(slug), month_name(slug), coalesce(a, b, …), round(x, 2), abs(x), min(a, b), max(a, b) sowie + - * /",
+                      "Functions: age(slug), age_text(slug), days_until_anniversary(slug), days_since(slug), days_until(slug), year(slug), month(slug), month_name(slug), coalesce(a, b, …), round(x, 2), abs(x), min(a, b), max(a, b) plus + - * /",
                     )}
                   </span>
                 </div>
@@ -636,6 +748,92 @@ export function PredicateDialog({
                       </button>
                     );
                   })}
+                </div>
+              )}
+
+              {isComputed && depAnalysis.byType.length > 0 && (
+                <div className="formula-dep-notice" data-kind="warn">
+                  <div className="formula-dep-notice-head">
+                    <AlertTriangle size={14} />
+                    <strong>
+                      {tx(
+                        "Fehlende Quell-Eigenschaft bei zugewiesenen Typen",
+                        "Missing source property on assigned types",
+                      )}
+                    </strong>
+                  </div>
+                  <ul className="formula-dep-list">
+                    {depAnalysis.byType.map(({ typeId, analysis }) => {
+                      const t = types.find((x) => x.id === typeId);
+                      if (!t) return null;
+                      return (
+                        <li key={typeId} className="formula-dep-item">
+                          <span>
+                            <strong>
+                              {t.icon} {t.title}:
+                            </strong>{" "}
+                            {analysis.missingGroups
+                              .map((g) => {
+                                if (g.candidates.length > 0) {
+                                  const names = g.candidates.map((c) => `${c.icon} ${c.title}`);
+                                  return names.length === 1
+                                    ? tx(`fehlt ${names[0]}`, `missing ${names[0]}`)
+                                    : tx(
+                                        `fehlt eine von: ${names.join(" / ")}`,
+                                        `needs one of: ${names.join(" / ")}`,
+                                      );
+                                }
+                                return tx(
+                                  `unbekannter Slug: .${g.unresolvedSlugs.join(", .")}`,
+                                  `unknown slug: .${g.unresolvedSlugs.join(", .")}`,
+                                );
+                              })
+                              .join("; ")}
+                          </span>
+                          {analysis.choiceGroups.length > 0 && (
+                            <span className="formula-dep-actions">
+                              {analysis.choiceGroups.flatMap((g) => g.candidates).map((cand) => (
+                                <button
+                                  key={`${typeId}-${cand.id}`}
+                                  type="button"
+                                  className="btn btn-sm"
+                                  disabled={Boolean(fixingDepId)}
+                                  onClick={() => handleAddSourceToTypes(cand, [typeId])}
+                                >
+                                  + {cand.icon} {cand.title}
+                                </button>
+                              ))}
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {depAnalysis.autoFixByPred.length > 0 && (
+                    <div className="formula-dep-actions" style={{ marginBlockStart: "0.45rem" }}>
+                      {depAnalysis.autoFixByPred.map(({ pred, missingTypeIds }) => (
+                        <button
+                          key={pred.id}
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={Boolean(fixingDepId)}
+                          onClick={() => handleAddSourceToTypes(pred, missingTypeIds)}
+                        >
+                          <Sparkles size={12} />
+                          {tx(
+                            `${pred.icon} ${pred.title} bei ${missingTypeIds.length === 1 ? "diesem Typ" : `allen ${missingTypeIds.length} Typen`} ergänzen`,
+                            `Add ${pred.icon} ${pred.title} to ${missingTypeIds.length === 1 ? "this type" : `all ${missingTypeIds.length} types`}`,
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <p className="formula-dep-footnote">
+                    {tx(
+                      "Hinweis: Bestehende gespeicherte Werte auf Alt-Objekten ohne Quell-Datum bleiben automatisch als Fallback sichtbar.",
+                      "Note: Existing stored values on legacy objects without a source date remain visible automatically as a fallback.",
+                    )}
+                  </p>
                 </div>
               )}
             </div>

@@ -10976,6 +10976,64 @@ button.assistant-action-chip:hover {
   background: color-mix(in srgb, #8b5cf6 5%, var(--bg-subtle));
 }
 
+.formula-dep-notice {
+  margin-block-start: 0.55rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.8rem;
+  line-height: 1.4;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-subtle));
+  color: var(--text);
+}
+
+.formula-dep-notice[data-kind="warn"] {
+  border-color: color-mix(in srgb, #d97706 42%, var(--border));
+  background: color-mix(in srgb, #d97706 9%, var(--bg-subtle));
+}
+
+.formula-dep-notice-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-block-end: 0.35rem;
+  color: #b45309;
+}
+
+.formula-dep-notice-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.formula-dep-list {
+  margin: 0;
+  padding-inline-start: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.formula-dep-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.formula-dep-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.formula-dep-footnote {
+  margin: 0.45rem 0 0;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
 .formula-toggle-row {
   display: flex;
   align-items: center;
