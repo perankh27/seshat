@@ -4,6 +4,20 @@ Alle wesentlichen Änderungen an **Seshat** werden in dieser Datei dokumentiert.
 
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) und [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-31
+
+### Hinzugefügt
+- **Wettervorhersage, DWD-Regenradar & Prognose-vs.-Ist-Abgleich:** Neues, API-Key-freies Wettermodul in `seshat-server` (Open-Meteo `ICON-D2` mit automatischem `ECMWF`-Fallback + UV-Index, reiner Rust-Parser für das DWD-5-Minuten-Regenradar RADVOR DE1200 sowie Bright Sky DWD-Stationsmessungen). Friert täglich automatisch Vorhersage-Snapshots (`+0d`, `+1d`, `+2d`, `+3d`, `+5d`) ein und vergleicht sie nach Tagesende mit den tatsächlichen Messwerten inkl. Prognose-Güte-Statistik (7 / 30 / 90 Tage), kompaktem Journal-Banner, dediziertem `🌦️ Wetter`-Tab und optionalem Schalter zum automatischen Speichern der Ist-Werte als Journal-Facts.
+- **Offline LaTeX-Formeln im Editor (KaTeX):** Neue Inline- (`$…$`, mit Währungsschutz) und Block-Formeln (`$$ … $$`, `/latex` oder `∑`-Toolbar-Button) mit Split-/Vorschau-/Code-Modus, Live-Rendering, Syntaxfehler-Anzeige, ReadOnly-Rendering sowie Volltextsuche & Markdown-Export.
+- **Persistentes Typ-Kanban & Workflow-Sortierung:** Pro Typ gespeicherte Ansicht (*Tabelle / Kanban / Karten*), Gruppierungseigenschaft, manuell angelegte Spalten und per `←` / `→` anpassbare Spaltenreihenfolge inkl. intelligenter Workflow-Standardsortierung (*Idee → Offen → In Arbeit → Wartet → Review → Erledigt*).
+- **1-Klick-Sammeln bei Mehrfachauswahl (`⤒` / `⤓`):** Zieht verstreut markierte Blöcke im Blockauswahl-Modus mit einem Klick sauber als zusammenhängenden Block nach oben oder unten.
+- **Inkrementelles KI-Chat-Append (Browser-Clipper v1.2.2):** Wiederholtes Clippen eines fortgesetzten KI-Chats ergänzt nur die neuen Nachrichten, erhält manuelle Notizen & `@`-Verknüpfungen und bewahrt Absätze, Überschriften und Listen auch innerhalb von Angular Custom Elements (Gemini).
+
+### Verbessert & Behoben
+- **Deterministische Auflösung konkurrierender Eigenschafts-Slugs beim Sync:** Gleichzeitig auf mehreren Geräten angelegte Eigenschaften mit demselben Slug (z. B. `kanal`) blockieren den Sync-Pull nicht mehr mit `UNIQUE constraint failed`, sondern konvergieren auf allen Geräten deterministisch ohne Datenverlust; lokale Apply-Fehler werden nun sichtbar im Sync-Status gemeldet.
+- **Mehrfachauswahl `↑` / `↓` am Dokumentrand:** Verschiebt weiterhin alle markierten Blöcke mit freiem Platz, auch wenn der oberste oder unterste markierte Block bereits am Rand steht.
+- **3-Wege-Wort-Merge innerhalb von Textblöcken** & neutrale `Notiz (optional)`-Platzhalter in allen Eigenschaftsfeldern.
+
 ## [0.5.2] - 2026-12-30
 
 ### Hinzugefügt
