@@ -961,8 +961,12 @@ export function EntityView({
     : null;
 
   const assignedTypeIds = new Set(types.map((t) => t.id));
-  const usedPredIds = new Set(properties.map((p) => p.predicate.id));
-  const availablePredicates = allPredicates.filter((p) => !usedPredIds.has(p.id));
+  const shownPredIds = new Set(
+    properties
+      .filter((p) => hasPropertyValue(p) || !p.predicate.hideWhenEmpty)
+      .map((p) => p.predicate.id),
+  );
+  const availablePredicates = allPredicates.filter((p) => !shownPredIds.has(p.id));
   const filteredModalTypes = allTypes
     .filter((t) => {
       const q = typeSearch.trim().toLowerCase();
