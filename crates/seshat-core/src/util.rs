@@ -226,6 +226,26 @@ fn collect_text(node: &JsonValue, out: &mut String) {
                 out.push('\n');
             }
         }
+    } else if node_type == "seshatMathBlock" {
+        if let Some(attrs) = node.get("attrs") {
+            if let Some(cap) = attrs.get("caption").and_then(|s| s.as_str()).filter(|s| !s.trim().is_empty()) {
+                out.push_str(cap);
+                out.push('\n');
+            }
+            if let Some(latex) = attrs.get("latex").and_then(|s| s.as_str()).filter(|s| !s.trim().is_empty()) {
+                out.push_str(latex);
+                out.push('\n');
+            }
+        }
+    } else if node_type == "seshatMathInline" {
+        if let Some(latex) = node
+            .get("attrs")
+            .and_then(|a| a.get("latex"))
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            out.push_str(latex);
+        }
     } else if node_type == "seshatFactInput" {
         if let Some(attrs) = node.get("attrs") {
             let p_title = attrs.get("predicateTitle").and_then(|s| s.as_str()).unwrap_or("");
@@ -413,6 +433,16 @@ fn render_block(node: &JsonValue, out: &mut String, indent: usize) {
             out.push_str(code.trim());
             out.push_str("\n```\n\n");
         }
+        "seshatMathBlock" => {
+            let latex = node
+                .get("attrs")
+                .and_then(|a| a.get("latex"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("");
+            out.push_str("$$\n");
+            out.push_str(latex.trim());
+            out.push_str("\n$$\n\n");
+        }
         "horizontalRule" => {
             out.push_str("---\n\n");
         }
@@ -544,6 +574,15 @@ fn render_inline_children(node: &JsonValue, out: &mut String) {
                     .and_then(|l| l.as_str())
                     .unwrap_or("Objekt");
                 out.push_str(&format!("[[{label}]]"));
+            } else if kind == "seshatMathInline" {
+                let latex = child
+                    .get("attrs")
+                    .and_then(|a| a.get("latex"))
+                    .and_then(|l| l.as_str())
+                    .unwrap_or("");
+                if !latex.trim().is_empty() {
+                    out.push_str(&format!("${}$", latex.trim()));
+                }
             } else if kind == "hardBreak" {
                 out.push('\n');
             } else {

@@ -116,6 +116,23 @@ pub struct StoredImapSettings {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StoredWeatherSettings {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub location_name: String,
+    #[serde(default)]
+    pub latitude: Option<f64>,
+    #[serde(default)]
+    pub longitude: Option<f64>,
+    #[serde(default)]
+    pub write_journal_facts: Option<bool>,
+    #[serde(default)]
+    pub enable_radvor: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StoredServerSettings {
     #[serde(default)]
     pub ai: StoredAiSettings,
@@ -131,6 +148,8 @@ pub struct StoredServerSettings {
     pub transcription: StoredTranscriptionSettings,
     #[serde(default)]
     pub imap: StoredImapSettings,
+    #[serde(default)]
+    pub weather: StoredWeatherSettings,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -216,6 +235,19 @@ pub struct UpdateImapSettingsInput {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateWeatherSettingsInput {
+    pub enabled: Option<bool>,
+    pub location_name: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    #[serde(default)]
+    pub clear_location: bool,
+    pub write_journal_facts: Option<bool>,
+    pub enable_radvor: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateServerSettingsInput {
     pub ai: Option<UpdateAiSettingsInput>,
     pub sensitive_ai: Option<UpdateAiSettingsInput>,
@@ -224,6 +256,7 @@ pub struct UpdateServerSettingsInput {
     pub workspace_model: Option<UpdateWorkspaceModelSettingsInput>,
     pub transcription: Option<UpdateTranscriptionSettingsInput>,
     pub imap: Option<UpdateImapSettingsInput>,
+    pub weather: Option<UpdateWeatherSettingsInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -303,6 +336,19 @@ pub struct PublicImapSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PublicWeatherSettings {
+    pub enabled: bool,
+    pub location_name: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub write_journal_facts: bool,
+    pub enable_radvor: bool,
+    pub configured: bool,
+    pub source: String, // "ui" | "env" | "none"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PublicServerSettings {
     pub ai: PublicAiSettings,
     pub sensitive_ai: PublicAiSettings,
@@ -312,6 +358,7 @@ pub struct PublicServerSettings {
     pub workspace_model: StoredWorkspaceModelSettings,
     pub transcription: PublicTranscriptionSettings,
     pub imap: PublicImapSettings,
+    pub weather: PublicWeatherSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -536,6 +583,37 @@ pub fn apply_update(current: &mut StoredServerSettings, input: UpdateServerSetti
         }
         if let Some(max) = im.max_per_sync {
             current.imap.max_per_sync = Some(max.clamp(1, 200));
+        }
+    }
+
+    if let Some(w) = input.weather {
+        if let Some(en) = w.enabled {
+            current.weather.enabled = Some(en);
+        }
+        if w.clear_location {
+            current.weather.location_name.clear();
+            current.weather.latitude = None;
+            current.weather.longitude = None;
+        } else {
+            if let Some(name) = w.location_name {
+                current.weather.location_name = name.trim().to_string();
+            }
+            if let Some(lat) = w.latitude {
+                if lat.is_finite() && (-90.0..=90.0).contains(&lat) {
+                    current.weather.latitude = Some(lat);
+                }
+            }
+            if let Some(lon) = w.longitude {
+                if lon.is_finite() && (-180.0..=180.0).contains(&lon) {
+                    current.weather.longitude = Some(lon);
+                }
+            }
+        }
+        if let Some(wf) = w.write_journal_facts {
+            current.weather.write_journal_facts = Some(wf);
+        }
+        if let Some(er) = w.enable_radvor {
+            current.weather.enable_radvor = Some(er);
         }
     }
 }

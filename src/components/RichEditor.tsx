@@ -33,6 +33,7 @@ import {
   ExternalLink,
   FileCode2,
   GitBranch,
+  Sigma,
   GripVertical,
   Heading1,
   Heading2,
@@ -149,6 +150,8 @@ import {
   SeshatFactInputNode,
   SeshatImageNode,
   SeshatMentionNode,
+  SeshatMathBlockNode,
+  SeshatMathInlineNode,
   SeshatMermaidNode,
   SeshatToggleNode,
   type InlineImagePreviewInfo,
@@ -842,6 +845,8 @@ export function RichEditor({
           },
         }),
         SeshatMermaidNode,
+        SeshatMathBlockNode,
+        SeshatMathInlineNode,
         BlockMoverExtension,
         NoteSearchExtension.configure({
           getEntities: () => entitiesRef.current,
@@ -2386,6 +2391,48 @@ export function RichEditor({
             .run(),
       },
       {
+        id: "latexBlock",
+        label: tx("LaTeX-Formelblock ($$)", "LaTeX math block ($$)"),
+        description: tx(
+          "Mathematische Gleichung / Formelblock mit KaTeX live rendern",
+          "Render display math equation block with KaTeX",
+        ),
+        keywords: "latex math formel gleichung equation katex tex block $$",
+        icon: <Sigma size={15} />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: "seshatMathBlock",
+              attrs: {
+                latex: `\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}`,
+                viewMode: "split",
+                caption: "",
+              },
+            })
+            .run(),
+      },
+      {
+        id: "latexInline",
+        label: tx("LaTeX Inline-Formel ($…$)", "LaTeX inline math ($…$)"),
+        description: tx(
+          "Formel mitten im Fließtext (oder direkt $E = mc^2$ tippen)",
+          "Inline math formula (or type $E = mc^2$ directly)",
+        ),
+        keywords: "latex inline math formel katex tex $",
+        icon: <Sigma size={15} />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: "seshatMathInline",
+              attrs: { latex: "" },
+            })
+            .run(),
+      },
+      {
         id: "divider",
         label: tx("Trennlinie", "Divider"),
         description: tx("Horizontale Linie zwischen Abschnitten", "Horizontal rule between sections"),
@@ -2885,6 +2932,46 @@ export function RichEditor({
           aria-label={tx("Mermaid-Diagramm einfügen", "Insert Mermaid diagram")}
         >
           <GitBranch size={15} />
+        </button>
+        <button
+          type="button"
+          className="toolbar-btn"
+          data-active={editor.isActive("seshatMathBlock") || editor.isActive("seshatMathInline")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            const { from, to } = editor.state.selection;
+            const selectedText = from < to ? editor.state.doc.textBetween(from, to, " ").trim() : "";
+            if (selectedText && !selectedText.includes("\n")) {
+              editor
+                .chain()
+                .focus()
+                .insertContent({
+                  type: "seshatMathInline",
+                  attrs: { latex: selectedText.replace(/^\$+|\$+$/g, "").trim() },
+                })
+                .run();
+            } else {
+              editor
+                .chain()
+                .focus()
+                .insertContent({
+                  type: "seshatMathBlock",
+                  attrs: {
+                    latex: selectedText || `\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}`,
+                    viewMode: "split",
+                    caption: "",
+                  },
+                })
+                .run();
+            }
+          }}
+          title={tx(
+            "LaTeX-Formel einfügen (Markierung → Inline $…$, sonst Block $$ · /latex)",
+            "Insert LaTeX math (selection → inline $…$, otherwise block $$ · /latex)",
+          )}
+          aria-label={tx("LaTeX-Formel einfügen", "Insert LaTeX formula")}
+        >
+          <Sigma size={15} />
         </button>
         <button
           type="button"

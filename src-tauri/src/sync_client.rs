@@ -1120,6 +1120,7 @@ pub async fn test_server_integration(
         "immich" => "/api/v1/web/settings/test-immich",
         "transcription" => "/api/v1/web/settings/test-transcription",
         "imap" => "/api/v1/web/settings/test-imap",
+        "weather" => "/api/v1/web/settings/test-weather",
         _ => "/api/v1/web/settings/test-caldav",
     };
     let timeout = if kind == "sensitive_ai" { 95 } else { 30 };
@@ -1244,6 +1245,128 @@ pub async fn get_immich_asset_data(
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         return Err(format!("Immich-Bildabruf fehlgeschlagen (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn get_weather_day(
+    cfg: &SyncConfig,
+    date: &str,
+) -> Result<serde_json::Value, String> {
+    if cfg.token.trim().is_empty()
+        || (cfg.server_url.trim().is_empty() && cfg.lan_url.trim().is_empty())
+    {
+        return Ok(serde_json::json!({
+            "configured": false,
+            "enabled": false,
+            "locationName": "",
+            "stationName": null,
+            "date": date,
+            "dayKind": "today",
+            "writeJournalFacts": false,
+            "liveForecast": null,
+            "rainAlert": null,
+            "snapshots": [],
+            "actual": null,
+            "comparisons": [],
+            "error": null
+        }));
+    }
+    let endpoint = resolve_endpoint(cfg).await?;
+    let client = http_client(25)?;
+    let url = format!("{endpoint}/api/v1/web/weather/day?date={date}");
+    let resp = client
+        .get(&url)
+        .bearer_auth(cfg.token.trim())
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("Wetter-Abruf fehlgeschlagen (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn get_weather_accuracy(
+    cfg: &SyncConfig,
+    days: usize,
+) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let client = http_client(15)?;
+    let url = format!("{endpoint}/api/v1/web/weather/accuracy?days={days}");
+    let resp = client
+        .get(&url)
+        .bearer_auth(cfg.token.trim())
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("Wetter-Statistik fehlgeschlagen (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn geocode_weather_location(
+    cfg: &SyncConfig,
+    query: &str,
+) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let client = http_client(12)?;
+    let url = format!("{endpoint}/api/v1/web/weather/geocode");
+    let resp = client
+        .get(&url)
+        .query(&[("q", query)])
+        .bearer_auth(cfg.token.trim())
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("Ortssuche fehlgeschlagen (HTTP {status})"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn sync_weather_now(cfg: &SyncConfig) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let client = http_client(30)?;
+    let url = format!("{endpoint}/api/v1/web/weather/sync");
+    let resp = client
+        .post(&url)
+        .bearer_auth(cfg.token.trim())
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("Wetter-Sync fehlgeschlagen (HTTP {status}): {text}"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn write_weather_day_facts(
+    cfg: &SyncConfig,
+    date: &str,
+) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let client = http_client(20)?;
+    let url = format!("{endpoint}/api/v1/web/weather/write-day-facts?date={date}");
+    let resp = client
+        .post(&url)
+        .bearer_auth(cfg.token.trim())
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("Journal-Wetter-Facts fehlgeschlagen (HTTP {status}): {text}"));
     }
     serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
 }
@@ -1398,6 +1521,32 @@ pub async fn bulk_sync_carddav_contacts(
     }
     let client = http_client(60)?;
     let url = format!("{endpoint}/api/v1/web/carddav/sync");
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(parse_server_err(status, &text));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}
+
+pub async fn clip_web_page(
+    cfg: &SyncConfig,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(30)?;
+    let url = format!("{endpoint}/api/v1/web/clip-page");
     let resp = client
         .post(&url)
         .bearer_auth(token)

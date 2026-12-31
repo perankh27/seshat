@@ -9,6 +9,7 @@ pub mod parcels;
 pub mod settings;
 pub mod store;
 pub mod transcribe;
+pub mod weather;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -48,6 +49,7 @@ pub struct ServerState {
     pub journal_sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub settings: Arc<Mutex<StoredServerSettings>>,
     pub settings_path: Option<PathBuf>,
+    pub weather: Arc<Mutex<weather::WeatherStore>>,
 }
 
 fn extract_entry_script(index_html: &str) -> Option<String> {
@@ -108,6 +110,10 @@ impl ServerState {
             journal_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             settings: Arc::new(Mutex::new(StoredServerSettings::default())),
             settings_path: None,
+            weather: Arc::new(Mutex::new(
+                weather::WeatherStore::open_in_memory()
+                    .expect("failed to open in-memory weather store"),
+            )),
         };
         // Replay any ops already in seshat-sync.db into the materialized Web UI view
         if let Err(e) = state.catch_up_view_from_store() {
@@ -130,6 +136,18 @@ impl ServerState {
         let loaded = settings::load_settings(&path);
         self.settings = Arc::new(Mutex::new(loaded));
         self.settings_path = Some(path);
+        self
+    }
+
+    pub fn with_weather_db_path(mut self, path: PathBuf) -> Self {
+        match weather::WeatherStore::open(&path) {
+            Ok(ws) => {
+                self.weather = Arc::new(Mutex::new(ws));
+            }
+            Err(e) => {
+                tracing::error!("Could not open weather DB at {}: {e}", path.display());
+            }
+        }
         self
     }
 
@@ -401,8 +419,20 @@ pub fn build_router(state: ServerState) -> Router {
             post(web_test_imap_settings_handler),
         )
         .route(
+            "/api/v1/web/settings/test-weather",
+            post(web_test_weather_settings_handler),
+        )
+        .route(
             "/api/v1/web/imap/sync",
             post(web_sync_imap_handler),
+        )
+        .route("/api/v1/web/weather/day", get(web_weather_day_handler))
+        .route("/api/v1/web/weather/accuracy", get(web_weather_accuracy_handler))
+        .route("/api/v1/web/weather/geocode", get(web_weather_geocode_handler))
+        .route("/api/v1/web/weather/sync", post(web_weather_sync_handler))
+        .route(
+            "/api/v1/web/weather/write-day-facts",
+            post(web_weather_write_day_facts_handler),
         )
         .route("/api/v1/web/immich/day", get(web_immich_day_photos_handler))
         .route(
@@ -2234,6 +2264,7 @@ async fn web_get_settings_handler(
         workspace_model: stored.workspace_model.clone(),
         transcription: transcribe::public_transcription_settings(&stored),
         imap: imap_sync::public_imap_settings(&stored),
+        weather: weather::public_weather_settings(&stored),
     };
     (StatusCode::OK, Json(pub_settings)).into_response()
 }
@@ -2267,6 +2298,7 @@ async fn web_update_settings_handler(
         workspace_model: updated.workspace_model.clone(),
         transcription: transcribe::public_transcription_settings(&updated),
         imap: imap_sync::public_imap_settings(&updated),
+        weather: weather::public_weather_settings(&updated),
     };
     (StatusCode::OK, Json(pub_settings)).into_response()
 }
@@ -2408,6 +2440,193 @@ async fn web_test_immich_settings_handler(
     };
     let res = immich::test_connection(&cfg).await;
     (StatusCode::OK, Json(res)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct WeatherDayQuery {
+    date: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct WeatherAccuracyQuery {
+    days: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WeatherGeocodeQuery {
+    q: String,
+}
+
+async fn web_test_weather_settings_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    body: Option<Json<settings::UpdateServerSettingsInput>>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let effective = resolve_settings_with_draft(&state, body.map(|Json(v)| v));
+    let cfg = weather::resolve_weather_config(&effective.weather);
+    let (Some(lat), Some(lon)) = (cfg.latitude, cfg.longitude) else {
+        return (
+            StatusCode::OK,
+            Json(settings::IntegrationTestResult {
+                ok: false,
+                message: "Bitte zuerst einen Ort oder Koordinaten (Breiten-/Längengrad) angeben."
+                    .to_string(),
+            }),
+        )
+            .into_response();
+    };
+    let today = weather::now_berlin().date();
+    match weather::fetch_forecast_hours(lat, lon, today, today).await {
+        Ok(hours) => {
+            let summary = weather::summarize_day_hours(&today.format("%Y-%m-%d").to_string(), hours);
+            let station = weather::fetch_nearest_dwd_station(lat, lon).await;
+            let station_part = station
+                .map(|s| format!(" · DWD-Station: {s}"))
+                .unwrap_or_default();
+            let temp_part = match (summary.temp_min, summary.temp_max) {
+                (Some(a), Some(b)) => format!("{a:.1}–{b:.1} °C"),
+                _ => "OK".to_string(),
+            };
+            (
+                StatusCode::OK,
+                Json(settings::IntegrationTestResult {
+                    ok: true,
+                    message: format!(
+                        "Verbindung erfolgreich ({}, {temp_part}{station_part}).",
+                        summary.model
+                    ),
+                }),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::OK,
+            Json(settings::IntegrationTestResult {
+                ok: false,
+                message: format!("Wetter-Abruf fehlgeschlagen: {e}"),
+            }),
+        )
+            .into_response(),
+    }
+}
+
+async fn web_weather_day_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<WeatherDayQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    match weather::get_weather_for_day(&state, &q.date).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_weather_accuracy_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<WeatherAccuracyQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let loc = state
+        .settings
+        .lock()
+        .ok()
+        .map(|s| weather::resolve_weather_config(&s.weather).location_name)
+        .unwrap_or_default();
+    let days = q.days.unwrap_or(30);
+    let today = weather::now_berlin().date();
+    let res = match state.weather.lock() {
+        Ok(ws) => ws.compute_accuracy(days, &loc, today),
+        Err(e) => Err(format!("Weather lock: {e}")),
+    };
+    match res {
+        Ok(acc) => (StatusCode::OK, Json(acc)).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn web_weather_geocode_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<WeatherGeocodeQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    match weather::geocode_location(&q.q).await {
+        Ok(results) => (StatusCode::OK, Json(results)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_weather_sync_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    match weather::run_weather_sync(&state).await {
+        Ok(summary) => (StatusCode::OK, Json(summary)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_weather_write_day_facts_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<WeatherDayQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let existing = state
+        .weather
+        .lock()
+        .ok()
+        .and_then(|ws| ws.get_actual_for_date(&q.date).ok().flatten());
+    let actual = if let Some(act) = existing {
+        act
+    } else {
+        let cfg = match state.settings.lock() {
+            Ok(s) => weather::resolve_weather_config(&s.weather),
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        let (Some(lat), Some(lon)) = (cfg.latitude, cfg.longitude) else {
+            return err_resp(StatusCode::BAD_REQUEST, "Keine Wetter-Koordinaten konfiguriert.");
+        };
+        let Ok(date) = chrono::NaiveDate::parse_from_str(q.date.trim(), "%Y-%m-%d") else {
+            return err_resp(StatusCode::BAD_REQUEST, "Ungültiges Datum.");
+        };
+        match weather::fetch_brightsky_day_actual(lat, lon, date).await {
+            Ok(Some(act)) => {
+                if let Ok(ws) = state.weather.lock() {
+                    let _ = ws.upsert_actual(&act);
+                }
+                act
+            }
+            Ok(None) => {
+                return err_resp(
+                    StatusCode::NOT_FOUND,
+                    "Für diesen Tag sind noch keine DWD-Messwerte verfügbar.",
+                );
+            }
+            Err(e) => return err_resp(StatusCode::BAD_GATEWAY, e),
+        }
+    };
+
+    match weather::write_actual_to_journal_facts(&state, &actual, true) {
+        Ok(wrote) => (StatusCode::OK, Json(json!({ "ok": wrote }))).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }
 
 async fn web_immich_day_photos_handler(

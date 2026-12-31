@@ -18,6 +18,8 @@ import type {
   BulkSyncContactsRequest,
   BulkSyncContactsResult,
   CarddavContactSummary,
+  ClipPageRequest,
+  ClipPageResponse,
   CreateEntityInput,
   CreatePredicateInput,
   BatchToggleNextcloudTasksResult,
@@ -47,6 +49,10 @@ import type {
   OcrAttachmentResult,
   PredicateDef,
   PublicServerSettings,
+  GeocodeResultItem,
+  WeatherAccuracyResponse,
+  WeatherDayResponse,
+  WeatherSyncSummary,
   QuickCapturePreview,
   RecordFactInput,
   RescheduleNextcloudTasksResult,
@@ -897,7 +903,7 @@ export const api = {
   },
 
   testServerIntegration(
-    kind: "ai" | "sensitive_ai" | "caldav" | "immich" | "transcription" | "imap",
+    kind: "ai" | "sensitive_ai" | "caldav" | "immich" | "transcription" | "imap" | "weather",
     draft?: UpdateServerSettingsInput,
   ): Promise<IntegrationTestResult> {
     if (!isTauriRuntime()) {
@@ -912,7 +918,9 @@ export const api = {
                 ? "/api/v1/web/settings/test-transcription"
                 : kind === "imap"
                   ? "/api/v1/web/settings/test-imap"
-                  : "/api/v1/web/settings/test-caldav";
+                  : kind === "weather"
+                    ? "/api/v1/web/settings/test-weather"
+                    : "/api/v1/web/settings/test-caldav";
       return webFetch<IntegrationTestResult>(path, {
         method: "POST",
         body: draft ? JSON.stringify(draft) : undefined,
@@ -956,6 +964,48 @@ export const api = {
   getWebImmichAssetUrl(assetId: string, size: "thumbnail" | "preview" = "thumbnail"): string {
     const token = encodeURIComponent(getWebToken().trim());
     return `/api/v1/web/immich/assets/${encodeURIComponent(assetId)}/${size}?token=${token}`;
+  },
+
+  getWeatherDay(date: string): Promise<WeatherDayResponse> {
+    if (isTauriRuntime()) {
+      return invoke<WeatherDayResponse>("get_weather_day", { date });
+    }
+    return webFetch<WeatherDayResponse>(
+      `/api/v1/web/weather/day?date=${encodeURIComponent(date)}`,
+    );
+  },
+
+  getWeatherAccuracy(days = 30): Promise<WeatherAccuracyResponse> {
+    if (isTauriRuntime()) {
+      return invoke<WeatherAccuracyResponse>("get_weather_accuracy", { days });
+    }
+    return webFetch<WeatherAccuracyResponse>(`/api/v1/web/weather/accuracy?days=${days}`);
+  },
+
+  geocodeWeather(query: string): Promise<GeocodeResultItem[]> {
+    if (isTauriRuntime()) {
+      return invoke<GeocodeResultItem[]>("geocode_weather_location", { query });
+    }
+    return webFetch<GeocodeResultItem[]>(
+      `/api/v1/web/weather/geocode?q=${encodeURIComponent(query)}`,
+    );
+  },
+
+  syncWeatherNow(): Promise<WeatherSyncSummary> {
+    if (isTauriRuntime()) {
+      return invoke<WeatherSyncSummary>("sync_weather_now");
+    }
+    return webFetch<WeatherSyncSummary>("/api/v1/web/weather/sync", { method: "POST" });
+  },
+
+  writeWeatherDayFacts(date: string): Promise<{ ok: boolean }> {
+    if (isTauriRuntime()) {
+      return invoke<{ ok: boolean }>("write_weather_day_facts", { date });
+    }
+    return webFetch<{ ok: boolean }>(
+      `/api/v1/web/weather/write-day-facts?date=${encodeURIComponent(date)}`,
+      { method: "POST" },
+    );
   },
 
   listAiModels(
@@ -1123,6 +1173,16 @@ export const api = {
       });
     }
     return invoke<BulkSyncContactsResult>("bulk_sync_carddav_contacts", { payload });
+  },
+
+  clipPage(payload: ClipPageRequest): Promise<ClipPageResponse> {
+    if (!isTauriRuntime()) {
+      return webFetch<ClipPageResponse>("/api/v1/web/clip-page", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    }
+    return invoke<ClipPageResponse>("clip_web_page", { payload });
   },
 };
 

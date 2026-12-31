@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import type { EntityDetail } from "../types";
+import { MathFormula } from "./MathFormula";
 import { MermaidDiagram } from "./MermaidDiagram";
 
 interface TipTapMark {
@@ -51,6 +52,18 @@ function collectNodeText(node: TipTapNode, parts: string[]): void {
     if (code) parts.push(code);
     return;
   }
+  if (node.type === "seshatMathBlock") {
+    const caption = typeof node.attrs?.caption === "string" ? node.attrs.caption : "";
+    const latex = typeof node.attrs?.latex === "string" ? node.attrs.latex : "";
+    if (caption) parts.push(caption);
+    if (latex) parts.push(latex);
+    return;
+  }
+  if (node.type === "seshatMathInline") {
+    const latex = typeof node.attrs?.latex === "string" ? node.attrs.latex : "";
+    if (latex) parts.push(latex);
+    return;
+  }
   if (node.type === "seshatToggle") {
     const summary = typeof node.attrs?.summary === "string" ? node.attrs.summary : "";
     if (summary) parts.push(summary);
@@ -87,7 +100,8 @@ export function hasMeaningfulNoteContent(docJson: Record<string, unknown>): bool
       child.type === "seshatToggle" ||
       child.type === "seshatCallout" ||
       child.type === "seshatEmbed" ||
-      child.type === "seshatMermaid"
+      child.type === "seshatMermaid" ||
+      child.type === "seshatMathBlock"
     ) {
       return true;
     }
@@ -323,6 +337,11 @@ export function ReadOnlyDocView({
           collectNodeText(node, codeParts);
           return <MermaidDiagram key={key} code={codeParts.join("")} compact />;
         }
+        if (lang === "latex" || lang === "math" || lang === "tex") {
+          const codeParts: string[] = [];
+          collectNodeText(node, codeParts);
+          return <MathFormula key={key} latex={codeParts.join("")} displayMode />;
+        }
         return (
           <pre key={key}>
             <code>{children}</code>
@@ -333,6 +352,15 @@ export function ReadOnlyDocView({
         const code = typeof node.attrs?.code === "string" ? node.attrs.code : "";
         const caption = typeof node.attrs?.caption === "string" ? node.attrs.caption : "";
         return <MermaidDiagram key={key} code={code} caption={caption || undefined} compact />;
+      }
+      case "seshatMathBlock": {
+        const latex = typeof node.attrs?.latex === "string" ? node.attrs.latex : "";
+        const caption = typeof node.attrs?.caption === "string" ? node.attrs.caption : "";
+        return <MathFormula key={key} latex={latex} displayMode caption={caption || undefined} />;
+      }
+      case "seshatMathInline": {
+        const latex = typeof node.attrs?.latex === "string" ? node.attrs.latex : "";
+        return <MathFormula key={key} latex={latex} displayMode={false} />;
       }
       case "table":
         return (

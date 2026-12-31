@@ -1020,6 +1020,58 @@ pub async fn get_immich_asset_data(
 }
 
 #[tauri::command]
+pub async fn get_weather_day(
+    state: State<'_, AppState>,
+    date: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::get_weather_day(&cfg, &date).await
+}
+
+#[tauri::command]
+pub async fn get_weather_accuracy(
+    state: State<'_, AppState>,
+    days: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::get_weather_accuracy(&cfg, days.unwrap_or(30)).await
+}
+
+#[tauri::command]
+pub async fn geocode_weather_location(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::geocode_weather_location(&cfg, &query).await
+}
+
+#[tauri::command]
+pub async fn sync_weather_now(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::sync_weather_now(&cfg).await
+}
+
+#[tauri::command]
+pub async fn write_weather_day_facts(
+    state: State<'_, AppState>,
+    date: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::write_weather_day_facts(&cfg, &date).await
+}
+
+#[tauri::command]
 pub async fn list_carddav_contacts(
     state: State<'_, AppState>,
     query: Option<String>,
@@ -1073,4 +1125,15 @@ pub async fn bulk_sync_carddav_contacts(
         .get_sync_config()
         .map_err(|e| e.to_string())?;
     sync_client::bulk_sync_carddav_contacts(&cfg, &payload).await
+}
+
+#[tauri::command]
+pub async fn clip_web_page(
+    state: State<'_, AppState>,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::clip_web_page(&cfg, &payload).await
 }

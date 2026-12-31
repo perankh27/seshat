@@ -8,6 +8,7 @@ description = "Self-hosted Local-First Sync Server for Seshat (Podman/Quadlet re
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 chrono = { version = "0.4", features = ["serde"] }
+flate2 = "1"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rusqlite = { version = "0.35", features = ["bundled"] }

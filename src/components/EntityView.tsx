@@ -11,6 +11,7 @@ import {
   CalendarPlus,
   Camera,
   Check,
+  CloudSun,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -79,6 +80,12 @@ import { ConflictResolveDialog } from "./ConflictResolveDialog";
 import { EntityContactSyncDialog } from "./EntityContactSyncDialog";
 import { JournalPhotosStrip, useImmichDayPhotoMeta } from "./JournalPhotosStrip";
 import { JournalTasksPanel, useCarryoverTasksCount } from "./JournalTasksPanel";
+import {
+  describeWmo,
+  JournalWeatherBanner,
+  JournalWeatherPanel,
+  useJournalWeatherMeta,
+} from "./JournalWeatherCard";
 import { NoteHistoryDialog } from "./NoteHistoryDialog";
 import { TimeSeriesDialog } from "./TimeSeriesDialog";
 
@@ -761,6 +768,8 @@ export function EntityView({
   }, [activeTab, objectRelationTabs, objectPropertyTabs]);
 
   const immichMeta = useImmichDayPhotoMeta(journalDayKey);
+  const weatherMeta = useJournalWeatherMeta(journalDayKey);
+  const weatherEnabled = Boolean(weatherMeta.data?.configured && weatherMeta.data?.enabled);
   const carryoverCountRaw = useCarryoverTasksCount(
     journalDayKey && onEnsureJournalDay ? journalDayKey : null,
     dailyRefreshTick,
@@ -794,6 +803,7 @@ export function EntityView({
         "notes",
         ...journalTabTypes.map((t) => `daytype:${t.id}`),
         ...(immichMeta.configured ? ["photos"] : []),
+        ...(weatherEnabled ? ["weather"] : []),
         ...(onEnsureJournalDay ? ["carryover"] : []),
         ...objectRelationTabs.map((r) => r.key),
         ...objectPropertyTabs.map((p) => p.key),
@@ -1739,6 +1749,41 @@ export function EntityView({
             <span className="entity-tab-count">{immichMeta.count}</span>
           </button>
         )}
+        {journalDayKey && weatherEnabled && (
+          <button
+            ref={(el) => {
+              tabRefs.current.weather = el;
+            }}
+            type="button"
+            role="tab"
+            id="entity-tab-weather"
+            aria-selected={activeTab === "weather"}
+            tabIndex={activeTab === "weather" ? 0 : -1}
+            className="entity-tab"
+            data-active={activeTab === "weather"}
+            onClick={() => setActiveTab("weather")}
+            title={tx(
+              "Wettervorhersage, DWD-Regenradar & Prognose-Abgleich anzeigen",
+              "View weather forecast, DWD rain radar & forecast comparison",
+            )}
+          >
+            <CloudSun size={15} />
+            <span>{tx("Wetter", "Weather")}</span>
+            {(() => {
+              const s =
+                weatherMeta.data?.dayKind === "past"
+                  ? weatherMeta.data?.actual
+                  : weatherMeta.data?.liveForecast;
+              if (!s) return null;
+              const ic = describeWmo(s.weatherCode, locale).icon;
+              return (
+                <span className="entity-tab-count">
+                  {ic} {s.tempMax !== null ? `${Math.round(s.tempMax)}°` : ""}
+                </span>
+              );
+            })()}
+          </button>
+        )}
         {journalDayKey && onEnsureJournalDay && (
           <button
             ref={(el) => {
@@ -1954,6 +1999,29 @@ export function EntityView({
               onAddAttachment={onAddAttachment}
               onInsertInlineImage={(meta, caption) => {
                 insertImageRef.current?.(meta, caption);
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Dedicated Daily Weather, DWD RADVOR Radar & Forecast-vs-Actual Tab */}
+      {journalDayKey && weatherEnabled && (
+        <div
+          id="entity-panel-weather"
+          role="tabpanel"
+          aria-labelledby="entity-tab-weather"
+          className="entity-tab-panel"
+          hidden={activeTab !== "weather"}
+        >
+          {activeTab === "weather" && (
+            <JournalWeatherPanel
+              dayKey={journalDayKey}
+              data={weatherMeta.data}
+              loading={weatherMeta.loading}
+              onRefresh={weatherMeta.refresh}
+              onJournalFactsWritten={() => {
+                api.triggerSync().catch(() => {});
               }}
             />
           )}
@@ -2433,6 +2501,12 @@ export function EntityView({
         className="entity-tab-panel"
         hidden={activeTab !== "notes"}
       >
+        {journalDayKey && weatherEnabled && (
+          <JournalWeatherBanner
+            data={weatherMeta.data}
+            onOpenWeatherTab={() => setActiveTab("weather")}
+          />
+        )}
         {/* Rich-Text Document Body */}
         <section aria-label={tx("Dokument & Notizen", "Document & Notes")}>
           {conflict && (

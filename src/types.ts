@@ -593,6 +593,17 @@ export interface PublicImapSettings {
   source: string;
 }
 
+export interface PublicWeatherSettings {
+  enabled: boolean;
+  locationName: string;
+  latitude: number | null;
+  longitude: number | null;
+  writeJournalFacts: boolean;
+  enableRadvor: boolean;
+  configured: boolean;
+  source: string;
+}
+
 export interface PublicServerSettings {
   ai: PublicAiSettings;
   sensitiveAi: PublicAiSettings;
@@ -601,6 +612,7 @@ export interface PublicServerSettings {
   workspaceModel?: WorkspaceModelSettings;
   transcription?: PublicTranscriptionSettings;
   imap?: PublicImapSettings;
+  weather?: PublicWeatherSettings;
 }
 
 export interface UpdateAiSettingsPayload {
@@ -660,6 +672,184 @@ export interface UpdateServerSettingsInput {
     markAsRead?: boolean;
     maxPerSync?: number;
   };
+  weather?: {
+    enabled?: boolean;
+    locationName?: string;
+    latitude?: number;
+    longitude?: number;
+    clearLocation?: boolean;
+    writeJournalFacts?: boolean;
+    enableRadvor?: boolean;
+  };
+}
+
+export interface WeatherHourPoint {
+  time: string;
+  temp: number | null;
+  precip: number | null;
+  precipProb: number | null;
+  cloudCover: number | null;
+  windSpeed: number | null;
+  windGust: number | null;
+  windDir: number | null;
+  weatherCode: number | null;
+  uvIndex: number | null;
+  source: string;
+}
+
+export interface WeatherDaySummary {
+  targetDate: string;
+  model: string;
+  tempMin: number | null;
+  tempMax: number | null;
+  precipSum: number | null;
+  precipProbMax: number | null;
+  windMax: number | null;
+  gustMax: number | null;
+  uvMax: number | null;
+  weatherCode: number | null;
+  windSeverity: number;
+  hours: WeatherHourPoint[];
+}
+
+export interface WeatherSnapshotRecord {
+  targetDate: string;
+  forecastDate: string;
+  leadDays: number;
+  capturedAt: string;
+  model: string;
+  tempMin: number | null;
+  tempMax: number | null;
+  precipSum: number | null;
+  precipProbMax: number | null;
+  windMax: number | null;
+  gustMax: number | null;
+  uvMax: number | null;
+  weatherCode: number | null;
+  hours: WeatherHourPoint[];
+}
+
+export interface WeatherActualRecord {
+  targetDate: string;
+  fetchedAt: string;
+  stationName: string | null;
+  tempMin: number | null;
+  tempMax: number | null;
+  tempAvg: number | null;
+  precipSum: number | null;
+  windMax: number | null;
+  cloudAvg: number | null;
+  weatherCode: number | null;
+  hours: WeatherHourPoint[];
+  journalFactsWrittenAt: string | null;
+}
+
+export interface WeatherComparisonItem {
+  leadDays: number;
+  forecastDate: string;
+  model: string;
+  forecastTempMin: number | null;
+  forecastTempMax: number | null;
+  forecastPrecipSum: number | null;
+  forecastWeatherCode: number | null;
+  deltaTempMin: number | null;
+  deltaTempMax: number | null;
+  deltaPrecipMm: number | null;
+  rainPredicted: boolean;
+  rainActual: boolean;
+  rainHit: boolean;
+}
+
+export interface RadvorStep {
+  timestamp: string;
+  precipMm: number;
+  precipRateMmh: number;
+  precipMax15kmMmh: number;
+  coverage15km: number;
+  nearestDistKm: number | null;
+  nearestCardinal: string | null;
+}
+
+export interface RainAlertInfo {
+  status: "raining" | "upcoming" | "dry";
+  source: "radvor" | "forecast" | "none";
+  headlineDe: string;
+  headlineEn: string;
+  detailDe: string;
+  detailEn: string;
+  startsInMinutes: number | null;
+  endsInMinutes: number | null;
+  nearestDistKm: number | null;
+  nearestCardinal: string | null;
+  steps: RadvorStep[];
+}
+
+export interface WeatherDayResponse {
+  configured: boolean;
+  enabled: boolean;
+  locationName: string;
+  stationName: string | null;
+  date: string;
+  dayKind: "past" | "today" | "future";
+  writeJournalFacts: boolean;
+  liveForecast: WeatherDaySummary | null;
+  rainAlert: RainAlertInfo | null;
+  snapshots: WeatherSnapshotRecord[];
+  actual: WeatherActualRecord | null;
+  comparisons: WeatherComparisonItem[];
+  error: string | null;
+}
+
+export interface WeatherLeadAccuracy {
+  leadDays: number;
+  sampleCount: number;
+  maeTempMax: number | null;
+  maeTempMin: number | null;
+  biasTempMax: number | null;
+  maePrecipMm: number | null;
+  rainHits: number;
+  rainTotal: number;
+  rainAccuracyPct: number | null;
+}
+
+export interface WeatherAccuracyDayRow {
+  targetDate: string;
+  actualTempMin: number | null;
+  actualTempMax: number | null;
+  actualPrecipSum: number | null;
+  actualWeatherCode: number | null;
+  lead1TempMax: number | null;
+  lead1PrecipSum: number | null;
+  lead1DeltaMax: number | null;
+  lead1RainHit: boolean | null;
+  lead3TempMax: number | null;
+  lead3PrecipSum: number | null;
+  lead3DeltaMax: number | null;
+  lead3RainHit: boolean | null;
+}
+
+export interface WeatherAccuracyResponse {
+  days: number;
+  locationName: string;
+  totalActualDays: number;
+  byLead: WeatherLeadAccuracy[];
+  recentDays: WeatherAccuracyDayRow[];
+}
+
+export interface GeocodeResultItem {
+  name: string;
+  latitude: number;
+  longitude: number;
+  country: string;
+  region: string;
+}
+
+export interface WeatherSyncSummary {
+  snapshotsSaved: number;
+  actualsSaved: number;
+  journalFactsWritten: number;
+  stationName: string | null;
+  message: string;
 }
 
 export interface EmailMatchedContact {
@@ -1072,4 +1262,30 @@ export interface WhatsappImportResult {
   messagesSkipped: number;
   attachmentsImported: number;
   createdEntityIds: string[];
+}
+
+export interface ClipPageRequest {
+  url: string;
+  title?: string | null;
+  author?: string | null;
+  siteName?: string | null;
+  excerpt?: string | null;
+  contentHtml?: string | null;
+  contentText?: string | null;
+  typeName?: string | null;
+  imageUrls?: string[];
+  downloadImages?: boolean;
+}
+
+export interface ClipPageResponse {
+  entityId: string;
+  title: string;
+  typeName: string;
+  url: string;
+  updated: boolean;
+  attachmentsCreated: number;
+  blockCount: number;
+  warnings: string[];
+  appendedTurns?: number;
+  unchanged?: boolean;
 }

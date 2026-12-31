@@ -28,6 +28,7 @@ async fn main() {
 
     let sync_db_path = PathBuf::from(&data_dir).join("seshat-sync.db");
     let view_db_path = PathBuf::from(&data_dir).join("seshat-view.db");
+    let weather_db_path = PathBuf::from(&data_dir).join("seshat-weather.db");
     let settings_path = PathBuf::from(&data_dir).join("server-settings.json");
 
     let store =
@@ -35,7 +36,8 @@ async fn main() {
     let view = SeshatDb::open(&view_db_path).expect("failed to open Seshat view SQLite database");
 
     let state = ServerState::new(store, view, sync_token, web_dir.clone())
-        .with_settings_path(settings_path);
+        .with_settings_path(settings_path)
+        .with_weather_db_path(weather_db_path);
     if state.sync_token.is_none() {
         tracing::warn!(
             "SESHAT_SYNC_TOKEN ist leer/nicht gesetzt — alle /api/v1/* Endpunkte antworten fail-closed mit 503!"
@@ -43,6 +45,7 @@ async fn main() {
     }
 
     seshat_server::nextcloud_caldav::spawn_journal_tasks_sync_scheduler(state.clone());
+    seshat_server::weather::spawn_weather_scheduler(state.clone());
 
     let app = build_router(state);
     let addr = SocketAddr::from(([0, 0, 0, 0], port));

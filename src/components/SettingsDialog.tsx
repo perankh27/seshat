@@ -5,12 +5,14 @@ import {
   Calendar,
   Camera,
   Check,
+  CloudSun,
   Layers,
   Loader2,
   Lock,
   Mail,
   PlugZap,
   RefreshCw,
+  Search,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -19,6 +21,7 @@ import { useI18n } from "../i18n";
 import type {
   AiModelOption,
   EntityRefBadge,
+  GeocodeResultItem,
   IntegrationTestResult,
   PublicServerSettings,
   UpdateServerSettingsInput,
@@ -26,7 +29,7 @@ import type {
 import { resolveWorkspaceModel, saveCachedWorkspaceModel } from "../utils/workspaceModel";
 import { ModalDialog } from "./ModalDialog";
 
-export type SettingsTab = "ai" | "sensitive_ai" | "caldav" | "immich" | "transcription" | "imap" | "model";
+export type SettingsTab = "ai" | "sensitive_ai" | "caldav" | "immich" | "transcription" | "imap" | "weather" | "model";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -149,7 +152,7 @@ export function SettingsDialog({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState<
-    "ai" | "sensitive_ai" | "caldav" | "immich" | "transcription" | "imap" | null
+    "ai" | "sensitive_ai" | "caldav" | "immich" | "transcription" | "imap" | "weather" | null
   >(null);
   const [error, setError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
@@ -229,6 +232,18 @@ export function SettingsDialog({
   const [imapProcessedFolder, setImapProcessedFolder] = useState("");
   const [imapMarkAsRead, setImapMarkAsRead] = useState(true);
   const [imapMaxPerSync, setImapMaxPerSync] = useState("25");
+
+  // Weather state
+  const [weatherEnabled, setWeatherEnabled] = useState(false);
+  const [weatherLocationName, setWeatherLocationName] = useState("");
+  const [weatherLat, setWeatherLat] = useState("");
+  const [weatherLon, setWeatherLon] = useState("");
+  const [weatherWriteFacts, setWeatherWriteFacts] = useState(false);
+  const [weatherEnableRadvor, setWeatherEnableRadvor] = useState(true);
+  const [weatherGeoQuery, setWeatherGeoQuery] = useState("");
+  const [weatherGeoResults, setWeatherGeoResults] = useState<GeocodeResultItem[]>([]);
+  const [weatherGeoBusy, setWeatherGeoBusy] = useState(false);
+  const [weatherSyncing, setWeatherSyncing] = useState(false);
 
   const hydrateFromServer = (data: PublicServerSettings) => {
     setLoaded(data);
@@ -324,6 +339,26 @@ export function SettingsDialog({
     setImapMarkAsRead(nextImapMarkRead);
     setImapMaxPerSync(nextImapMax);
 
+    const nextWeatherEnabled = data.weather?.enabled ?? false;
+    const nextWeatherLoc = data.weather?.locationName || "";
+    const nextWeatherLat =
+      data.weather?.latitude !== null && data.weather?.latitude !== undefined
+        ? String(data.weather.latitude)
+        : "";
+    const nextWeatherLon =
+      data.weather?.longitude !== null && data.weather?.longitude !== undefined
+        ? String(data.weather.longitude)
+        : "";
+    const nextWeatherWriteFacts = data.weather?.writeJournalFacts ?? false;
+    const nextWeatherRadvor = data.weather?.enableRadvor ?? true;
+    setWeatherEnabled(nextWeatherEnabled);
+    setWeatherLocationName(nextWeatherLoc);
+    setWeatherLat(nextWeatherLat);
+    setWeatherLon(nextWeatherLon);
+    setWeatherWriteFacts(nextWeatherWriteFacts);
+    setWeatherEnableRadvor(nextWeatherRadvor);
+    setWeatherGeoResults([]);
+
     const resolvedModel = resolveWorkspaceModel(types, data.workspaceModel ?? null);
     setWmJournalTypeId(resolvedModel.journalTypeId);
     setWmCommTypeId(resolvedModel.communicationTypeId);
@@ -390,6 +425,12 @@ export function SettingsDialog({
         imapProcessedFolder: nextImapProc.trim(),
         imapMarkAsRead: nextImapMarkRead,
         imapMaxPerSync: nextImapMax.trim(),
+        weatherEnabled: nextWeatherEnabled,
+        weatherLocationName: nextWeatherLoc.trim(),
+        weatherLat: nextWeatherLat.trim(),
+        weatherLon: nextWeatherLon.trim(),
+        weatherWriteFacts: nextWeatherWriteFacts,
+        weatherEnableRadvor: nextWeatherRadvor,
       }),
     );
   };
@@ -470,6 +511,12 @@ export function SettingsDialog({
     imapProcessedFolder: imapProcessedFolder.trim(),
     imapMarkAsRead,
     imapMaxPerSync: imapMaxPerSync.trim(),
+    weatherEnabled,
+    weatherLocationName: weatherLocationName.trim(),
+    weatherLat: weatherLat.trim(),
+    weatherLon: weatherLon.trim(),
+    weatherWriteFacts,
+    weatherEnableRadvor,
   });
   const isDirty = Boolean(initialSnapshot) && currentSnapshot !== initialSnapshot;
 
@@ -572,6 +619,20 @@ export function SettingsDialog({
         markAsRead: imapMarkAsRead,
         maxPerSync: Math.max(1, Number.parseInt(imapMaxPerSync, 10) || 25),
       },
+      weather: (() => {
+        const parsedLat = Number.parseFloat(weatherLat.replace(",", "."));
+        const parsedLon = Number.parseFloat(weatherLon.replace(",", "."));
+        const hasCoords = Number.isFinite(parsedLat) && Number.isFinite(parsedLon);
+        return {
+          enabled: weatherEnabled,
+          locationName: weatherLocationName.trim(),
+          latitude: hasCoords ? parsedLat : undefined,
+          longitude: hasCoords ? parsedLon : undefined,
+          clearLocation: !hasCoords && !weatherLocationName.trim(),
+          writeJournalFacts: weatherWriteFacts,
+          enableRadvor: weatherEnableRadvor,
+        };
+      })(),
     };
   };
 
@@ -595,6 +656,7 @@ export function SettingsDialog({
       const updated = await api.updateServerSettings(buildDraftPayload());
       hydrateFromServer(updated);
       window.dispatchEvent(new CustomEvent("seshat:immich-settings-changed"));
+      window.dispatchEvent(new CustomEvent("seshat:weather-settings-changed"));
       setJustSaved(true);
       setSaveNotice(tx("Einstellungen auf dem Server gespeichert.", "Settings saved on server."));
       onSaved?.();
@@ -609,7 +671,7 @@ export function SettingsDialog({
   };
 
   const handleTest = async (
-    kind: "ai" | "sensitive_ai" | "caldav" | "immich" | "transcription" | "imap",
+    kind: "ai" | "sensitive_ai" | "caldav" | "immich" | "transcription" | "imap" | "weather",
   ) => {
     setTesting(kind);
     setError(null);
@@ -821,6 +883,23 @@ export function SettingsDialog({
               <Mail size={15} />
               <span>{tx("E-Mail (IMAP)", "Email (IMAP)")}</span>
               {loaded?.imap?.configured && <span className="entity-tab-count">✓</span>}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "weather"}
+              className="entity-tab"
+              data-active={tab === "weather"}
+              onClick={() => {
+                setTab("weather");
+                setTestResult(null);
+              }}
+            >
+              <CloudSun size={15} />
+              <span>{tx("Wetter", "Weather")}</span>
+              {loaded?.weather?.configured && loaded?.weather?.enabled && (
+                <span className="entity-tab-count">✓</span>
+              )}
             </button>
             <button
               type="button"
@@ -1703,6 +1782,197 @@ export function SettingsDialog({
                   <span>{tx("Importierte Mails als gelesen markieren", "Mark imported emails as read")}</span>
                 </label>
               </div>
+            </div>
+          ) : tab === "weather" ? (
+            <div className="form-grid">
+              <div className="field field-full" style={{ fontSize: "0.82rem", color: "var(--text-muted)", lineHeight: 1.45 }}>
+                {tx(
+                  "Zeigt im Tagesjournal die aktuelle Wettervorhersage (Open-Meteo ICON-D2 / ECMWF), die 5-Minuten-Regenvorhersage (DWD RADVOR) und gleicht gespeicherte Vorhersagen (+0d/+1d/+2d/+3d/+5d) automatisch mit den echten DWD-Stationsmessungen (Bright Sky) ab – komplett ohne API-Key.",
+                  "Shows daily forecasts (Open-Meteo ICON-D2 / ECMWF), 5-minute rain radar nowcasts (DWD RADVOR), and automatically compares saved forecasts (+0d/+1d/+2d/+3d/+5d) against actual DWD station measurements (Bright Sky) — no API key required.",
+                )}
+              </div>
+
+              <div className="field field-full">
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem", cursor: "pointer", fontWeight: 600 }}>
+                  <input
+                    type="checkbox"
+                    checked={weatherEnabled}
+                    onChange={(e) => setWeatherEnabled(e.target.checked)}
+                  />
+                  <span>{tx("Wetter-Vorhersage & Ist-Abgleich aktivieren", "Enable weather forecast & actual comparison")}</span>
+                </label>
+              </div>
+
+              <div className="field field-full">
+                <label htmlFor="set-weather-geo">{tx("Ort suchen (Open-Meteo Geocoding)", "Search location (Open-Meteo Geocoding)")}</label>
+                <div style={{ display: "flex", gap: "0.4rem" }}>
+                  <input
+                    id="set-weather-geo"
+                    className="input"
+                    value={weatherGeoQuery}
+                    onChange={(e) => setWeatherGeoQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        const q = weatherGeoQuery.trim();
+                        if (q.length < 2) return;
+                        setWeatherGeoBusy(true);
+                        api
+                          .geocodeWeather(q)
+                          .then(setWeatherGeoResults)
+                          .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+                          .finally(() => setWeatherGeoBusy(false));
+                      }
+                    }}
+                    placeholder={tx("z. B. Regensburg, München, Berlin…", "e.g. Munich, Berlin, Zurich…")}
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={weatherGeoBusy || weatherGeoQuery.trim().length < 2}
+                    onClick={() => {
+                      const q = weatherGeoQuery.trim();
+                      if (q.length < 2) return;
+                      setWeatherGeoBusy(true);
+                      api
+                        .geocodeWeather(q)
+                        .then(setWeatherGeoResults)
+                        .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+                        .finally(() => setWeatherGeoBusy(false));
+                    }}
+                  >
+                    {weatherGeoBusy ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
+                    <span>{tx("Suchen", "Search")}</span>
+                  </button>
+                </div>
+                {weatherGeoResults.length > 0 && (
+                  <div className="weather-geo-results">
+                    {weatherGeoResults.map((item, idx) => (
+                      <button
+                        key={`${item.name}-${item.latitude}-${item.longitude}-${idx}`}
+                        type="button"
+                        className="weather-geo-item"
+                        onClick={() => {
+                          setWeatherLocationName(item.name);
+                          setWeatherLat(item.latitude.toFixed(4));
+                          setWeatherLon(item.longitude.toFixed(4));
+                          setWeatherEnabled(true);
+                          setWeatherGeoResults([]);
+                          setWeatherGeoQuery("");
+                        }}
+                      >
+                        <strong>{item.name}</strong>
+                        <span>
+                          {[item.region, item.country].filter(Boolean).join(", ")} ({item.latitude.toFixed(3)}, {item.longitude.toFixed(3)})
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="field field-full">
+                <label htmlFor="set-weather-loc">{tx("Anzeigename des Standorts", "Location display name")}</label>
+                <input
+                  id="set-weather-loc"
+                  className="input"
+                  value={weatherLocationName}
+                  onChange={(e) => setWeatherLocationName(e.target.value)}
+                  placeholder={tx("z. B. Wohnort", "e.g. Home")}
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="set-weather-lat">{tx("Breitengrad (Latitude)", "Latitude")}</label>
+                <input
+                  id="set-weather-lat"
+                  className="input"
+                  value={weatherLat}
+                  onChange={(e) => setWeatherLat(e.target.value)}
+                  placeholder="48.1351"
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="set-weather-lon">{tx("Längengrad (Longitude)", "Longitude")}</label>
+                <input
+                  id="set-weather-lon"
+                  className="input"
+                  value={weatherLon}
+                  onChange={(e) => setWeatherLon(e.target.value)}
+                  placeholder="11.5820"
+                />
+              </div>
+
+              <div className="field field-full">
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={weatherEnableRadvor}
+                    onChange={(e) => setWeatherEnableRadvor(e.target.checked)}
+                  />
+                  <span>
+                    {tx(
+                      "DWD RADVOR 5-Minuten-Regenradar (Deutschland, ~2 Std. Live-Nowcast)",
+                      "DWD RADVOR 5-minute rain radar (Germany, ~2h live nowcast)",
+                    )}
+                  </span>
+                </label>
+              </div>
+
+              <div className="field field-full">
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={weatherWriteFacts}
+                    onChange={(e) => setWeatherWriteFacts(e.target.checked)}
+                  />
+                  <span>
+                    {tx(
+                      "Ist-Wetter automatisch als kompakte Journal-Facts speichern (Wetter, Temp Max/Min, Niederschlag)",
+                      "Automatically save actual weather as compact Journal facts (Weather, Temp Max/Min, Precipitation)",
+                    )}
+                  </span>
+                </label>
+                <small style={{ color: "var(--text-muted)" }}>
+                  {tx(
+                    "Schreibt für abgeschlossene Tage (die bereits ein Tagesjournal haben) automatisch die gemessenen DWD-Werte – sofort nutzbar in Zeitreihen-Charts und für den KI-Assistenten.",
+                    "Automatically records measured DWD values on completed daily journals — immediately queryable in time-series charts and the AI assistant.",
+                  )}
+                </small>
+              </div>
+
+              {loaded?.weather?.configured && loaded?.weather?.enabled && (
+                <div className="field field-full">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ alignSelf: "flex-start" }}
+                    disabled={weatherSyncing || saving}
+                    onClick={() => {
+                      setWeatherSyncing(true);
+                      setError(null);
+                      setTestResult(null);
+                      api
+                        .syncWeatherNow()
+                        .then((res) => {
+                          setTestResult({ ok: true, message: res.message });
+                          window.dispatchEvent(new CustomEvent("seshat:weather-settings-changed"));
+                        })
+                        .catch((err) =>
+                          setTestResult({
+                            ok: false,
+                            message: err instanceof Error ? err.message : String(err),
+                          }),
+                        )
+                        .finally(() => setWeatherSyncing(false));
+                    }}
+                  >
+                    {weatherSyncing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                    <span>{tx("Vorhersage-Snapshots & DWD-Ist jetzt abrufen", "Fetch forecast snapshots & DWD actuals now")}</span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="form-grid">

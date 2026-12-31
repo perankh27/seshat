@@ -12884,3 +12884,584 @@ dialog.help-dialog-wide {
     flex-shrink: 0;
   }
 }
+
+/* ==================== LaTeX Math (KaTeX) ==================== */
+
+.seshat-math-block {
+  margin-block: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.seshat-math-block[data-selected="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.seshat-math-textarea {
+  min-block-size: 4.2rem;
+}
+
+.seshat-math-preview-col {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+}
+
+.seshat-math-display {
+  inline-size: 100%;
+  text-align: center;
+  overflow-x: auto;
+  padding-block: 0.25rem;
+}
+
+.seshat-math-katex .katex-display {
+  margin: 0.2rem 0;
+}
+
+.seshat-math-empty {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.seshat-math-error {
+  margin-block-start: 0.4rem;
+  padding: 0.35rem 0.55rem;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  text-align: start;
+  word-break: break-word;
+}
+
+.seshat-math-caption {
+  margin-block-start: 0.45rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.seshat-math-inline {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: baseline;
+  border-radius: 4px;
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+
+.seshat-math-inline[data-selected="true"] {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.seshat-math-inline-rendered {
+  display: inline-block;
+  padding: 0.05rem 0.22rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.seshat-math-inline-rendered:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.seshat-math-inline-rendered.is-error {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+
+.seshat-math-inline-empty {
+  display: inline-block;
+  padding: 0.04rem 0.3rem;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  cursor: pointer;
+}
+
+.seshat-math-inline-editor {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.22rem;
+  padding: 0.12rem 0.32rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  vertical-align: middle;
+}
+
+.seshat-math-inline-delim {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--accent);
+  font-size: 0.82rem;
+}
+
+.seshat-math-inline-input {
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  min-inline-size: 5rem;
+}
+
+.seshat-math-inline-live-preview {
+  padding-inline: 0.35rem;
+  border-inline-start: 1px solid var(--border);
+  font-size: 0.92rem;
+}
+
+.seshat-math-inline-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 20px;
+  block-size: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.seshat-math-inline-action:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.seshat-math-inline-action.is-danger:hover {
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
+}
+
+/* ==================== Daily Journal Weather & Forecast Accuracy ==================== */
+
+.weather-geo-results {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-block-start: 0.35rem;
+  padding: 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+.weather-geo-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding: 0.4rem 0.55rem;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text);
+  font-size: 0.84rem;
+  text-align: start;
+  cursor: pointer;
+}
+
+.weather-geo-item:hover {
+  background: var(--bg-elevated);
+}
+
+.weather-geo-item span {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.journal-weather-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  inline-size: 100%;
+  margin-block-end: 0.65rem;
+  padding: 0.42rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-size: 0.82rem;
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.journal-weather-strip:hover {
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+}
+
+.journal-weather-strip[data-rain-status="raining"],
+.journal-weather-strip[data-rain-status="upcoming"] {
+  border-color: color-mix(in srgb, #0284c7 45%, var(--border));
+  background: color-mix(in srgb, #0284c7 7%, var(--bg-subtle));
+}
+
+.journal-weather-strip-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  min-inline-size: 0;
+}
+
+.journal-weather-strip-icon {
+  font-size: 1.05rem;
+  line-height: 1;
+}
+
+.journal-weather-strip-temp {
+  font-weight: 700;
+}
+
+.journal-weather-strip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  color: var(--text-muted);
+}
+
+.journal-weather-rain-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.08rem 0.48rem;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  background: color-mix(in srgb, #0284c7 18%, transparent);
+  color: #0369a1;
+}
+
+[data-theme="dark"] .journal-weather-rain-pill {
+  color: #7dd3fc;
+}
+
+.journal-weather-dry-pill,
+.journal-weather-delta-pill {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.journal-weather-strip-loc {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.journal-weather-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.journal-weather-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.journal-weather-head-left {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.journal-weather-hero-icon {
+  font-size: 2rem;
+  line-height: 1;
+}
+
+.journal-weather-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  font-size: 0.96rem;
+}
+
+.journal-weather-date-badge {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.journal-weather-sub {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-block-start: 0.12rem;
+}
+
+.journal-weather-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.journal-weather-alert {
+  padding: 0.65rem 0.8rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+
+.journal-weather-alert[data-status="raining"],
+.journal-weather-alert[data-status="upcoming"] {
+  border-color: color-mix(in srgb, #0284c7 50%, var(--border));
+  background: color-mix(in srgb, #0284c7 9%, var(--bg-elevated));
+}
+
+.journal-weather-alert-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  font-size: 0.88rem;
+}
+
+.journal-weather-alert-detail {
+  font-size: 0.79rem;
+  color: var(--text-muted);
+}
+
+.journal-weather-radvor-bars {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(4px, 1fr));
+  align-items: end;
+  gap: 3px;
+  block-size: 34px;
+  margin-block-start: 0.25rem;
+  padding-block-start: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.journal-weather-radvor-bar-col {
+  display: flex;
+  align-items: flex-end;
+  block-size: 100%;
+}
+
+.journal-weather-radvor-bar {
+  inline-size: 100%;
+  border-radius: 2px 2px 0 0;
+  background: var(--border-strong);
+  opacity: 0.45;
+}
+
+.journal-weather-radvor-bar[data-wet="true"] {
+  background: #0284c7;
+  opacity: 0.9;
+}
+
+.journal-weather-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 0.55rem;
+}
+
+.journal-weather-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.6rem 0.72rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+
+.journal-weather-kpi-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.journal-weather-kpi-val {
+  font-size: 0.96rem;
+}
+
+.journal-weather-kpi-sub {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.journal-weather-wind-tag {
+  align-self: flex-start;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.06rem 0.42rem;
+  border-radius: 999px;
+}
+
+.journal-weather-wind-tag[data-tone="ok"] {
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+  color: var(--success);
+}
+
+.journal-weather-wind-tag[data-tone="warn"] {
+  background: color-mix(in srgb, var(--warning) 20%, transparent);
+  color: var(--warning);
+}
+
+.journal-weather-wind-tag[data-tone="high"] {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+}
+
+.journal-weather-facts-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--success);
+}
+
+.journal-weather-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+
+.journal-weather-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.journal-weather-section-head h4 {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.88rem;
+}
+
+.journal-weather-lead-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.journal-weather-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 0.55rem;
+}
+
+.journal-weather-compare-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.55rem 0.68rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+.weather-hit-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--success);
+}
+
+.weather-hit-miss {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--danger);
+}
+
+.journal-weather-table-wrap {
+  overflow-x: auto;
+}
+
+.journal-weather-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.journal-weather-table th,
+.journal-weather-table td {
+  text-align: start;
+  padding: 0.38rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.journal-weather-table th {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.journal-weather-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.journal-weather-hours-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(60px, 1fr));
+  gap: 0.35rem;
+}
+
+.journal-weather-hour-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.12rem;
+  padding: 0.38rem 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  font-size: 0.78rem;
+}
+
+.journal-weather-hour-time {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.journal-weather-hour-icon {
+  font-size: 1rem;
+}
+
+.journal-weather-hour-rain {
+  font-size: 0.68rem;
+  color: #0284c7;
+}

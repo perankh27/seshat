@@ -24,6 +24,7 @@ import {
   Maximize2,
   Pencil,
   ScanText,
+  Sigma,
   Sparkles,
   Trash2,
   X,
@@ -34,6 +35,7 @@ import { useI18n } from "../i18n";
 import type { AttachmentMeta, EntityListItem, OcrAttachmentResult, PredicateDef } from "../types";
 import { formatNumber, parseNumericFactInput, toLocalDayKey } from "../utils/format";
 import { EmbedObjectCard } from "./EmbedObjectCard";
+import { MathFormula } from "./MathFormula";
 import { MermaidDiagram } from "./MermaidDiagram";
 
 // In-memory cache for Tauri base64 data URLs so inline images don't flicker on re-render
@@ -1777,5 +1779,346 @@ export const SeshatMermaidNode = Node.create({
 
   addNodeView() {
     return ReactNodeViewRenderer(MermaidNodeView);
+  },
+});
+
+// ==================== LaTeX Math Block & Inline Nodes (KaTeX) ====================
+
+const DEFAULT_MATH_BLOCK_LATEX = `\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}`;
+
+function MathBlockNodeView({ node, updateAttributes, deleteNode, selected }: NodeViewProps) {
+  const { tx } = useI18n();
+  const latex = typeof node.attrs.latex === "string" ? node.attrs.latex : "";
+  const viewMode = (node.attrs.viewMode as "split" | "preview" | "code") || "split";
+  const caption = typeof node.attrs.caption === "string" ? node.attrs.caption : "";
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    navigator.clipboard?.writeText(latex).catch(() => {});
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <NodeViewWrapper
+      className="seshat-math-block"
+      data-selected={selected}
+      data-mode={viewMode}
+      contentEditable={false}
+    >
+      <div className="seshat-mermaid-head">
+        <span className="seshat-mermaid-badge">
+          <Sigma size={13} />
+          <span>LaTeX</span>
+        </span>
+        <div className="seshat-mermaid-controls">
+          <div className="seshat-mermaid-mode-group" role="group" aria-label={tx("Ansicht", "View mode")}>
+            <button
+              type="button"
+              className="seshat-mermaid-mode-btn"
+              data-active={viewMode === "preview"}
+              title={tx("Nur Formel anzeigen", "Formula only")}
+              onClick={() => updateAttributes({ viewMode: "preview" })}
+            >
+              <Eye size={13} />
+              <span>{tx("Vorschau", "Preview")}</span>
+            </button>
+            <button
+              type="button"
+              className="seshat-mermaid-mode-btn"
+              data-active={viewMode === "split"}
+              title={tx("LaTeX-Code & Vorschau nebeneinander", "Code & preview side by side")}
+              onClick={() => updateAttributes({ viewMode: "split" })}
+            >
+              <Columns2 size={13} />
+              <span>{tx("Split", "Split")}</span>
+            </button>
+            <button
+              type="button"
+              className="seshat-mermaid-mode-btn"
+              data-active={viewMode === "code"}
+              title={tx("Nur LaTeX-Code", "LaTeX code only")}
+              onClick={() => updateAttributes({ viewMode: "code" })}
+            >
+              <Code2 size={13} />
+              <span>{tx("Code", "Code")}</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            title={tx("LaTeX kopieren", "Copy LaTeX")}
+            onClick={handleCopy}
+          >
+            {copied ? <Check size={13} /> : <Copy size={13} />}
+          </button>
+          <button
+            type="button"
+            className="icon-btn btn-danger"
+            title={tx("Formelblock entfernen", "Remove math block")}
+            onClick={() => deleteNode()}
+          >
+            <Trash2 size={13} />
+          </button>
+        </div>
+      </div>
+
+      <div className="seshat-mermaid-body">
+        {viewMode !== "preview" && (
+          <div className="seshat-mermaid-editor-col">
+            <textarea
+              className="seshat-mermaid-textarea seshat-math-textarea"
+              value={latex}
+              rows={Math.max(2, Math.min(12, latex.split("\n").length + 1))}
+              spellCheck={false}
+              placeholder={tx(
+                "z. B. \\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}",
+                "e.g. \\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}",
+              )}
+              onChange={(e) => updateAttributes({ latex: e.target.value })}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  updateAttributes({ viewMode: "preview" });
+                }
+              }}
+            />
+            <input
+              type="text"
+              className="input seshat-mermaid-caption-input"
+              value={caption}
+              placeholder={tx("Optional: Beschriftung…", "Optional: caption…")}
+              onChange={(e) => updateAttributes({ caption: e.target.value })}
+              onKeyDown={(e) => e.stopPropagation()}
+            />
+          </div>
+        )}
+        {viewMode !== "code" && (
+          <div className="seshat-mermaid-preview-col seshat-math-preview-col">
+            <MathFormula
+              latex={latex}
+              displayMode
+              caption={caption || undefined}
+              onDoubleClick={() => updateAttributes({ viewMode: "split" })}
+            />
+          </div>
+        )}
+      </div>
+    </NodeViewWrapper>
+  );
+}
+
+export const SeshatMathBlockNode = Node.create({
+  name: "seshatMathBlock",
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: true,
+
+  addAttributes() {
+    return {
+      latex: { default: DEFAULT_MATH_BLOCK_LATEX },
+      viewMode: { default: "split" },
+      caption: { default: "" },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: 'div[data-type="seshat-math-block"]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      "div",
+      mergeAttributes(HTMLAttributes, { "data-type": "seshat-math-block" }),
+      HTMLAttributes.latex ?? "",
+    ];
+  },
+
+  addInputRules() {
+    return [
+      new InputRule({
+        find: /^\$\$\s$/,
+        handler: ({ state, range }) => {
+          const { tr } = state;
+          const node = this.type.create({
+            latex: "",
+            viewMode: "split",
+            caption: "",
+          });
+          tr.replaceWith(range.from - 1, range.to, node);
+        },
+      }),
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(MathBlockNodeView);
+  },
+});
+
+function MathInlineNodeView({ node, updateAttributes, deleteNode, selected, editor, getPos }: NodeViewProps) {
+  const { tx } = useI18n();
+  const latex = typeof node.attrs.latex === "string" ? node.attrs.latex : "";
+  const [editing, setEditing] = useState(!latex.trim());
+  const [draft, setDraft] = useState(latex);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setDraft(latex);
+  }, [latex]);
+
+  useEffect(() => {
+    if (editing) {
+      window.requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      });
+    }
+  }, [editing]);
+
+  const commit = (moveCursorAfter = false) => {
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      deleteNode();
+      return;
+    }
+    updateAttributes({ latex: trimmed });
+    setEditing(false);
+    if (moveCursorAfter && typeof getPos === "function") {
+      const pos = getPos();
+      if (typeof pos === "number") {
+        window.requestAnimationFrame(() => {
+          editor.chain().focus().setTextSelection(pos + node.nodeSize).run();
+        });
+      }
+    }
+  };
+
+  return (
+    <NodeViewWrapper
+      as="span"
+      className="seshat-math-inline"
+      data-selected={selected}
+      data-editing={editing}
+      contentEditable={false}
+    >
+      {editing ? (
+        <span className="seshat-math-inline-editor">
+          <span className="seshat-math-inline-delim">$</span>
+          <input
+            ref={inputRef}
+            type="text"
+            className="seshat-math-inline-input"
+            value={draft}
+            size={Math.max(8, Math.min(48, draft.length + 2))}
+            spellCheck={false}
+            placeholder={tx("z. B. E = mc^2", "e.g. E = mc^2")}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={() => commit(false)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commit(true);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                if (!latex.trim()) {
+                  deleteNode();
+                } else {
+                  setDraft(latex);
+                  setEditing(false);
+                }
+              }
+            }}
+          />
+          <span className="seshat-math-inline-delim">$</span>
+          {draft.trim() && (
+            <span className="seshat-math-inline-live-preview">
+              <MathFormula latex={draft} displayMode={false} />
+            </span>
+          )}
+          <button
+            type="button"
+            className="seshat-math-inline-action"
+            title={tx("Übernehmen (Enter)", "Apply (Enter)")}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              commit(true);
+            }}
+          >
+            <Check size={12} />
+          </button>
+          <button
+            type="button"
+            className="seshat-math-inline-action is-danger"
+            title={tx("Formel entfernen", "Delete formula")}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              deleteNode();
+            }}
+          >
+            <X size={12} />
+          </button>
+        </span>
+      ) : (
+        <MathFormula
+          latex={latex}
+          displayMode={false}
+          onClick={() => setEditing(true)}
+        />
+      )}
+    </NodeViewWrapper>
+  );
+}
+
+export const SeshatMathInlineNode = Node.create({
+  name: "seshatMathInline",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+
+  addAttributes() {
+    return {
+      latex: { default: "" },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: 'span[data-type="seshat-math-inline"]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      "span",
+      mergeAttributes(HTMLAttributes, { "data-type": "seshat-math-inline" }),
+      HTMLAttributes.latex ?? "",
+    ];
+  },
+
+  addInputRules() {
+    return [
+      new InputRule({
+        // Matches $formula$ when preceded by start-of-line or non-$ non-\ char.
+        // Guards against currencies like "$10$" or "$ 5 $".
+        find: /(?:^|[^$\\])\$([^$\n]+?)\$$/,
+        handler: ({ state, range, match }) => {
+          const full = match[0];
+          const inner = match[1];
+          if (!inner || inner.startsWith(" ") || inner.endsWith(" ")) return null;
+          if (/^\d+(?:[.,]\d+)?$/.test(inner.trim())) return null;
+          const prefixLen = full.startsWith("$") ? 0 : 1;
+          const replaceFrom = range.from + prefixLen;
+          const { tr } = state;
+          tr.replaceWith(replaceFrom, range.to, this.type.create({ latex: inner }));
+        },
+      }),
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(MathInlineNodeView);
   },
 });

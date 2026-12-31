@@ -144,11 +144,17 @@ pub fn run() {
             commands::install_app_update,
             commands::get_immich_day_photos,
             commands::get_immich_asset_data,
+            commands::get_weather_day,
+            commands::get_weather_accuracy,
+            commands::geocode_weather_location,
+            commands::sync_weather_now,
+            commands::write_weather_day_facts,
             commands::list_carddav_contacts,
             commands::get_entity_carddav_status,
             commands::sync_entity_carddav_contact,
             commands::unlink_entity_carddav_contact,
             commands::bulk_sync_carddav_contacts,
+            commands::clip_web_page,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Seshat");
