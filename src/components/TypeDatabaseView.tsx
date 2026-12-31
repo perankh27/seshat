@@ -264,8 +264,8 @@ export function TypeDatabasePanel({
         if (Array.isArray(storedPrefs.visiblePredIds)) {
           return storedPrefs.visiblePredIds.filter((id) => validIds.has(id));
         }
-        const ownDefaults = data.predicates.filter((p) =>
-          isDefaultPredicateForType(p, activeType.id),
+        const ownDefaults = data.predicates.filter(
+          (p) => isDefaultPredicateForType(p, activeType.id) && !p.hideWhenEmpty,
         );
         if (ownDefaults.length > 0) {
           return ownDefaults.map((p) => p.id);

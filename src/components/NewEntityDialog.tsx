@@ -273,6 +273,13 @@ export function NewEntityDialog({
     const out: PredicateDef[] = [];
     for (const p of predicates) {
       if (p.formula?.trim()) continue;
+      if (
+        p.hideWhenEmpty &&
+        !extraPredIds.includes(p.id) &&
+        !(initialPropValues && initialPropValues[p.id])
+      ) {
+        continue;
+      }
       if (predTypeIds(p).some((tid) => selectedSet.has(tid))) {
         seen.add(p.id);
         out.push(p);
@@ -287,7 +294,7 @@ export function NewEntityDialog({
       }
     }
     return out;
-  }, [kind, predicates, selectedTypes, extraPredIds]);
+  }, [kind, predicates, selectedTypes, extraPredIds, initialPropValues]);
 
   const addablePredicates = useMemo(() => {
     if (kind !== "object") return [];

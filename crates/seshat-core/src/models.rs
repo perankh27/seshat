@@ -199,6 +199,8 @@ pub struct PredicateDef {
     pub cardinality: Option<String>,
     #[serde(default)]
     pub show_as_tab: bool,
+    #[serde(default)]
+    pub hide_when_empty: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -327,6 +329,8 @@ pub struct CreatePredicateInput {
     pub cardinality: Option<String>,
     #[serde(default)]
     pub show_as_tab: Option<bool>,
+    #[serde(default)]
+    pub hide_when_empty: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -364,6 +368,9 @@ pub struct UpdatePredicateInput {
     /// Whether this entity_ref relation should appear as a dedicated tab on source & target objects.
     #[serde(default)]
     pub show_as_tab: Option<bool>,
+    /// Whether this property should be hidden on objects & in creation dialogs while empty (e.g. date of death).
+    #[serde(default)]
+    pub hide_when_empty: Option<bool>,
     pub archived: Option<bool>,
 }
 

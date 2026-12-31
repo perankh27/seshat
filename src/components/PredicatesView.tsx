@@ -468,6 +468,17 @@ export function PredicatesView({
                             📑 {p.showAsTab ? tx("Tab aktiv", "Tab on") : tx("Als Tab", "Show tab")}
                           </button>
                         )}
+                        {p.hideWhenEmpty && (
+                          <span
+                            className="pill pred-pill-compact"
+                            title={tx(
+                              "Auf Objekten und beim Neuanlegen ausgeblendet, solange kein Wert gesetzt ist",
+                              "Hidden on objects and creation dialog while empty",
+                            )}
+                          >
+                            🙈 {tx("Leer verborgen", "Hidden if empty")}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="pred-col-actions" onClick={(e) => e.stopPropagation()}>
@@ -568,6 +579,17 @@ export function PredicatesView({
                     >
                       📑 {p.showAsTab ? tx("Tab aktiv", "Tab on") : tx("Als Tab", "Show tab")}
                     </button>
+                  )}
+                  {p.hideWhenEmpty && (
+                    <span
+                      className="pill"
+                      title={tx(
+                        "Auf Objekten und beim Neuanlegen ausgeblendet, solange kein Wert gesetzt ist",
+                        "Hidden on objects and creation dialog while empty",
+                      )}
+                    >
+                      🙈 {tx("Leer verborgen", "Hidden if empty")}
+                    </span>
                   )}
                   {p.unit && <span className="pill">{tx("Einheit", "Unit")}: {p.unit}</span>}
                   {defTypes.map((dt) => (

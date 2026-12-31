@@ -97,7 +97,8 @@ impl SeshatDb {
                 formula TEXT,
                 inverse_label TEXT,
                 cardinality TEXT,
-                show_as_tab INTEGER NOT NULL DEFAULT 0
+                show_as_tab INTEGER NOT NULL DEFAULT 0,
+                hide_when_empty INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS predicate_default_types (
@@ -217,6 +218,12 @@ impl SeshatDb {
         if !cols.iter().any(|c| c == "show_as_tab") {
             self.conn.execute(
                 "ALTER TABLE predicate_defs ADD COLUMN show_as_tab INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !cols.iter().any(|c| c == "hide_when_empty") {
+            self.conn.execute(
+                "ALTER TABLE predicate_defs ADD COLUMN hide_when_empty INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
         }
@@ -499,7 +506,7 @@ impl SeshatDb {
 
     pub fn list_archived_predicates(&self) -> Result<Vec<PredicateDef>> {
         let mut stmt = self.conn.prepare(
-            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab
+            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab, p.hide_when_empty
              FROM predicate_defs p
              JOIN entities e ON e.id = p.predicate_id
              WHERE e.archived = 1
@@ -524,6 +531,7 @@ impl SeshatDb {
                     inverse_label: r.get(11)?,
                     cardinality: r.get(12)?,
                     show_as_tab: r.get::<_, i64>(13).unwrap_or(0) != 0,
+                    hide_when_empty: r.get::<_, i64>(14).unwrap_or(0) != 0,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1024,7 +1032,7 @@ impl SeshatDb {
 
     pub fn list_predicates(&self) -> Result<Vec<PredicateDef>> {
         let mut stmt = self.conn.prepare(
-            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab
+            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab, p.hide_when_empty
              FROM predicate_defs p
              JOIN entities e ON e.id = p.predicate_id
              WHERE e.archived = 0
@@ -1049,6 +1057,7 @@ impl SeshatDb {
                     inverse_label: r.get(11)?,
                     cardinality: r.get(12)?,
                     show_as_tab: r.get::<_, i64>(13).unwrap_or(0) != 0,
+                    hide_when_empty: r.get::<_, i64>(14).unwrap_or(0) != 0,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1713,10 +1722,12 @@ impl SeshatDb {
             .filter(|s| s == "one" || s == "many");
         let show_as_tab = input.show_as_tab.unwrap_or(false);
         let show_as_tab_int = if show_as_tab { 1i64 } else { 0i64 };
+        let hide_when_empty = input.hide_when_empty.unwrap_or(false);
+        let hide_when_empty_int = if hide_when_empty { 1i64 } else { 0i64 };
 
         self.conn.execute(
-            "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula, inverse_label, cardinality, show_as_tab)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula, inverse_label, cardinality, show_as_tab, hide_when_empty)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 entity.id,
                 slug,
@@ -1728,7 +1739,8 @@ impl SeshatDb {
                 formula,
                 inverse_label,
                 cardinality,
-                show_as_tab_int
+                show_as_tab_int,
+                hide_when_empty_int
             ],
         )?;
         self.set_default_types_for_predicate(&entity.id, &default_for_type_ids)?;
@@ -1748,6 +1760,7 @@ impl SeshatDb {
             inverse_label,
             cardinality,
             show_as_tab: Some(show_as_tab),
+            hide_when_empty: Some(hide_when_empty),
         })?;
 
         self.get_predicate(&entity.id)
@@ -1842,6 +1855,8 @@ impl SeshatDb {
         };
         let show_as_tab = input.show_as_tab.unwrap_or(current_pred.show_as_tab);
         let show_as_tab_int = if show_as_tab { 1i64 } else { 0i64 };
+        let hide_when_empty = input.hide_when_empty.unwrap_or(current_pred.hide_when_empty);
+        let hide_when_empty_int = if hide_when_empty { 1i64 } else { 0i64 };
 
         let now = Utc::now().to_rfc3339();
         let archived_int = if archived { 1i64 } else { 0i64 };
@@ -1851,7 +1866,7 @@ impl SeshatDb {
             params![title, icon, color, now, archived_int, input.id],
         )?;
         self.conn.execute(
-            "UPDATE predicate_defs SET slug = ?1, value_type = ?2, temporal_mode = ?3, unit = ?4, default_for_type_id = ?5, target_type_id = ?6, formula = ?7, inverse_label = ?8, cardinality = ?9, show_as_tab = ?10 WHERE predicate_id = ?11",
+            "UPDATE predicate_defs SET slug = ?1, value_type = ?2, temporal_mode = ?3, unit = ?4, default_for_type_id = ?5, target_type_id = ?6, formula = ?7, inverse_label = ?8, cardinality = ?9, show_as_tab = ?10, hide_when_empty = ?11 WHERE predicate_id = ?12",
             params![
                 slug,
                 value_type.as_str(),
@@ -1863,6 +1878,7 @@ impl SeshatDb {
                 inverse_label,
                 cardinality,
                 show_as_tab_int,
+                hide_when_empty_int,
                 input.id
             ],
         )?;
@@ -1897,6 +1913,7 @@ impl SeshatDb {
             inverse_label,
             cardinality,
             show_as_tab: Some(show_as_tab),
+            hide_when_empty: Some(hide_when_empty),
         })?;
 
         self.get_predicate(&input.id)
@@ -2118,7 +2135,7 @@ impl SeshatDb {
         let mut pred = self
             .conn
             .query_row(
-                "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab
+                "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab, p.hide_when_empty
                  FROM predicate_defs p
                  JOIN entities e ON e.id = p.predicate_id
                  WHERE p.predicate_id = ?1",
@@ -2141,6 +2158,7 @@ impl SeshatDb {
                         inverse_label: r.get(11)?,
                         cardinality: r.get(12)?,
                         show_as_tab: r.get::<_, i64>(13).unwrap_or(0) != 0,
+                        hide_when_empty: r.get::<_, i64>(14).unwrap_or(0) != 0,
                     })
                 },
             )
@@ -3345,6 +3363,7 @@ impl SeshatDb {
                 inverse_label: p.inverse_label,
                 cardinality: p.cardinality,
                 show_as_tab: Some(p.show_as_tab),
+                hide_when_empty: Some(p.hide_when_empty),
             })?;
         }
 
@@ -3681,6 +3700,7 @@ impl SeshatDb {
                 inverse_label,
                 cardinality,
                 show_as_tab,
+                hide_when_empty,
             } => {
                 let effective_ids = normalize_id_list(
                     default_for_type_ids
@@ -3695,10 +3715,11 @@ impl SeshatDb {
                 );
                 let primary_target_id = effective_target_ids.first().cloned();
                 let show_as_tab_int = if show_as_tab.unwrap_or(false) { 1i64 } else { 0i64 };
+                let hide_when_empty_int = if hide_when_empty.unwrap_or(false) { 1i64 } else { 0i64 };
                 let effective_slug = self.resolve_remote_predicate_slug(predicate_id, slug)?;
                 self.conn.execute(
-                    "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula, inverse_label, cardinality, show_as_tab)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                    "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula, inverse_label, cardinality, show_as_tab, hide_when_empty)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                      ON CONFLICT(predicate_id) DO UPDATE SET
                         slug = excluded.slug,
                         value_type = excluded.value_type,
@@ -3709,7 +3730,8 @@ impl SeshatDb {
                         formula = excluded.formula,
                         inverse_label = excluded.inverse_label,
                         cardinality = excluded.cardinality,
-                        show_as_tab = excluded.show_as_tab",
+                        show_as_tab = excluded.show_as_tab,
+                        hide_when_empty = excluded.hide_when_empty",
                     params![
                         predicate_id,
                         effective_slug,
@@ -3721,7 +3743,8 @@ impl SeshatDb {
                         formula,
                         inverse_label,
                         cardinality,
-                        show_as_tab_int
+                        show_as_tab_int,
+                        hide_when_empty_int
                     ],
                 )?;
                 self.set_default_types_for_predicate(predicate_id, &effective_ids)?;
@@ -4614,6 +4637,7 @@ impl SeshatDb {
             inverse_label: None,
             cardinality: None,
             show_as_tab: Some(false),
+            hide_when_empty: None,
         })?;
 
         self.get_predicate(&id)
@@ -4718,6 +4742,7 @@ impl SeshatDb {
             inverse_label: None,
             cardinality: None,
             show_as_tab: Some(false),
+            hide_when_empty: None,
         })?;
 
         self.get_predicate(&id)
@@ -4753,6 +4778,7 @@ impl SeshatDb {
             inverse_label: None,
             cardinality: None,
             show_as_tab: None,
+            hide_when_empty: None,
             archived: None,
         })?;
         Ok(())
@@ -5777,6 +5803,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
         assert_eq!(temp.slug, "koerpertemperatur");
@@ -5889,6 +5916,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
                 archived: None,
             })
             .unwrap();
@@ -6109,6 +6137,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
         assert_eq!(seller_pred.target_type_ids.len(), 2);
@@ -6164,6 +6193,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
 
@@ -6253,6 +6283,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
         assert_eq!(website.default_for_type_ids.len(), 2);
@@ -6698,6 +6729,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
         let p_price = db
@@ -6717,6 +6749,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
         let obj = db
@@ -6876,6 +6909,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
 
@@ -6903,6 +6937,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
 
@@ -6924,6 +6959,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .is_err());
 
@@ -7071,6 +7107,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
         let p_jahr = dev_a
@@ -7090,6 +7127,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
         let p_monat = dev_a
@@ -7109,6 +7147,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
         let p_birthday = dev_a
@@ -7128,6 +7167,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
 
@@ -7392,6 +7432,7 @@ mod tests {
                 inverse_label: Some("ist Besitzer von".into()),
                 cardinality: Some("one".into()),
                 show_as_tab: Some(true),
+                hide_when_empty: None,
             })
             .unwrap();
 
@@ -7417,6 +7458,7 @@ mod tests {
                 inverse_label: Some("Hunde".into()),
                 cardinality: Some("many".into()),
                 show_as_tab: Some(true),
+                hide_when_empty: None,
                 archived: None,
             })
             .unwrap();
@@ -7475,6 +7517,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: Some(true),
+                hide_when_empty: None,
             })
             .unwrap();
         assert!(obs_pred.show_as_tab);
@@ -7496,6 +7539,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: Some(true),
+                hide_when_empty: None,
             })
             .unwrap();
 
@@ -7637,6 +7681,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
         let ent_a = dev_a
@@ -7681,6 +7726,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
         let ent_b = dev_b
@@ -7789,6 +7835,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
         let kauf_pred = db
@@ -7808,6 +7855,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
         let jahr_pred = db
@@ -7827,6 +7875,7 @@ mod tests {
                 inverse_label: None,
                 cardinality: None,
                 show_as_tab: None,
+                hide_when_empty: None,
             })
             .unwrap();
 
@@ -7937,6 +7986,7 @@ mod tests {
             inverse_label: None,
             cardinality: None,
             show_as_tab: None,
+            hide_when_empty: None,
         })
         .unwrap();
 
@@ -7965,5 +8015,65 @@ mod tests {
         assert_eq!(get_table_jahr(&legacy.id), Some("2024"));
         assert_eq!(get_table_jahr(&with_datum.id), Some("2026"));
         assert_eq!(get_table_jahr(&with_kauf.id), Some("2025"));
+    }
+
+    #[test]
+    fn predicate_hide_when_empty_persists_updates_and_syncs() {
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        let dev_b = SeshatDb::open_in_memory().unwrap();
+
+        let pred = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Sterbedatum".into(),
+                slug: None,
+                icon: Some("🕯️".into()),
+                color: None,
+                value_type: ValueType::Date,
+                temporal_mode: TemporalMode::Fixed,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
+                hide_when_empty: Some(true),
+            })
+            .unwrap();
+        assert!(pred.hide_when_empty);
+
+        let ops = dev_a.pending_sync_ops(100).unwrap();
+        dev_b.apply_remote_ops(&ops).unwrap();
+        assert!(dev_b.get_predicate(&pred.id).unwrap().hide_when_empty);
+
+        let updated = dev_a
+            .update_predicate(UpdatePredicateInput {
+                id: pred.id.clone(),
+                title: None,
+                slug: None,
+                icon: None,
+                color: None,
+                archived: None,
+                value_type: None,
+                temporal_mode: None,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
+                hide_when_empty: Some(false),
+            })
+            .unwrap();
+        assert!(!updated.hide_when_empty);
+
+        let ops2 = dev_a.pending_sync_ops(100).unwrap();
+        dev_b.apply_remote_ops(&ops2).unwrap();
+        assert!(!dev_b.get_predicate(&pred.id).unwrap().hide_when_empty);
     }
 }

@@ -86,6 +86,7 @@ export interface PredicateDef {
   inverseLabel?: string | null;
   cardinality?: "one" | "many" | string | null;
   showAsTab?: boolean;
+  hideWhenEmpty?: boolean;
 }
 
 export interface Fact {
@@ -301,6 +302,7 @@ export interface CreatePredicateInput {
   inverseLabel?: string;
   cardinality?: "one" | "many" | string;
   showAsTab?: boolean;
+  hideWhenEmpty?: boolean;
 }
 
 export interface UpdatePredicateInput {
@@ -320,6 +322,7 @@ export interface UpdatePredicateInput {
   inverseLabel?: string;
   cardinality?: "one" | "many" | string;
   showAsTab?: boolean;
+  hideWhenEmpty?: boolean;
   archived?: boolean;
 }
 

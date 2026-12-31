@@ -69,6 +69,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         inverse_label: None,
         cardinality: None,
         show_as_tab: None,
+        hide_when_empty: None,
     })?;
 
     let pred_food = db.create_predicate(CreatePredicateInput {
@@ -87,6 +88,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         inverse_label: None,
         cardinality: None,
         show_as_tab: None,
+        hide_when_empty: None,
     })?;
 
     let pred_walk = db.create_predicate(CreatePredicateInput {
@@ -105,6 +107,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         inverse_label: None,
         cardinality: None,
         show_as_tab: None,
+        hide_when_empty: None,
     })?;
 
     let pred_breed = db.create_predicate(CreatePredicateInput {
@@ -123,6 +126,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         inverse_label: None,
         cardinality: None,
         show_as_tab: None,
+        hide_when_empty: None,
     })?;
 
     let pred_birthday = db.create_predicate(CreatePredicateInput {
@@ -141,6 +145,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         inverse_label: None,
         cardinality: None,
         show_as_tab: None,
+        hide_when_empty: None,
     })?;
 
     let pred_vet = db.create_predicate(CreatePredicateInput {
@@ -159,6 +164,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         inverse_label: None,
         cardinality: None,
         show_as_tab: None,
+        hide_when_empty: None,
     })?;
 
     let pred_note = db.create_predicate(CreatePredicateInput {
@@ -177,6 +183,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         inverse_label: None,
         cardinality: None,
         show_as_tab: None,
+        hide_when_empty: None,
     })?;
 
     let pred_phone = db.create_predicate(CreatePredicateInput {
@@ -195,6 +202,7 @@ pub fn seed_demo_data_for_locale(db: &SeshatDb, locale: &str) -> Result<()> {
         inverse_label: None,
         cardinality: None,
         show_as_tab: None,
+        hide_when_empty: None,
     })?;
 
     // 3. Objects (neutral demo workspace)

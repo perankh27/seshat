@@ -120,6 +120,7 @@ export function PredicateDialog({
   const [inverseLabel, setInverseLabel] = useState("");
   const [cardinality, setCardinality] = useState<"one" | "many">("one");
   const [showAsTab, setShowAsTab] = useState(true);
+  const [hideWhenEmpty, setHideWhenEmpty] = useState(false);
   const [isComputed, setIsComputed] = useState(false);
   const [formulaPreset, setFormulaPreset] = useState<FormulaPreset>("age");
   const [sourceSlug, setSourceSlug] = useState("geburtsdatum");
@@ -179,6 +180,7 @@ export function PredicateDialog({
       setInverseLabel(editing.inverseLabel ?? "");
       setCardinality(editing.cardinality === "many" ? "many" : "one");
       setShowAsTab(Boolean(editing.showAsTab));
+      setHideWhenEmpty(Boolean(editing.hideWhenEmpty));
 
       const existingFormula = editing.formula?.trim() ?? "";
       if (existingFormula) {
@@ -205,6 +207,7 @@ export function PredicateDialog({
       setInverseLabel("");
       setCardinality("one");
       setShowAsTab(startValueType === "entity_ref");
+      setHideWhenEmpty(false);
       setIsComputed(false);
       setFormulaPreset("age");
       setSourceSlug(pickDefaultDateSlug(allPredicates));
@@ -345,6 +348,7 @@ export function PredicateDialog({
           inverseLabel: isRel ? inverseLabel.trim() : "",
           cardinality: isRel ? cardinality : "",
           showAsTab: !isComputed ? showAsTab : false,
+          hideWhenEmpty,
         });
       } else {
         await onCreate({
@@ -359,6 +363,7 @@ export function PredicateDialog({
           inverseLabel: isRel && inverseLabel.trim() ? inverseLabel.trim() : undefined,
           cardinality: isRel ? cardinality : undefined,
           showAsTab: !isComputed ? showAsTab : undefined,
+          hideWhenEmpty: hideWhenEmpty || undefined,
         });
       }
       onClose();
@@ -726,6 +731,29 @@ export function PredicateDialog({
                 </label>
               </div>
             )}
+            <div className="field field-full">
+              <label className="type-role-check" style={{ margin: 0 }}>
+                <input
+                  type="checkbox"
+                  checked={hideWhenEmpty}
+                  onChange={(e) => setHideWhenEmpty(e.target.checked)}
+                />
+                <span>
+                  <strong>
+                    {tx(
+                      "Bei leerem Wert auf Objekten ausblenden",
+                      "Hide on objects while empty",
+                    )}
+                  </strong>
+                  <small>
+                    {tx(
+                      "Blendet diese Eigenschaft auf Objekten und beim Neuanlegen aus, solange kein Wert gesetzt ist (z. B. Sterbedatum, Kündigungsdatum). Über „+ Eigenschaft erfassen“ oder die Suche bleibt sie jederzeit hinzufügbar.",
+                      'Hides this property on objects and in the creation dialog while unset (e.g. Date of death, Cancellation date). Always remains available via "+ Record property" or search.',
+                    )}
+                  </small>
+                </span>
+              </label>
+            </div>
             <div className="field field-full">
               <label>{tx("Standard-Eigenschaft für Typen (Mehrfachauswahl möglich)", "Default property for types (multi-select)")}</label>
               {types.length === 0 ? (

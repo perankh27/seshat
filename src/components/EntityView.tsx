@@ -560,17 +560,20 @@ export function EntityView({
       }
     : undefined;
 
-  const { visibleProperties, filledPropCount, emptyPropCount } = useMemo(() => {
+  const { visibleProperties, filledPropCount, emptyPropCount, shownPropTotal } = useMemo(() => {
     const filled: PropertySummary[] = [];
     const empty: PropertySummary[] = [];
+    const hiddenEmpty: PropertySummary[] = [];
     for (const p of properties) {
       if (hasPropertyValue(p)) filled.push(p);
+      else if (p.predicate.hideWhenEmpty) hiddenEmpty.push(p);
       else empty.push(p);
     }
     const ordered = hideEmptyProps ? filled : [...filled, ...empty];
     const q = propFilter.trim().toLowerCase();
+    const searchPool = q ? [...ordered, ...hiddenEmpty] : ordered;
     const filtered = q
-      ? ordered.filter((p) => {
+      ? searchPool.filter((p) => {
           if (p.predicate.title.toLowerCase().includes(q)) return true;
           if (p.latestFact) {
             const val = formatFactValue(p.latestFact, p.predicate).toLowerCase();
@@ -588,6 +591,7 @@ export function EntityView({
       visibleProperties: filtered,
       filledPropCount: filled.length,
       emptyPropCount: empty.length,
+      shownPropTotal: filled.length + empty.length,
     };
   }, [properties, hideEmptyProps, propFilter, allEntities]);
 
@@ -1903,7 +1907,7 @@ export function EntityView({
         >
           <SlidersHorizontal size={15} />
           <span>{tx("Eigenschaften", "Properties")}</span>
-          <span className="entity-tab-count">{properties.length}</span>
+          <span className="entity-tab-count">{shownPropTotal}</span>
         </button>
         <button
           ref={(el) => {
@@ -2967,7 +2971,7 @@ export function EntityView({
             </div>
           </div>
 
-          {properties.length === 0 ? (
+          {shownPropTotal === 0 && !propFilter.trim() ? (
             <div className="empty-state">
               {tx(
                 "Noch keine Eigenschaften erfasst — klicke oben auf „Eigenschaft erfassen“ oder weise einen Typ zu.",

@@ -46,6 +46,8 @@ pub enum SyncOpPayload {
         cardinality: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         show_as_tab: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hide_when_empty: Option<bool>,
     },
     RecordFact {
         id: String,

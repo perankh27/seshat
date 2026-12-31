@@ -1537,6 +1537,7 @@ fn find_or_create_pred(
         inverse_label: None,
         cardinality: None,
         show_as_tab: None,
+        hide_when_empty: None,
     })
     .map_err(|e| e.to_string())
 }
