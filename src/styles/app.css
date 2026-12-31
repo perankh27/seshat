@@ -8479,6 +8479,45 @@ dialog::backdrop {
   padding-inline: 0.15rem;
 }
 
+.type-kanban-col-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+  flex-shrink: 0;
+}
+
+.type-kanban-col-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 20px;
+  block-size: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0.6;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.type-kanban-col:hover .type-kanban-col-btn:not(:disabled),
+.type-kanban-col-btn:focus-visible {
+  opacity: 1;
+}
+
+.type-kanban-col-btn:hover:not(:disabled) {
+  background: var(--bg-elevated);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.type-kanban-col-btn:disabled {
+  opacity: 0.22;
+  cursor: default;
+}
+
 .type-kanban-col-title {
   font-size: 0.82rem;
   font-weight: 700;

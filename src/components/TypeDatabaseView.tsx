@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } fr
 import {
   Archive,
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   CheckSquare,
   Columns3,
@@ -44,6 +46,66 @@ interface TypeDatabasePanelProps {
 type DbViewMode = "table" | "kanban" | "cards";
 const PAGE_STEP = 100;
 const EMPTY_GROUP_KEY = "__empty__";
+const TYPE_VIEW_PREFS_STORAGE_KEY = "seshat:type-view-prefs:v1";
+
+interface TypeViewPrefs {
+  viewMode?: DbViewMode;
+  kanbanPredId?: string;
+  extraColumnsByPred?: Record<string, string[]>;
+  columnOrderByPred?: Record<string, string[]>;
+}
+
+function loadAllTypeViewPrefs(): Record<string, TypeViewPrefs> {
+  try {
+    const raw = window.localStorage.getItem(TYPE_VIEW_PREFS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, TypeViewPrefs>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function readTypeViewPrefs(typeId: string): TypeViewPrefs {
+  return loadAllTypeViewPrefs()[typeId] ?? {};
+}
+
+function writeTypeViewPrefs(typeId: string, updater: (prev: TypeViewPrefs) => TypeViewPrefs): void {
+  try {
+    const all = loadAllTypeViewPrefs();
+    all[typeId] = updater(all[typeId] ?? {});
+    window.localStorage.setItem(TYPE_VIEW_PREFS_STORAGE_KEY, JSON.stringify(all));
+  } catch {
+    // ignore storage quota / private-mode errors
+  }
+}
+
+function getWorkflowStatusRank(label: string): number | null {
+  const norm = label.trim().toLowerCase();
+  if (!norm) return null;
+  if (["idee", "ideen", "idea", "ideas", "backlog", "entwurf", "draft", "sammeln"].includes(norm)) {
+    return 10;
+  }
+  if (["offen", "open", "todo", "to-do", "to do", "geplant", "planned", "neu", "new", "bereit", "ready"].includes(norm)) {
+    return 20;
+  }
+  if (["in arbeit", "in progress", "in-progress", "aktiv", "active", "doing", "läuft", "laeuft", "begonnen"].includes(norm)) {
+    return 30;
+  }
+  if (["wartet", "warten", "waiting", "blockiert", "blocked", "pausiert", "on hold", "rückfrage", "rueckfrage"].includes(norm)) {
+    return 40;
+  }
+  if (["review", "prüfen", "pruefen", "testen", "testing", "kontrolle"].includes(norm)) {
+    return 50;
+  }
+  if (["erledigt", "done", "fertig", "abgeschlossen", "closed", "completed", "gelöst", "geloest"].includes(norm)) {
+    return 60;
+  }
+  if (["abgebrochen", "cancelled", "canceled", "verworfen", "archiviert", "archived"].includes(norm)) {
+    return 70;
+  }
+  return null;
+}
 
 function formatPropValue(
   pred: PredicateDef,
@@ -124,7 +186,8 @@ export function TypeDatabasePanel({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [viewMode, setViewMode] = useState<DbViewMode>("table");
+  const initialPrefs = readTypeViewPrefs(activeType.id);
+  const [viewMode, setViewModeState] = useState<DbViewMode>(initialPrefs.viewMode ?? "table");
   const [query, setQuery] = useState("");
   const [sortCol, setSortCol] = useState<string>("updated");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
@@ -138,13 +201,47 @@ export function TypeDatabasePanel({
   const [filterPredId, setFilterPredId] = useState<string>("");
   const [filterVal, setFilterVal] = useState<string>("");
 
-  // Kanban state
-  const [kanbanPredId, setKanbanPredId] = useState<string>("");
+  // Kanban state (persisted per type)
+  const [kanbanPredId, setKanbanPredIdState] = useState<string>(initialPrefs.kanbanPredId ?? "");
   const [dragEntityId, setDragEntityId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
   const [movingCardId, setMovingCardId] = useState<string | null>(null);
   const [newColName, setNewColName] = useState("");
-  const [extraColumns, setExtraColumns] = useState<string[]>([]);
+  const [extraColumnsByPred, setExtraColumnsByPred] = useState<Record<string, string[]>>(
+    initialPrefs.extraColumnsByPred ?? {},
+  );
+  const [columnOrderByPred, setColumnOrderByPred] = useState<Record<string, string[]>>(
+    initialPrefs.columnOrderByPred ?? {},
+  );
+
+  const setViewMode = useCallback(
+    (next: DbViewMode) => {
+      setViewModeState(next);
+      writeTypeViewPrefs(activeType.id, (prev) => ({ ...prev, viewMode: next }));
+    },
+    [activeType.id],
+  );
+
+  const setKanbanPredId = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      setKanbanPredIdState((prev) => {
+        const resolved = typeof next === "function" ? next(prev) : next;
+        writeTypeViewPrefs(activeType.id, (stored) => ({ ...stored, kanbanPredId: resolved }));
+        return resolved;
+      });
+    },
+    [activeType.id],
+  );
+
+  const extraColumns = useMemo(
+    () => (kanbanPredId ? extraColumnsByPred[kanbanPredId] ?? [] : []),
+    [extraColumnsByPred, kanbanPredId],
+  );
+
+  const columnOrder = useMemo(
+    () => (kanbanPredId ? columnOrderByPred[kanbanPredId] ?? [] : []),
+    [columnOrderByPred, kanbanPredId],
+  );
 
   const lastClickedIdxRef = useRef<number | null>(null);
 
@@ -160,8 +257,10 @@ export function TypeDatabasePanel({
         if (kept.length > 0) return kept;
         return data.predicates.slice(0, 5).map((p) => p.id);
       });
-      setKanbanPredId((prev) => {
-        if (prev && data.predicates.some((p) => p.id === prev)) return prev;
+      const storedPrefs = readTypeViewPrefs(activeType.id);
+      setKanbanPredIdState((prev) => {
+        const candidate = storedPrefs.kanbanPredId || prev;
+        if (candidate && data.predicates.some((p) => p.id === candidate)) return candidate;
         return pickDefaultKanbanPredicate(data.predicates);
       });
     } catch (err) {
@@ -172,13 +271,18 @@ export function TypeDatabasePanel({
   }, [activeType.id]);
 
   useEffect(() => {
+    const prefs = readTypeViewPrefs(activeType.id);
+    setViewModeState(prefs.viewMode ?? "table");
+    setKanbanPredIdState(prefs.kanbanPredId ?? "");
+    setExtraColumnsByPred(prefs.extraColumnsByPred ?? {});
+    setColumnOrderByPred(prefs.columnOrderByPred ?? {});
     setFilterPredId("");
     setFilterVal("");
     setQuery("");
     setSortCol("updated");
     setSortDir("desc");
     setVisibleCount(PAGE_STEP);
-    setExtraColumns([]);
+    setNewColName("");
     lastClickedIdxRef.current = null;
     loadDatabase();
   }, [activeType.id, loadDatabase]);
@@ -362,14 +466,107 @@ export function TypeDatabasePanel({
       map.get(g.key)!.rows.push(row);
     }
 
+    const orderIndex = new Map(columnOrder.map((k, idx) => [k, idx]));
     const cols = Array.from(map.values());
     cols.sort((a, b) => {
       if (a.key === EMPTY_GROUP_KEY) return 1;
       if (b.key === EMPTY_GROUP_KEY) return -1;
+      const oa = orderIndex.get(a.key);
+      const ob = orderIndex.get(b.key);
+      if (oa !== undefined && ob !== undefined) return oa - ob;
+      if (oa !== undefined) return -1;
+      if (ob !== undefined) return 1;
+      const ra = getWorkflowStatusRank(a.label);
+      const rb = getWorkflowStatusRank(b.label);
+      if (ra !== null && rb !== null && ra !== rb) return ra - rb;
+      if (ra !== null && rb === null) return -1;
+      if (ra === null && rb !== null) return 1;
       return a.label.localeCompare(b.label, "de");
     });
     return cols;
-  }, [kanbanPred, filteredAndSortedRows, extraColumns, tx]);
+  }, [kanbanPred, filteredAndSortedRows, extraColumns, columnOrder, tx]);
+
+  const handleMoveKanbanColumn = useCallback(
+    (colKey: string, delta: -1 | 1) => {
+      if (!kanbanPredId || colKey === EMPTY_GROUP_KEY) return;
+      const movableKeys = kanbanColumns
+        .filter((c) => c.key !== EMPTY_GROUP_KEY)
+        .map((c) => c.key);
+      const idx = movableKeys.indexOf(colKey);
+      const targetIdx = idx + delta;
+      if (idx < 0 || targetIdx < 0 || targetIdx >= movableKeys.length) return;
+      const nextOrder = [...movableKeys];
+      const [moved] = nextOrder.splice(idx, 1);
+      nextOrder.splice(targetIdx, 0, moved);
+      setColumnOrderByPred((prev) => {
+        const updated = { ...prev, [kanbanPredId]: nextOrder };
+        writeTypeViewPrefs(activeType.id, (stored) => ({
+          ...stored,
+          columnOrderByPred: updated,
+        }));
+        return updated;
+      });
+    },
+    [activeType.id, kanbanColumns, kanbanPredId],
+  );
+
+  const handleAddKanbanColumn = useCallback(
+    (rawName: string) => {
+      const name = rawName.trim();
+      if (!name || !kanbanPredId) return;
+      const key = `txt:${name.toLowerCase()}`;
+      setExtraColumnsByPred((prev) => {
+        const list = prev[kanbanPredId] ?? [];
+        if (list.some((c) => c.toLowerCase() === name.toLowerCase())) return prev;
+        const updated = { ...prev, [kanbanPredId]: [...list, name] };
+        writeTypeViewPrefs(activeType.id, (stored) => ({
+          ...stored,
+          extraColumnsByPred: updated,
+        }));
+        return updated;
+      });
+      setColumnOrderByPred((prev) => {
+        const current =
+          prev[kanbanPredId] ??
+          kanbanColumns.filter((c) => c.key !== EMPTY_GROUP_KEY).map((c) => c.key);
+        if (current.includes(key)) return prev;
+        const updated = { ...prev, [kanbanPredId]: [...current, key] };
+        writeTypeViewPrefs(activeType.id, (stored) => ({
+          ...stored,
+          columnOrderByPred: updated,
+        }));
+        return updated;
+      });
+    },
+    [activeType.id, kanbanColumns, kanbanPredId],
+  );
+
+  const handleRemoveExtraKanbanColumn = useCallback(
+    (colLabel: string, colKey: string) => {
+      if (!kanbanPredId) return;
+      setExtraColumnsByPred((prev) => {
+        const list = prev[kanbanPredId] ?? [];
+        const nextList = list.filter((c) => c.toLowerCase() !== colLabel.toLowerCase());
+        const updated = { ...prev, [kanbanPredId]: nextList };
+        writeTypeViewPrefs(activeType.id, (stored) => ({
+          ...stored,
+          extraColumnsByPred: updated,
+        }));
+        return updated;
+      });
+      setColumnOrderByPred((prev) => {
+        const list = prev[kanbanPredId];
+        if (!list) return prev;
+        const updated = { ...prev, [kanbanPredId]: list.filter((k) => k !== colKey) };
+        writeTypeViewPrefs(activeType.id, (stored) => ({
+          ...stored,
+          columnOrderByPred: updated,
+        }));
+        return updated;
+      });
+    },
+    [activeType.id, kanbanPredId],
+  );
 
   const handleMoveCardToColumn = async (
     entityId: string,
@@ -543,7 +740,6 @@ export function TypeDatabasePanel({
               value={kanbanPredId}
               onChange={(e) => {
                 setKanbanPredId(e.target.value);
-                setExtraColumns([]);
               }}
               aria-label={tx("Kanban-Spalten-Eigenschaft", "Kanban group property")}
             >
@@ -718,7 +914,17 @@ export function TypeDatabasePanel({
           </div>
         ) : (
           <div className="type-kanban-board">
-            {kanbanColumns.map((col) => (
+            {(() => {
+              const movableCount = kanbanColumns.filter((c) => c.key !== EMPTY_GROUP_KEY).length;
+              return kanbanColumns.map((col, colIdx) => {
+                const isMovable = col.key !== EMPTY_GROUP_KEY && movableCount > 1;
+                const canMoveLeft = isMovable && colIdx > 0;
+                const canMoveRight = isMovable && colIdx < movableCount - 1;
+                const isRemovableExtra =
+                  col.rows.length === 0 &&
+                  col.key !== EMPTY_GROUP_KEY &&
+                  extraColumns.some((c) => c.toLowerCase() === col.label.toLowerCase());
+                return (
               <section
                 key={col.key}
                 className="type-kanban-col"
@@ -743,7 +949,44 @@ export function TypeDatabasePanel({
               >
                 <header className="type-kanban-col-head">
                   <span className="type-kanban-col-title">{col.label}</span>
-                  <span className="type-kanban-col-count">{col.rows.length}</span>
+                  <div className="type-kanban-col-actions">
+                    {isMovable && (
+                      <>
+                        <button
+                          type="button"
+                          className="type-kanban-col-btn"
+                          disabled={!canMoveLeft}
+                          title={tx("Spalte nach links verschieben", "Move column left")}
+                          aria-label={tx("Spalte nach links verschieben", "Move column left")}
+                          onClick={() => handleMoveKanbanColumn(col.key, -1)}
+                        >
+                          <ArrowLeft size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="type-kanban-col-btn"
+                          disabled={!canMoveRight}
+                          title={tx("Spalte nach rechts verschieben", "Move column right")}
+                          aria-label={tx("Spalte nach rechts verschieben", "Move column right")}
+                          onClick={() => handleMoveKanbanColumn(col.key, 1)}
+                        >
+                          <ArrowRight size={12} />
+                        </button>
+                      </>
+                    )}
+                    {isRemovableExtra && (
+                      <button
+                        type="button"
+                        className="type-kanban-col-btn"
+                        title={tx("Leere Spalte entfernen", "Remove empty column")}
+                        aria-label={tx("Leere Spalte entfernen", "Remove empty column")}
+                        onClick={() => handleRemoveExtraKanbanColumn(col.label, col.key)}
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                    <span className="type-kanban-col-count">{col.rows.length}</span>
+                  </div>
                 </header>
                 <div className="type-kanban-cards">
                   {col.rows.map((row) => (
@@ -815,7 +1058,9 @@ export function TypeDatabasePanel({
                   ))}
                 </div>
               </section>
-            ))}
+                );
+              });
+            })()}
 
             {kanbanPred.valueType === "text" && (
               <form
@@ -824,7 +1069,7 @@ export function TypeDatabasePanel({
                   e.preventDefault();
                   const name = newColName.trim();
                   if (!name) return;
-                  setExtraColumns((prev) => (prev.includes(name) ? prev : [...prev, name]));
+                  handleAddKanbanColumn(name);
                   setNewColName("");
                 }}
               >
