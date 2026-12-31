@@ -11,6 +11,7 @@ import type {
 } from "../types";
 import { parseLocalizedNumber } from "../utils/format";
 import {
+  DIRECTION_OPTIONS,
   getMonthOptions,
   getSmartPickerKind,
   getYearOptions,
@@ -898,6 +899,20 @@ export function NewEntityDialog({
                                 </option>
                               );
                             })}
+                          </select>
+                        ) : smartPicker === "direction" ? (
+                          <select
+                            id={`new-ent-prop-${p.id}`}
+                            className="select new-ent-prop-input"
+                            value={val}
+                            onChange={(e) => setDraftValue(p.id, e.target.value)}
+                          >
+                            <option value="">{tx("— Richtung —", "— Direction —")}</option>
+                            {DIRECTION_OPTIONS.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
                           </select>
                         ) : p.valueType === "boolean" ? (
                           <select

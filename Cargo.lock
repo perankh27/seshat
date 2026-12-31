@@ -3656,7 +3656,7 @@ dependencies = [
 
 [[package]]
 name = "seshat-app"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "futures-util",
@@ -3674,7 +3674,7 @@ dependencies = [
 
 [[package]]
 name = "seshat-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "flate2",
@@ -3688,7 +3688,7 @@ dependencies = [
 
 [[package]]
 name = "seshat-server"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "axum",
  "chrono",

@@ -343,6 +343,11 @@ export function App() {
   const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>({ limit: 150 });
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickPrefill, setQuickPrefill] = useState("");
+  const [shareStatus, setShareStatus] = useState<{
+    message: string;
+    isError?: boolean;
+    entityId?: string;
+  } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -1347,6 +1352,115 @@ export function App() {
     openJournalForDay(toLocalDayKey(d)).catch(() => {});
   }, [openJournalForDay]);
 
+  // Handle incoming web share payloads (Android PWA share_target & native ACTION_SEND)
+  const shareHandledRef = useRef(false);
+  useEffect(() => {
+    if (!webAuthed) return;
+
+    type SharePayload = { url?: string; title?: string; text?: string };
+    const extractUrl = (rawUrl?: string, rawText?: string): string | null => {
+      const u = (rawUrl ?? "").trim();
+      if (/^https?:\/\/\S+/i.test(u)) return u;
+      const m = (rawText ?? "").match(/https?:\/\/[^\s"'<>]+/i);
+      return m ? m[0].replace(/[).,;!?]+$/, "") : null;
+    };
+
+    const processShare = async (payload: SharePayload) => {
+      const sharedUrl = extractUrl(payload.url, payload.text);
+      const sharedTitle = (payload.title ?? "").trim() || undefined;
+      const sharedText = (payload.text ?? "").trim();
+
+      if (!sharedUrl) {
+        const prefill = [sharedTitle, sharedText].filter(Boolean).join("\n");
+        if (prefill) {
+          setQuickPrefill(prefill);
+          setQuickOpen(true);
+        }
+        return;
+      }
+
+      setShareStatus({
+        message: tx(`Clippe URL: ${sharedUrl} …`, `Clipping URL: ${sharedUrl} …`),
+      });
+      try {
+        const res = await api.clipPage({
+          url: sharedUrl,
+          title: sharedTitle,
+          downloadImages: true,
+        });
+        if (isDesktop) {
+          await api.triggerSync().catch(() => {});
+        }
+        await loadWorkspace(false);
+        openInTab({ view: "entity", entityId: res.entityId });
+        setShareStatus({
+          message: tx(
+            `Geclippt: ${res.title}`,
+            `Clipped: ${res.title}`,
+          ),
+          entityId: res.entityId,
+        });
+        window.setTimeout(() => {
+          setShareStatus((cur) => (cur?.entityId === res.entityId ? null : cur));
+        }, 6000);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setShareStatus({
+          message: tx(
+            `Webclip fehlgeschlagen (${msg}) — in Schnell-Erfassung geöffnet.`,
+            `Web clip failed (${msg}) — opened in Quick Capture.`,
+          ),
+          isError: true,
+        });
+        const prefill = [sharedTitle, sharedUrl, sharedText]
+          .filter((v, i, arr) => v && arr.indexOf(v) === i)
+          .join("\n");
+        setQuickPrefill(prefill);
+        setQuickOpen(true);
+      }
+    };
+
+    // 1) PWA share_target query parameters
+    if (!shareHandledRef.current) {
+      shareHandledRef.current = true;
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const sUrl = params.get("share_url") ?? undefined;
+        const sTitle = params.get("share_title") ?? undefined;
+        const sText = params.get("share_text") ?? undefined;
+        if (sUrl || sTitle || sText) {
+          params.delete("share_url");
+          params.delete("share_title");
+          params.delete("share_text");
+          const qs = params.toString();
+          const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
+          window.history.replaceState({}, "", cleanUrl);
+          void processShare({ url: sUrl, title: sTitle, text: sText });
+        }
+      } catch {
+        // ignore URL errors
+      }
+
+      // 2) Pending native Android share before React mounted
+      const w = window as unknown as { __SESHAT_PENDING_SHARE__?: SharePayload | null };
+      if (w.__SESHAT_PENDING_SHARE__) {
+        const pending = w.__SESHAT_PENDING_SHARE__;
+        w.__SESHAT_PENDING_SHARE__ = null;
+        void processShare(pending);
+      }
+    }
+
+    // 3) Live native Android share event (warm start / singleTask)
+    const onShareEvent = (e: Event) => {
+      const detail = (e as CustomEvent<SharePayload>).detail;
+      if (detail) {
+        void processShare(detail);
+      }
+    };
+    window.addEventListener("seshat:share", onShareEvent);
+    return () => window.removeEventListener("seshat:share", onShareEvent);
+  }, [webAuthed, isDesktop, loadWorkspace, openInTab, tx]);
+
   // Configurable global & editor keyboard shortcuts
   useEffect(() => {
     if (!webAuthed || shortcutsOpen) return;
@@ -1808,6 +1922,10 @@ export function App() {
       setDailyRefreshTick((t) => t + 1);
     }
     if (pendingQuickCreateResolveRef.current) {
+      await Promise.all([
+        refreshActiveView(navRef.current, timelineFilterRef.current),
+        refreshSplitView(splitNavRef.current),
+      ]);
       const resolve = pendingQuickCreateResolveRef.current;
       pendingQuickCreateResolveRef.current = null;
       resolve(created);
@@ -1984,6 +2102,36 @@ export function App() {
 
   return (
     <div className="app-shell">
+      {shareStatus && (
+        <div className="pwa-update-banner" role="status" aria-live="polite">
+          <div className="pwa-update-banner-main">
+            <span>{shareStatus.message}</span>
+            <div className="pwa-update-actions">
+              {shareStatus.entityId && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    openInTab({ view: "entity", entityId: shareStatus.entityId! });
+                    setShareStatus(null);
+                  }}
+                >
+                  {tx("Öffnen", "Open")}
+                </button>
+              )}
+              <button
+                type="button"
+                className="pwa-update-close"
+                aria-label={tx("Hinweis schließen", "Dismiss notice")}
+                onClick={() => setShareStatus(null)}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {!isDesktop && pwaUpdateVersion && !pwaBannerDismissed && (
         <div className="pwa-update-banner" role="status" aria-live="polite">
           <div className="pwa-update-banner-main">

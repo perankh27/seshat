@@ -1889,7 +1889,7 @@ async fn web_archive_order_handler(
 async fn web_clip_page_handler(
     State(state): State<ServerState>,
     headers: HeaderMap,
-    Json(req): Json<archive::ClipPageRequest>,
+    Json(mut req): Json<archive::ClipPageRequest>,
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers, None) {
         return resp;
@@ -1898,17 +1898,58 @@ async fn web_clip_page_handler(
         return err_resp(StatusCode::BAD_REQUEST, "url darf nicht leer sein");
     }
 
+    let has_html = req
+        .content_html
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_text = req
+        .content_text
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+
+    let mut fetch_warnings = Vec::new();
+    if !has_html && !has_text {
+        match archive::fetch_web_page_for_clip(&req.url).await {
+            Ok(fetched) => {
+                if req.title.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                    req.title = fetched.title;
+                }
+                if req.author.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                    req.author = fetched.author;
+                }
+                if req.site_name.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                    req.site_name = fetched.site_name;
+                }
+                if req.excerpt.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                    req.excerpt = fetched.excerpt;
+                }
+                req.content_html = fetched.content_html;
+                req.content_text = fetched.content_text;
+                if req.image_urls.is_empty() && req.download_images {
+                    req.image_urls = fetched.image_urls;
+                }
+                if !fetched.final_url.is_empty() {
+                    req.url = fetched.final_url;
+                }
+            }
+            Err(e) => {
+                fetch_warnings.push(format!("Automatischer Abruf fehlgeschlagen: {e}"));
+            }
+        }
+    }
+
     let html_for_parse = req.content_html.clone();
     let text_for_parse = req.content_text.clone();
     let parse_handle = tokio::task::spawn_blocking(move || {
         archive::build_clip_content_blocks(html_for_parse.as_deref(), text_for_parse.as_deref())
     });
 
-    let (images, warnings) = if req.download_images && !req.image_urls.is_empty() {
+    let (images, mut warnings) = if req.download_images && !req.image_urls.is_empty() {
         archive::download_order_images(&req.image_urls).await
     } else {
         (Vec::new(), Vec::new())
     };
+    warnings.extend(fetch_warnings);
     let preparsed_blocks = parse_handle.await.ok();
 
     let result = {

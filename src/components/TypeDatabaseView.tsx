@@ -51,8 +51,16 @@ const TYPE_VIEW_PREFS_STORAGE_KEY = "seshat:type-view-prefs:v1";
 interface TypeViewPrefs {
   viewMode?: DbViewMode;
   kanbanPredId?: string;
+  visiblePredIds?: string[];
   extraColumnsByPred?: Record<string, string[]>;
   columnOrderByPred?: Record<string, string[]>;
+}
+
+function isDefaultPredicateForType(pred: PredicateDef, typeId: string): boolean {
+  return (
+    pred.defaultForTypeId === typeId ||
+    (Array.isArray(pred.defaultForTypeIds) && pred.defaultForTypeIds.includes(typeId))
+  );
 }
 
 function loadAllTypeViewPrefs(): Record<string, TypeViewPrefs> {
@@ -251,13 +259,20 @@ export function TypeDatabasePanel({
     try {
       const data = await api.getTypeDatabaseView(activeType.id);
       setDbView(data);
-      setVisiblePredIds((prev) => {
-        const validIds = new Set(data.predicates.map((p) => p.id));
-        const kept = prev.filter((id) => validIds.has(id));
-        if (kept.length > 0) return kept;
+      const storedPrefs = readTypeViewPrefs(activeType.id);
+      const validIds = new Set(data.predicates.map((p) => p.id));
+      setVisiblePredIds(() => {
+        if (Array.isArray(storedPrefs.visiblePredIds)) {
+          return storedPrefs.visiblePredIds.filter((id) => validIds.has(id));
+        }
+        const ownDefaults = data.predicates.filter((p) =>
+          isDefaultPredicateForType(p, activeType.id),
+        );
+        if (ownDefaults.length > 0) {
+          return ownDefaults.map((p) => p.id);
+        }
         return data.predicates.slice(0, 5).map((p) => p.id);
       });
-      const storedPrefs = readTypeViewPrefs(activeType.id);
       setKanbanPredIdState((prev) => {
         const candidate = storedPrefs.kanbanPredId || prev;
         if (candidate && data.predicates.some((p) => p.id === candidate)) return candidate;
@@ -273,6 +288,7 @@ export function TypeDatabasePanel({
   useEffect(() => {
     const prefs = readTypeViewPrefs(activeType.id);
     setViewModeState(prefs.viewMode ?? "table");
+    setVisiblePredIds(prefs.visiblePredIds ?? []);
     setKanbanPredIdState(prefs.kanbanPredId ?? "");
     setExtraColumnsByPred(prefs.extraColumnsByPred ?? {});
     setColumnOrderByPred(prefs.columnOrderByPred ?? {});
@@ -783,11 +799,16 @@ export function TypeDatabasePanel({
                             type="checkbox"
                             checked={active}
                             onChange={() => {
-                              setVisiblePredIds((prev) =>
-                                prev.includes(p.id)
+                              setVisiblePredIds((prev) => {
+                                const next = prev.includes(p.id)
                                   ? prev.filter((id) => id !== p.id)
-                                  : [...prev, p.id],
-                              );
+                                  : [...prev, p.id];
+                                writeTypeViewPrefs(activeType.id, (stored) => ({
+                                  ...stored,
+                                  visiblePredIds: next,
+                                }));
+                                return next;
+                              });
                             }}
                           />
                           <span>

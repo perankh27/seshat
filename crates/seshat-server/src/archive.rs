@@ -21,6 +21,279 @@ const MAX_HTML_NODES_VISITED: usize = 20_000;
 const MAX_HTML_BLOCK_DEPTH: usize = 48;
 const MAX_HTML_INLINE_DEPTH: usize = 24;
 const MAX_INLINE_NODES_PER_BLOCK: usize = 300;
+const MAX_FETCH_REDIRECTS: usize = 5;
+
+#[derive(Debug, Clone, Default)]
+pub struct FetchedWebPage {
+    pub final_url: String,
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub site_name: Option<String>,
+    pub excerpt: Option<String>,
+    pub content_html: Option<String>,
+    pub content_text: Option<String>,
+    pub image_urls: Vec<String>,
+}
+
+fn is_safe_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                // CGNAT 100.64.0.0/10
+                || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1])))
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_safe_public_ip(std::net::IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // Unique local fc00::/7
+                || (seg0 & 0xfe00) == 0xfc00
+                // Link-local fe80::/10
+                || (seg0 & 0xffc0) == 0xfe80)
+        }
+    }
+}
+
+pub fn is_safe_public_url(raw_url: &str) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(raw_url.trim())
+        .map_err(|e| format!("Ungültige URL: {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => return Err(format!("Nicht unterstütztes URL-Schema: {other}")),
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL enthält keinen Host".to_string())?;
+    let host_lower = host.trim_end_matches('.').to_lowercase();
+    if host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+    {
+        return Err("Lokale/interne URLs dürfen nicht serverseitig abgerufen werden.".into());
+    }
+    if let Ok(ip) = host_lower.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        if !is_safe_public_ip(ip) {
+            return Err("Private oder lokale IP-Adressen sind nicht erlaubt.".into());
+        }
+    }
+    Ok(parsed)
+}
+
+async fn validate_url_dns_public(parsed: &reqwest::Url) -> Result<(), String> {
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL enthält keinen Host".to_string())?
+        .trim_matches(['[', ']']);
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if !is_safe_public_ip(ip) {
+            return Err("Private oder lokale IP-Adressen sind nicht erlaubt.".into());
+        }
+        return Ok(());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let addrs = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("DNS-Auflösung fehlgeschlagen: {e}"))?;
+    let mut saw_any = false;
+    for addr in addrs {
+        saw_any = true;
+        if !is_safe_public_ip(addr.ip()) {
+            return Err("Ziel-Host verweist auf eine private oder lokale IP-Adresse.".into());
+        }
+    }
+    if !saw_any {
+        return Err("DNS-Auflösung lieferte keine IP-Adresse.".into());
+    }
+    Ok(())
+}
+
+pub fn extract_page_metadata_from_html(html: &str, base_url: &str) -> FetchedWebPage {
+    let bounded = truncate_utf8_bytes(html, MAX_CLIP_HTML_BYTES);
+    let doc = Html::parse_document(bounded);
+
+    let meta_content = |selector: &str| -> Option<String> {
+        let sel = Selector::parse(selector).ok()?;
+        doc.select(&sel)
+            .find_map(|el| el.value().attr("content"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    };
+
+    let title = meta_content(r#"meta[property="og:title"]"#)
+        .or_else(|| meta_content(r#"meta[name="twitter:title"]"#))
+        .or_else(|| {
+            let sel = Selector::parse("title").ok()?;
+            doc.select(&sel)
+                .next()
+                .map(|el| el.text().collect::<String>())
+                .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|s| !s.is_empty())
+        });
+
+    let site_name = meta_content(r#"meta[property="og:site_name"]"#).or_else(|| {
+        reqwest::Url::parse(base_url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+    });
+
+    let author = meta_content(r#"meta[name="author"]"#)
+        .or_else(|| meta_content(r#"meta[property="article:author"]"#));
+
+    let excerpt = meta_content(r#"meta[property="og:description"]"#)
+        .or_else(|| meta_content(r#"meta[name="description"]"#));
+
+    let mut image_urls = Vec::new();
+    if let Some(og_img) = meta_content(r#"meta[property="og:image"]"#)
+        .or_else(|| meta_content(r#"meta[name="twitter:image"]"#))
+    {
+        if let Ok(base) = reqwest::Url::parse(base_url) {
+            if let Ok(joined) = base.join(&og_img) {
+                if is_safe_public_url(joined.as_str()).is_ok() {
+                    image_urls.push(joined.to_string());
+                }
+            }
+        }
+    }
+
+    let content_html = ["article", "main", r#"[role="main"]"#, "body"]
+        .iter()
+        .find_map(|sel_str| {
+            let sel = Selector::parse(sel_str).ok()?;
+            doc.select(&sel).next().map(|el| el.inner_html())
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    FetchedWebPage {
+        final_url: base_url.to_string(),
+        title,
+        author,
+        site_name,
+        excerpt,
+        content_html,
+        content_text: None,
+        image_urls,
+    }
+}
+
+pub async fn fetch_web_page_for_clip(raw_url: &str) -> Result<FetchedWebPage, String> {
+    let mut current_url = is_safe_public_url(raw_url)?;
+    validate_url_dns_public(&current_url).await?;
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )
+        .build()
+        .map_err(|e| format!("HTTP-Client fehlgeschlagen: {e}"))?;
+
+    let resp = {
+        let mut hops = 0usize;
+        loop {
+            let r = client
+                .get(current_url.clone())
+                .send()
+                .await
+                .map_err(|e| format!("Seite konnte nicht geladen werden: {e}"))?;
+            if r.status().is_redirection() {
+                if hops >= MAX_FETCH_REDIRECTS {
+                    return Err("Zu viele Weiterleitungen beim Laden der URL.".into());
+                }
+                let loc = r
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| "Weiterleitung ohne Location-Header.".to_string())?;
+                let next_url = current_url
+                    .join(loc)
+                    .map_err(|e| format!("Ungültige Redirect-URL: {e}"))?;
+                let checked = is_safe_public_url(next_url.as_str())?;
+                validate_url_dns_public(&checked).await?;
+                current_url = checked;
+                hops += 1;
+                continue;
+            }
+            break r;
+        }
+    };
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Seite antwortete mit HTTP {} ({})",
+            resp.status().as_u16(),
+            current_url
+        ));
+    }
+
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(';').next().unwrap_or("").trim().to_lowercase())
+        .unwrap_or_default();
+
+    let mut body = Vec::new();
+    let mut stream = resp;
+    while let Some(chunk) = stream
+        .chunk()
+        .await
+        .map_err(|e| format!("Fehler beim Lesen der Antwort: {e}"))?
+    {
+        let remaining = MAX_CLIP_HTML_BYTES.saturating_sub(body.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = remaining.min(chunk.len());
+        body.extend_from_slice(&chunk[..take]);
+        if body.len() >= MAX_CLIP_HTML_BYTES {
+            break;
+        }
+    }
+
+    let text = String::from_utf8_lossy(&body).into_owned();
+    let final_url = current_url.to_string();
+
+    if content_type.starts_with("text/plain") {
+        return Ok(FetchedWebPage {
+            final_url: final_url.clone(),
+            site_name: current_url
+                .host_str()
+                .map(|h| h.trim_start_matches("www.").to_string()),
+            content_text: Some(text),
+            ..Default::default()
+        });
+    }
+
+    if !content_type.is_empty()
+        && !content_type.contains("html")
+        && !content_type.contains("xml")
+    {
+        return Err(format!(
+            "Inhaltstyp '{content_type}' wird für das automatische URL-Clipping nicht unterstützt."
+        ));
+    }
+
+    let html_for_extract = text;
+    let url_for_extract = final_url.clone();
+    tokio::task::spawn_blocking(move || extract_page_metadata_from_html(&html_for_extract, &url_for_extract))
+        .await
+        .map_err(|e| format!("HTML-Extraktion fehlgeschlagen: {e}"))
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2803,5 +3076,47 @@ mod tests {
             .filter_map(|b| b.get("type").and_then(|t| t.as_str()))
             .collect();
         assert_eq!(types, vec!["paragraph", "bulletList", "heading", "paragraph"]);
+    }
+
+    #[test]
+    fn safe_public_url_blocks_local_and_private_targets() {
+        assert!(is_safe_public_url("https://example.com/article").is_ok());
+        assert!(is_safe_public_url("http://93.184.216.34/page").is_ok());
+        assert!(is_safe_public_url("http://localhost:8080/api").is_err());
+        assert!(is_safe_public_url("http://127.0.0.1/secret").is_err());
+        assert!(is_safe_public_url("http://192.168.1.1/").is_err());
+        assert!(is_safe_public_url("http://10.0.0.1/").is_err());
+        assert!(is_safe_public_url("http://100.64.0.1/").is_err());
+        assert!(is_safe_public_url("http://[::1]/").is_err());
+        assert!(is_safe_public_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn extract_page_metadata_reads_og_tags_and_article_body() {
+        let html = r#"
+        <html>
+          <head>
+            <title>Fallback Title</title>
+            <meta property="og:title" content="EG Testartikel">
+            <meta property="og:site_name" content="Example Blog">
+            <meta name="author" content="Ada Lovelace">
+            <meta name="description" content="Kurze Beschreibung.">
+            <meta property="og:image" content="/images/hero.jpg">
+          </head>
+          <body>
+            <nav>Navigation</nav>
+            <article><h1>EG Testartikel</h1><p>Erster Absatz des Artikels.</p></article>
+          </body>
+        </html>
+        "#;
+        let parsed = extract_page_metadata_from_html(html, "https://example.com/post/1");
+        assert_eq!(parsed.title.as_deref(), Some("EG Testartikel"));
+        assert_eq!(parsed.site_name.as_deref(), Some("Example Blog"));
+        assert_eq!(parsed.author.as_deref(), Some("Ada Lovelace"));
+        assert_eq!(parsed.excerpt.as_deref(), Some("Kurze Beschreibung."));
+        assert_eq!(parsed.image_urls, vec!["https://example.com/images/hero.jpg"]);
+        let body = parsed.content_html.unwrap_or_default();
+        assert!(body.contains("Erster Absatz des Artikels."));
+        assert!(!body.contains("Navigation"));
     }
 }

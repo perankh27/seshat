@@ -2204,11 +2204,7 @@ impl SeshatDb {
             if !has_facts && !is_default_for_type {
                 continue;
             }
-            // Event predicates appear in timeline & optional event cards
             let pred_facts = facts_by_pred.remove(&pred.id).unwrap_or_default();
-            if pred.temporal_mode == TemporalMode::Event && pred_facts.is_empty() {
-                continue;
-            }
             if let Some(latest) = pred_facts.first() {
                 formula_ctx.insert(
                     &pred.slug,

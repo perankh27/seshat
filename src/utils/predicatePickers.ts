@@ -35,14 +35,25 @@ export function getMonthOptions(locale: Locale = getLocale()): readonly string[]
   return locale === "en" ? ENGLISH_MONTHS : GERMAN_MONTHS;
 }
 
-export type SmartPickerKind = "year" | "month" | null;
+export const DIRECTION_OPTIONS = ["von", "an"] as const;
+
+export type SmartPickerKind = "year" | "month" | "direction" | null;
 
 export function getSmartPickerKind(
   pred: Pick<PredicateDef, "title" | "slug" | "valueType">,
 ): SmartPickerKind {
-  if (pred.valueType !== "text" && pred.valueType !== "number") return null;
   const titleKey = pred.title.trim().toLowerCase();
   const slugKey = pred.slug.trim().toLowerCase();
+  if (
+    pred.valueType === "text" &&
+    (titleKey === "richtung" ||
+      titleKey === "direction" ||
+      slugKey === "richtung" ||
+      slugKey === "direction")
+  ) {
+    return "direction";
+  }
+  if (pred.valueType !== "text" && pred.valueType !== "number") return null;
   if (titleKey === "jahr" || titleKey === "year" || slugKey === "jahr" || slugKey === "year") {
     return "year";
   }

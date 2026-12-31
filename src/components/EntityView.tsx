@@ -464,18 +464,32 @@ export function EntityView({
       return;
     }
     let cancelled = false;
-    api
-      .getEntityCarddavStatus(entity.id)
-      .then((res) => {
-        if (!cancelled) setCarddavStatus(res);
-      })
-      .catch(() => {
-        if (!cancelled) setCarddavStatus(null);
-      });
+    let retryTimer: number | null = null;
+    const delays = [1500, 3000, 6000];
+
+    const loadStatus = (attempt: number) => {
+      api
+        .getEntityCarddavStatus(entity.id)
+        .then((res) => {
+          if (!cancelled) setCarddavStatus(res);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          // Newly created contacts in Desktop/Android may not be synced to the server yet.
+          if (attempt < delays.length) {
+            retryTimer = window.setTimeout(() => loadStatus(attempt + 1), delays[attempt]);
+          } else {
+            setCarddavStatus(null);
+          }
+        });
+    };
+
+    loadStatus(0);
     return () => {
       cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
     };
-  }, [entity.id, isContactLike]);
+  }, [entity.id, entity.updatedAt, isContactLike]);
 
   useEffect(() => {
     if (!birthdayDate) {

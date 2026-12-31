@@ -4,6 +4,16 @@ Alle wesentlichen Änderungen an **Seshat** werden in dieser Datei dokumentiert.
 
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) und [Semantic Versioning](https://semver.org/).
 
+## [0.6.1] - 2026-12-31
+
+### Hinzugefügt
+- **Weltweite Wettervorhersage, 15-Minuten-Regen-Nowcast & globale Ist-Werte:** Das Wettermodul erkennt automatisch anhand der Koordinaten die beste Datenquelle – in Deutschland/Mitteleuropa weiterhin mit voller DWD-Präzision (`ICON-D2`, DWD-5-Minuten-Radar RADVOR, Bright Sky), weltweit automatisch über Open-Meteo `best_match` (u. a. NOAA HRRR/GFS, Met Office, Météo-France AROME, JMA, ECMWF), `timezone=auto`, 15-Minuten-Regen-Nowcast (`minutely_15`) sowie historische Ist-Werte über Open-Meteo `forecast`/`archive`.
+- **Mobiler Web-Clipper (Android Share-Target, PWA & iOS-Kurzbefehl):** Die Android-App (`ACTION_SEND`) und die installierte PWA (`share_target`) erscheinen jetzt direkt im Teilen-Menü. `POST /api/v1/web/clip-page` unterstützt nun auch reine URL-Clips mit serverseitigem SSRF-geschütztem Abruf, Metadaten-/Inhaltsextraktion und `og:image`-Download (inkl. Anleitung für iPhone/iPad-Kurzbefehle in `browser-extension/seshat-archiver/MOBILE.md`).
+- **Smartphone-Touch-Hilfe & neue Datums-Formelfunktionen:** Dedizierte mobile Touch-Übersicht im Hilfe-Dialog sowie die neuen Formel-Funktionen `year()`, `month()` und `month_name()` in `seshat-core`.
+
+### Verbessert & Behoben
+- **Richtungs-Picker (`von` / `an`), persistente Tabellen-Spalten & CardDAV-Retry:** Eigenschaften mit Titel/Slug `Richtung`/`Direction` bieten jetzt direkt ein Dropdown (`von`/`an`); pro Typ gewählte Tabellen-Spalten werden dauerhaft gespeichert; Standard-Ereignis-Eigenschaften erscheinen auch vor dem ersten Eintrag in der Eigenschaftstabelle; frisch angelegte Kontakte laden ihren CardDAV-Sync-Status automatisch mit Retry nach.
+
 ## [0.6.0] - 2026-12-31
 
 ### Hinzugefügt

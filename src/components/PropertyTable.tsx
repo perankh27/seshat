@@ -17,7 +17,11 @@ import {
   temporalModeLabel,
   toLocalDayKey,
 } from "../utils/format";
-import { isBirthdayPredicate } from "../utils/predicatePickers";
+import {
+  DIRECTION_OPTIONS,
+  getSmartPickerKind,
+  isBirthdayPredicate,
+} from "../utils/predicatePickers";
 import { EntityPicker } from "./EntityPicker";
 import { Sparkline } from "./Sparkline";
 
@@ -94,6 +98,7 @@ function PropertyTableRow({
   const isMultiEntityRef = isEntityRef && predicate.cardinality === "many";
   const isBoolean = predicate.valueType === "boolean";
   const isDate = predicate.valueType === "date";
+  const isDirection = getSmartPickerKind(predicate) === "direction";
   const isComputed = Boolean(predicate.formula?.trim());
   const isFixed = predicate.temporalMode === "fixed";
   const isSnapshot = predicate.temporalMode === "snapshot";
@@ -352,6 +357,26 @@ function PropertyTableRow({
               >
                 <option value="true">{tx("Ja", "Yes")}</option>
                 <option value="false">{tx("Nein", "No")}</option>
+              </select>
+            ) : isDirection ? (
+              <select
+                ref={(el) => {
+                  inputRef.current = el;
+                }}
+                className="quick-add-input prop-table-input"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                aria-label={tx(`${predicate.title} auswählen`, `Select ${predicate.title}`)}
+              >
+                <option value="">{tx("— wählen —", "— select —")}</option>
+                {DIRECTION_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+                {draft && !DIRECTION_OPTIONS.includes(draft as (typeof DIRECTION_OPTIONS)[number]) && (
+                  <option value={draft}>{draft}</option>
+                )}
               </select>
             ) : isText && !isFixed ? (
               <textarea
