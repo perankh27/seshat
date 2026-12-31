@@ -2482,7 +2482,11 @@ async fn web_test_weather_settings_handler(
     match weather::fetch_forecast_hours(lat, lon, today, today).await {
         Ok(hours) => {
             let summary = weather::summarize_day_hours(&today.format("%Y-%m-%d").to_string(), hours);
-            let station = weather::fetch_nearest_dwd_station(lat, lon).await;
+            let station = if weather::is_in_dwd_radvor_grid(lat, lon) {
+            weather::fetch_nearest_dwd_station(lat, lon).await
+        } else {
+            Some("Open-Meteo Worldwide".to_string())
+        };
             let station_part = station
                 .map(|s| format!(" · DWD-Station: {s}"))
                 .unwrap_or_default();
@@ -2606,7 +2610,7 @@ async fn web_weather_write_day_facts_handler(
         let Ok(date) = chrono::NaiveDate::parse_from_str(q.date.trim(), "%Y-%m-%d") else {
             return err_resp(StatusCode::BAD_REQUEST, "Ungültiges Datum.");
         };
-        match weather::fetch_brightsky_day_actual(lat, lon, date).await {
+        match weather::fetch_day_actual(lat, lon, date).await {
             Ok(Some(act)) => {
                 if let Ok(ws) = state.weather.lock() {
                     let _ = ws.upsert_actual(&act);

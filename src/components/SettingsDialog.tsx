@@ -1787,8 +1787,8 @@ export function SettingsDialog({
             <div className="form-grid">
               <div className="field field-full" style={{ fontSize: "0.82rem", color: "var(--text-muted)", lineHeight: 1.45 }}>
                 {tx(
-                  "Zeigt im Tagesjournal die aktuelle Wettervorhersage (Open-Meteo ICON-D2 / ECMWF), die 5-Minuten-Regenvorhersage (DWD RADVOR) und gleicht gespeicherte Vorhersagen (+0d/+1d/+2d/+3d/+5d) automatisch mit den echten DWD-Stationsmessungen (Bright Sky) ab – komplett ohne API-Key.",
-                  "Shows daily forecasts (Open-Meteo ICON-D2 / ECMWF), 5-minute rain radar nowcasts (DWD RADVOR), and automatically compares saved forecasts (+0d/+1d/+2d/+3d/+5d) against actual DWD station measurements (Bright Sky) — no API key required.",
+                  "Funktioniert weltweit ohne API-Key: Open-Meteo wählt automatisch das beste lokale Wettermodell (in Mitteleuropa ICON-D2 + ECMWF, sonst z. B. NOAA HRRR, Met Office, JMA) inkl. Regen-Nowcast (DWD RADVOR 5 Min. in Deutschland / 15-Min.-Nowcast weltweit) und täglichem Prognose-vs.-Ist-Abgleich.",
+                  "Works worldwide with no API key: Open-Meteo automatically selects the best local weather model (ICON-D2 + ECMWF in Central Europe, NOAA HRRR / Met Office / JMA elsewhere) including rain nowcast (DWD RADVOR 5-min in Germany / 15-min nowcast worldwide) and daily forecast-vs-actual comparison.",
                 )}
               </div>
 
@@ -1913,8 +1913,8 @@ export function SettingsDialog({
                   />
                   <span>
                     {tx(
-                      "DWD RADVOR 5-Minuten-Regenradar (Deutschland, ~2 Std. Live-Nowcast)",
-                      "DWD RADVOR 5-minute rain radar (Germany, ~2h live nowcast)",
+                      "DWD RADVOR 5-Minuten-Regenradar (Deutschland/DACH; außerhalb automatisch 15-Min.-Nowcast)",
+                      "DWD RADVOR 5-minute rain radar (Germany/Central Europe; automatically uses 15-min nowcast elsewhere)",
                     )}
                   </span>
                 </label>

@@ -892,7 +892,43 @@ fn http_client(timeout_secs: u64) -> Result<Client, String> {
 
 #[derive(Debug, Deserialize)]
 struct OpenMeteoResp {
+    #[serde(default)]
+    utc_offset_seconds: Option<i64>,
     hourly: Option<OpenMeteoHourly>,
+    minutely_15: Option<OpenMeteoMinutely15>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenMeteoMinutely15 {
+    time: Option<Vec<String>>,
+    precipitation: Option<Vec<Option<f64>>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ForecastBundle {
+    pub hours: Vec<WeatherHourPoint>,
+    pub minutely_15: Vec<RadvorStep>,
+    pub utc_offset_seconds: Option<i64>,
+}
+
+/// Returns true if `(lat, lon)` falls inside DWD's DE1200 radar composite coverage
+/// (Germany plus neighboring parts of AT/CH/NL/BE/FR/PL/CZ/DK).
+pub fn is_in_dwd_radvor_grid(lat: f64, lon: f64) -> bool {
+    let (gx, gy) = latlon_to_rv_grid(lat, lon);
+    gx >= 0 && gx < RV_NX as isize && gy >= 0 && gy < RV_NY as isize
+}
+
+/// Returns true if `(lat, lon)` is inside DWD ICON-D2's high-resolution Central Europe domain.
+pub fn is_in_icon_d2_domain(lat: f64, lon: f64) -> bool {
+    (43.5..=58.0).contains(&lat) && (-3.0..=20.5).contains(&lon)
+}
+
+/// Computes local wall-clock time for a UTC offset in seconds (falls back to Europe/Berlin).
+pub fn now_for_utc_offset(utc_offset_seconds: Option<i64>) -> NaiveDateTime {
+    match utc_offset_seconds {
+        Some(secs) => Utc::now().naive_utc() + ChronoDuration::seconds(secs),
+        None => now_berlin(),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -961,32 +997,35 @@ pub async fn geocode_location(query: &str) -> Result<Vec<GeocodeResultItem>, Str
         .collect())
 }
 
-async fn fetch_open_meteo_model(
+async fn fetch_open_meteo_raw(
     client: &Client,
+    base_url: &str,
     lat: f64,
     lon: f64,
     start_date: NaiveDate,
     end_date: NaiveDate,
     model: Option<&str>,
     hourly_fields: &str,
-) -> Result<OpenMeteoHourly, String> {
+    include_minutely_15: bool,
+) -> Result<OpenMeteoResp, String> {
     let start_s = start_date.format("%Y-%m-%d").to_string();
     let end_s = end_date.format("%Y-%m-%d").to_string();
     let lat_s = format!("{lat:.5}");
     let lon_s = format!("{lon:.5}");
 
-    let mut req = client
-        .get("https://api.open-meteo.com/v1/forecast")
-        .query(&[
-            ("latitude", lat_s.as_str()),
-            ("longitude", lon_s.as_str()),
-            ("hourly", hourly_fields),
-            ("timezone", "Europe/Berlin"),
-            ("start_date", start_s.as_str()),
-            ("end_date", end_s.as_str()),
-        ]);
+    let mut req = client.get(base_url).query(&[
+        ("latitude", lat_s.as_str()),
+        ("longitude", lon_s.as_str()),
+        ("hourly", hourly_fields),
+        ("timezone", "auto"),
+        ("start_date", start_s.as_str()),
+        ("end_date", end_s.as_str()),
+    ]);
     if let Some(m) = model {
         req = req.query(&[("models", m)]);
+    }
+    if include_minutely_15 {
+        req = req.query(&[("minutely_15", "precipitation")]);
     }
     let resp = req
         .send()
@@ -996,34 +1035,130 @@ async fn fetch_open_meteo_model(
         return Err(format!("Open-Meteo HTTP {}", resp.status()));
     }
     let text = resp.text().await.map_err(|e| e.to_string())?;
-    let parsed: OpenMeteoResp = serde_json::from_str(&text)
-        .map_err(|e| format!("Open-Meteo JSON-Fehler: {e}"))?;
-    parsed
+    serde_json::from_str(&text).map_err(|e| format!("Open-Meteo JSON-Fehler: {e}"))
+}
+
+async fn fetch_open_meteo_model(
+    client: &Client,
+    lat: f64,
+    lon: f64,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+    model: Option<&str>,
+    hourly_fields: &str,
+) -> Result<(OpenMeteoHourly, Option<i64>), String> {
+    let parsed = fetch_open_meteo_raw(
+        client,
+        "https://api.open-meteo.com/v1/forecast",
+        lat,
+        lon,
+        start_date,
+        end_date,
+        model,
+        hourly_fields,
+        false,
+    )
+    .await?;
+    let hourly = parsed
         .hourly
-        .ok_or_else(|| "Open-Meteo lieferte keine Stundendaten.".to_string())
+        .ok_or_else(|| "Open-Meteo lieferte keine Stundendaten.".to_string())?;
+    Ok((hourly, parsed.utc_offset_seconds))
 }
 
 fn opt_at<T: Copy>(vec: &Option<Vec<Option<T>>>, idx: usize) -> Option<T> {
     vec.as_ref().and_then(|v| v.get(idx)).and_then(|x| *x)
 }
 
-/// Fetches Open-Meteo `icon_d2` forecast with automatic `ecmwf_ifs025` fallback beyond ~48h
-/// plus `uv_index` from the default blended model.
-pub async fn fetch_forecast_hours(
+fn parse_minutely_15_steps(m15: Option<OpenMeteoMinutely15>) -> Vec<RadvorStep> {
+    let Some(m) = m15 else { return Vec::new() };
+    let (Some(times), Some(precips)) = (m.time, m.precipitation) else {
+        return Vec::new();
+    };
+    times
+        .into_iter()
+        .zip(precips.into_iter())
+        .filter_map(|(t, p_opt)| {
+            let p = p_opt?;
+            let mm = p.max(0.0);
+            Some(RadvorStep {
+                timestamp: t,
+                precip_mm: (mm * 1000.0).round() / 1000.0,
+                precip_rate_mmh: round2(mm * 4.0),
+                precip_max_15km_mmh: round2(mm * 4.0),
+                coverage_15km: if mm > 0.0 { 100.0 } else { 0.0 },
+                nearest_dist_km: None,
+                nearest_cardinal: None,
+            })
+        })
+        .collect()
+}
+
+/// Worldwide forecast fetcher:
+/// - Inside Central Europe (ICON-D2 domain): Open-Meteo `icon_d2` + automatic `ecmwf_ifs025` fallback + `uv_index`.
+/// - Worldwide outside ICON-D2: Open-Meteo `best_match` (automatically selects NOAA HRRR/GFS,
+///   UK Met Office, Météo-France AROME, JMA, ECMWF, etc.) + `uv_index` + `minutely_15` nowcast.
+pub async fn fetch_forecast_bundle(
     lat: f64,
     lon: f64,
     start_date: NaiveDate,
     end_date: NaiveDate,
-) -> Result<Vec<WeatherHourPoint>, String> {
+    include_minutely_15: bool,
+) -> Result<ForecastBundle, String> {
     const FIELDS: &str = "temperature_2m,precipitation,precipitation_probability,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m,weather_code";
+    const FIELDS_WITH_UV: &str = "temperature_2m,precipitation,precipitation_probability,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m,weather_code,uv_index";
     let client = http_client(15)?;
+
+    if !is_in_icon_d2_domain(lat, lon) {
+        let parsed = fetch_open_meteo_raw(
+            &client,
+            "https://api.open-meteo.com/v1/forecast",
+            lat,
+            lon,
+            start_date,
+            end_date,
+            None, // best_match picks the best local high-res model worldwide
+            FIELDS_WITH_UV,
+            include_minutely_15,
+        )
+        .await?;
+        let utc_offset_seconds = parsed.utc_offset_seconds;
+        let minutely_15 = parse_minutely_15_steps(parsed.minutely_15);
+        let h = parsed
+            .hourly
+            .ok_or_else(|| "Open-Meteo lieferte keine Stundendaten.".to_string())?;
+        let mut hours = Vec::new();
+        if let Some(ref times) = h.time {
+            for (i, time) in times.iter().enumerate() {
+                hours.push(WeatherHourPoint {
+                    time: time.clone(),
+                    temp: opt_at(&h.temperature_2m, i),
+                    precip: opt_at(&h.precipitation, i),
+                    precip_prob: opt_at(&h.precipitation_probability, i),
+                    cloud_cover: opt_at(&h.cloud_cover, i),
+                    wind_speed: opt_at(&h.wind_speed_10m, i),
+                    wind_gust: opt_at(&h.wind_gusts_10m, i),
+                    wind_dir: opt_at(&h.wind_direction_10m, i),
+                    weather_code: opt_at(&h.weather_code, i),
+                    uv_index: opt_at(&h.uv_index, i),
+                    source: "Best-Match".to_string(),
+                });
+            }
+        }
+        return Ok(ForecastBundle {
+            hours,
+            minutely_15,
+            utc_offset_seconds,
+        });
+    }
 
     let icon_res =
         fetch_open_meteo_model(&client, lat, lon, start_date, end_date, Some("icon_d2"), FIELDS)
             .await;
 
+    let mut utc_offset_seconds: Option<i64> = None;
     let (primary, needs_fallback) = match icon_res {
-        Ok(h) => {
+        Ok((h, off)) => {
+            utc_offset_seconds = off;
             let has_null = h
                 .temperature_2m
                 .as_ref()
@@ -1035,7 +1170,7 @@ pub async fn fetch_forecast_hours(
     };
 
     let ecmwf = if needs_fallback {
-        fetch_open_meteo_model(
+        match fetch_open_meteo_model(
             &client,
             lat,
             lon,
@@ -1045,34 +1180,58 @@ pub async fn fetch_forecast_hours(
             FIELDS,
         )
         .await
-        .ok()
+        {
+            Ok((h, off)) => {
+                if utc_offset_seconds.is_none() {
+                    utc_offset_seconds = off;
+                }
+                Some(h)
+            }
+            Err(_) => None,
+        }
     } else {
         None
     };
 
-    let uv_map: HashMap<String, f64> = fetch_open_meteo_model(
+    let uv_raw = fetch_open_meteo_raw(
         &client,
+        "https://api.open-meteo.com/v1/forecast",
         lat,
         lon,
         start_date,
         end_date,
         None,
         "uv_index",
+        include_minutely_15,
     )
     .await
-    .ok()
-    .map(|uv| {
-        let mut m = HashMap::new();
-        if let (Some(times), Some(vals)) = (uv.time, uv.uv_index) {
-            for (t, v) in times.into_iter().zip(vals.into_iter()) {
-                if let Some(val) = v {
-                    m.insert(t, val);
+    .ok();
+
+    let minutely_15 = uv_raw
+        .as_ref()
+        .and_then(|r| {
+            r.minutely_15.as_ref().map(|m| OpenMeteoMinutely15 {
+                time: m.time.clone(),
+                precipitation: m.precipitation.clone(),
+            })
+        })
+        .map(|m| parse_minutely_15_steps(Some(m)))
+        .unwrap_or_default();
+
+    let uv_map: HashMap<String, f64> = uv_raw
+        .and_then(|r| r.hourly)
+        .map(|uv| {
+            let mut m = HashMap::new();
+            if let (Some(times), Some(vals)) = (uv.time, uv.uv_index) {
+                for (t, v) in times.into_iter().zip(vals.into_iter()) {
+                    if let Some(val) = v {
+                        m.insert(t, val);
+                    }
                 }
             }
-        }
-        m
-    })
-    .unwrap_or_default();
+            m
+        })
+        .unwrap_or_default();
 
     let mut ecmwf_idx: HashMap<String, usize> = HashMap::new();
     if let Some(ref ec) = ecmwf {
@@ -1148,7 +1307,22 @@ pub async fn fetch_forecast_hours(
         return Err("Weder ICON-D2 noch ECMWF lieferten Vorhersagedaten.".into());
     }
 
-    Ok(hours)
+    Ok(ForecastBundle {
+        hours,
+        minutely_15,
+        utc_offset_seconds,
+    })
+}
+
+pub async fn fetch_forecast_hours(
+    lat: f64,
+    lon: f64,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+) -> Result<Vec<WeatherHourPoint>, String> {
+    Ok(fetch_forecast_bundle(lat, lon, start_date, end_date, false)
+        .await?
+        .hours)
 }
 
 pub fn summarize_day_hours(target_date: &str, hours: Vec<WeatherHourPoint>) -> WeatherDaySummary {
@@ -1204,6 +1378,8 @@ pub fn summarize_day_hours(target_date: &str, hours: Vec<WeatherHourPoint>) -> W
         "ICON-D2".to_string()
     } else if models.contains("ECMWF") {
         "ECMWF".to_string()
+    } else if models.contains("Best-Match") {
+        "Open-Meteo (Best Match)".to_string()
     } else {
         "Open-Meteo".to_string()
     };
@@ -1439,6 +1615,130 @@ pub async fn fetch_brightsky_day_actual(
         hours,
         journal_facts_written_at: None,
     }))
+}
+
+/// Worldwide fallback for actual historical/observed weather via Open-Meteo
+/// (uses forecast past-days assimilation for recent days <= 5d ago, ERA5 archive for older days).
+pub async fn fetch_open_meteo_day_actual(
+    lat: f64,
+    lon: f64,
+    date: NaiveDate,
+) -> Result<Option<WeatherActualRecord>, String> {
+    const FIELDS: &str =
+        "temperature_2m,precipitation,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m,weather_code";
+    let client = http_client(15)?;
+    let today_utc = Utc::now().date_naive();
+    let days_ago = (today_utc - date).num_days();
+    let base_url = if days_ago > 5 {
+        "https://archive-api.open-meteo.com/v1/archive"
+    } else {
+        "https://api.open-meteo.com/v1/forecast"
+    };
+    let parsed =
+        fetch_open_meteo_raw(&client, base_url, lat, lon, date, date, None, FIELDS, false).await?;
+    let Some(h) = parsed.hourly else {
+        return Ok(None);
+    };
+    let Some(times) = h.time else {
+        return Ok(None);
+    };
+    let date_str = date.format("%Y-%m-%d").to_string();
+    let mut temp_min: Option<f64> = None;
+    let mut temp_max: Option<f64> = None;
+    let mut temp_sum = 0.0;
+    let mut temp_n = 0usize;
+    let mut precip_sum = 0.0;
+    let mut has_precip = false;
+    let mut wind_max: Option<f64> = None;
+    let mut cloud_sum = 0.0;
+    let mut cloud_n = 0usize;
+    let mut codes = Vec::new();
+    let mut hours = Vec::new();
+
+    for (i, time) in times.iter().enumerate() {
+        if !time.starts_with(&date_str) {
+            continue;
+        }
+        let temp = opt_at(&h.temperature_2m, i);
+        let precip = opt_at(&h.precipitation, i);
+        let wind = opt_at(&h.wind_speed_10m, i);
+        let gust = opt_at(&h.wind_gusts_10m, i);
+        let dir = opt_at(&h.wind_direction_10m, i);
+        let cloud = opt_at(&h.cloud_cover, i);
+        let code = opt_at(&h.weather_code, i);
+        if let Some(t) = temp {
+            temp_min = Some(temp_min.map_or(t, |m| m.min(t)));
+            temp_max = Some(temp_max.map_or(t, |m| m.max(t)));
+            temp_sum += t;
+            temp_n += 1;
+        }
+        if let Some(p) = precip {
+            precip_sum += p.max(0.0);
+            has_precip = true;
+        }
+        if let Some(w) = wind {
+            wind_max = Some(wind_max.map_or(w, |m| m.max(w)));
+        }
+        if let Some(cl) = cloud {
+            cloud_sum += cl;
+            cloud_n += 1;
+        }
+        if let Some(c) = code {
+            codes.push(c);
+        }
+        hours.push(WeatherHourPoint {
+            time: time.clone(),
+            temp: temp.map(round1),
+            precip: precip.map(round1),
+            precip_prob: None,
+            cloud_cover: cloud.map(round1),
+            wind_speed: wind.map(round1),
+            wind_gust: gust.map(round1),
+            wind_dir: dir,
+            weather_code: code,
+            uv_index: None,
+            source: "Open-Meteo".to_string(),
+        });
+    }
+
+    if temp_n == 0 && !has_precip {
+        return Ok(None);
+    }
+
+    Ok(Some(WeatherActualRecord {
+        target_date: date_str,
+        fetched_at: Utc::now().to_rfc3339(),
+        station_name: Some(if days_ago > 5 {
+            "Open-Meteo (ERA5 Archive)".to_string()
+        } else {
+            "Open-Meteo (Observed)".to_string()
+        }),
+        temp_min: temp_min.map(round1),
+        temp_max: temp_max.map(round1),
+        temp_avg: (temp_n > 0).then(|| round1(temp_sum / temp_n as f64)),
+        precip_sum: has_precip.then(|| round1(precip_sum)),
+        wind_max: wind_max.map(round1),
+        cloud_avg: (cloud_n > 0).then(|| round1(cloud_sum / cloud_n as f64)),
+        weather_code: pick_representative_wmo(&codes),
+        hours,
+        journal_facts_written_at: None,
+    }))
+}
+
+/// Fetches actual observed weather for `date` worldwide:
+/// - Inside DWD coverage: tries official DWD station measurements (Bright Sky) first.
+/// - Anywhere else (or if Bright Sky has no station data): falls back seamlessly to Open-Meteo.
+pub async fn fetch_day_actual(
+    lat: f64,
+    lon: f64,
+    date: NaiveDate,
+) -> Result<Option<WeatherActualRecord>, String> {
+    if is_in_dwd_radvor_grid(lat, lon) {
+        if let Ok(Some(act)) = fetch_brightsky_day_actual(lat, lon, date).await {
+            return Ok(Some(act));
+        }
+    }
+    fetch_open_meteo_day_actual(lat, lon, date).await
 }
 
 // ==================== DWD RADVOR 5-Minute Radar Nowcast (Pure Rust) ====================
@@ -1710,19 +2010,56 @@ pub fn evaluate_rain_alert(
     radvor_steps: &[RadvorStep],
     hourly_forecast: &[WeatherHourPoint],
 ) -> RainAlertInfo {
+    evaluate_rain_alert_with_nowcast(now_local, radvor_steps, "radvor", hourly_forecast)
+}
+
+/// Three-tier rain alert:
+/// - Tier 1: DWD RADVOR 5-minute radar (`nowcast_source == "radvor"`, Germany/Central Europe, ~2h)
+/// - Tier 2: Open-Meteo 15-minute nowcast (`nowcast_source == "minutely15"`, Europe & North America, ~2–3h)
+/// - Tier 3: Hourly forecast fallback up to 6h ahead (worldwide)
+pub fn evaluate_rain_alert_with_nowcast(
+    now_local: NaiveDateTime,
+    nowcast_steps: &[RadvorStep],
+    nowcast_source: &str,
+    hourly_forecast: &[WeatherHourPoint],
+) -> RainAlertInfo {
+    let is_radvor = nowcast_source == "radvor";
     let mut nearest_dist_km: Option<f64> = None;
     let mut nearest_cardinal: Option<String> = None;
 
-    // Tier 1: DWD RADVOR 5-minute radar nowcast (authoritative for 0..2h)
-    let radvor_available = !radvor_steps.is_empty();
-    let radvor_end_time = radvor_steps
+    // Filter nowcast steps to a ~2h–3h window around now
+    let active_steps: Vec<RadvorStep> = nowcast_steps
+        .iter()
+        .filter(|s| {
+            parse_local_hm(&s.timestamp)
+                .map(|st| {
+                    let diff = (st - now_local).num_minutes();
+                    diff >= -15 && diff <= 150
+                })
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+
+    let nowcast_available = !active_steps.is_empty();
+    let nowcast_end_time = active_steps
         .last()
         .and_then(|s| parse_local_hm(&s.timestamp))
         .unwrap_or_else(|| now_local + ChronoDuration::minutes(120));
 
-    if radvor_available {
-        // Track nearest approaching rain cell within ~15 min around now
-        for s in radvor_steps {
+    let src_detail_de = if is_radvor {
+        "Laut DWD-5-Minuten-Radar (RADVOR)."
+    } else {
+        "Laut Open-Meteo 15-Minuten-Regenvorhersage."
+    };
+    let src_detail_en = if is_radvor {
+        "Based on DWD 5-minute radar (RADVOR)."
+    } else {
+        "Based on Open-Meteo 15-minute rain nowcast."
+    };
+
+    if nowcast_available {
+        for s in &active_steps {
             if let Some(st) = parse_local_hm(&s.timestamp) {
                 let diff = (st - now_local).num_minutes();
                 if (-5..=15).contains(&diff) && s.nearest_dist_km.is_some() {
@@ -1733,11 +2070,14 @@ pub fn evaluate_rain_alert(
             }
         }
 
+        let current_window_max = if is_radvor { 10 } else { 15 };
+        let current_window_min = if is_radvor { -3 } else { -15 };
         let mut currently_raining_idx: Option<usize> = None;
-        for (i, s) in radvor_steps.iter().enumerate() {
+        for (i, s) in active_steps.iter().enumerate() {
             if let Some(st) = parse_local_hm(&s.timestamp) {
                 let diff = (st - now_local).num_minutes();
-                if (-3..=10).contains(&diff) && is_raining_step(s) {
+                if (current_window_min..=current_window_max).contains(&diff) && is_raining_step(s)
+                {
                     currently_raining_idx = Some(i);
                     break;
                 }
@@ -1745,104 +2085,103 @@ pub fn evaluate_rain_alert(
         }
 
         if let Some(start_idx) = currently_raining_idx {
-            let end_idx = radvor_steps[start_idx..]
+            let end_idx = active_steps[start_idx..]
                 .iter()
                 .position(|s| !is_raining_step(s))
                 .map(|off| start_idx + off);
             if let Some(ei) = end_idx {
-                let end_dt = parse_local_hm(&radvor_steps[ei].timestamp).unwrap_or(radvor_end_time);
+                let end_dt = parse_local_hm(&active_steps[ei].timestamp).unwrap_or(nowcast_end_time);
                 let end_diff = (end_dt - now_local).num_minutes().max(0);
                 let hhmm = format!("{:02}:{:02}", end_dt.hour(), end_dt.minute());
                 return RainAlertInfo {
                     status: "raining".into(),
-                    source: "radvor".into(),
+                    source: nowcast_source.into(),
                     headline_de: format!("Regen aktuell · endet in ca. {end_diff} Min. ({hhmm} Uhr)"),
                     headline_en: format!("Raining now · ends in ~{end_diff} min ({hhmm})"),
-                    detail_de: "Laut DWD-5-Minuten-Radar (RADVOR).".into(),
-                    detail_en: "Based on DWD 5-minute radar (RADVOR).".into(),
+                    detail_de: src_detail_de.into(),
+                    detail_en: src_detail_en.into(),
                     starts_in_minutes: Some(0),
                     ends_in_minutes: Some(end_diff),
                     nearest_dist_km,
                     nearest_cardinal,
-                    steps: radvor_steps.to_vec(),
+                    steps: active_steps,
                 };
             } else {
                 return RainAlertInfo {
                     status: "raining".into(),
-                    source: "radvor".into(),
+                    source: nowcast_source.into(),
                     headline_de: "Regen aktuell · hält voraussichtlich die nächsten 2 Std. an".into(),
                     headline_en: "Raining now · expected to continue for the next 2 hours".into(),
-                    detail_de: "Laut DWD-5-Minuten-Radar (RADVOR).".into(),
-                    detail_en: "Based on DWD 5-minute radar (RADVOR).".into(),
+                    detail_de: src_detail_de.into(),
+                    detail_en: src_detail_en.into(),
                     starts_in_minutes: Some(0),
                     ends_in_minutes: None,
                     nearest_dist_km,
                     nearest_cardinal,
-                    steps: radvor_steps.to_vec(),
+                    steps: active_steps,
                 };
             }
         }
 
-        // Check upcoming rain within next 2h in radar window
-        let upcoming_idx = radvor_steps.iter().enumerate().find_map(|(i, s)| {
+        let upcoming_idx = active_steps.iter().enumerate().find_map(|(i, s)| {
             let st = parse_local_hm(&s.timestamp)?;
             let diff = (st - now_local).num_minutes();
-            (diff > 10 && diff <= 120 && is_raining_step(s)).then_some(i)
+            (diff > current_window_max && diff <= 120 && is_raining_step(s)).then_some(i)
         });
         if let Some(fi) = upcoming_idx {
-            let start_dt = parse_local_hm(&radvor_steps[fi].timestamp).unwrap_or(now_local);
+            let start_dt = parse_local_hm(&active_steps[fi].timestamp).unwrap_or(now_local);
             let start_diff = (start_dt - now_local).num_minutes().max(1);
             let start_hhmm = format!("{:02}:{:02}", start_dt.hour(), start_dt.minute());
-            let end_idx = radvor_steps[fi..]
+            let end_idx = active_steps[fi..]
                 .iter()
                 .position(|s| !is_raining_step(s))
                 .map(|off| fi + off);
             if let Some(ei) = end_idx {
-                let end_dt = parse_local_hm(&radvor_steps[ei].timestamp).unwrap_or(radvor_end_time);
+                let end_dt = parse_local_hm(&active_steps[ei].timestamp).unwrap_or(nowcast_end_time);
                 let dur = (end_dt - start_dt).num_minutes().max(5);
                 let end_hhmm = format!("{:02}:{:02}", end_dt.hour(), end_dt.minute());
                 return RainAlertInfo {
                     status: "upcoming".into(),
-                    source: "radvor".into(),
+                    source: nowcast_source.into(),
                     headline_de: format!(
                         "Regen in ca. {start_diff} Min. ({start_hhmm}–{end_hhmm} Uhr, ~{dur} Min.)"
                     ),
                     headline_en: format!(
                         "Rain in ~{start_diff} min ({start_hhmm}–{end_hhmm}, ~{dur} min)"
                     ),
-                    detail_de: "Laut DWD-5-Minuten-Radar (RADVOR).".into(),
-                    detail_en: "Based on DWD 5-minute radar (RADVOR).".into(),
+                    detail_de: src_detail_de.into(),
+                    detail_en: src_detail_en.into(),
                     starts_in_minutes: Some(start_diff),
                     ends_in_minutes: Some((end_dt - now_local).num_minutes().max(start_diff)),
                     nearest_dist_km,
                     nearest_cardinal,
-                    steps: radvor_steps.to_vec(),
+                    steps: active_steps,
                 };
             } else {
                 return RainAlertInfo {
                     status: "upcoming".into(),
-                    source: "radvor".into(),
+                    source: nowcast_source.into(),
                     headline_de: format!(
                         "Regen in ca. {start_diff} Min. erwartet (ab {start_hhmm} Uhr)"
                     ),
                     headline_en: format!(
                         "Rain expected in ~{start_diff} min (from {start_hhmm})"
                     ),
-                    detail_de: "Hält laut DWD-Radar mindestens bis Ende des 2h-Fensters an.".into(),
-                    detail_en: "Expected to last through the 2h radar window.".into(),
+                    detail_de: src_detail_de.into(),
+                    detail_en: src_detail_en.into(),
                     starts_in_minutes: Some(start_diff),
                     ends_in_minutes: None,
                     nearest_dist_km,
                     nearest_cardinal,
-                    steps: radvor_steps.to_vec(),
+                    steps: active_steps,
                 };
             }
         }
     }
 
-    // Tier 2: Hourly forecast fallback up to 6h ahead (never contradicting dry 2h radar window!)
-    let min_allowed_diff = if radvor_available {
-        120.max((radvor_end_time - now_local).num_minutes())
+    // Tier 3: Hourly forecast fallback up to 6h ahead (never contradicting a dry nowcast window!)
+    let min_allowed_diff = if nowcast_available {
+        120.max((nowcast_end_time - now_local).num_minutes())
     } else {
         -45
     };
@@ -1893,42 +2232,62 @@ pub fn evaluate_rain_alert(
             source: "forecast".into(),
             headline_de,
             headline_en,
-            detail_de: if radvor_available {
-                "Nächste 2 Std. laut DWD-Radar trocken; später laut Stundenprognose Regen.".into()
+            detail_de: if nowcast_available {
+                if is_radvor {
+                    "Nächste 2 Std. laut DWD-Radar trocken; später laut Stundenprognose Regen.".into()
+                } else {
+                    "Nächste 2 Std. laut 15-Min.-Nowcast trocken; später laut Stundenprognose Regen.".into()
+                }
             } else {
-                "Laut stündlicher ICON-D2/ECMWF-Prognose.".into()
+                "Laut stündlicher Wetterprognose.".into()
             },
-            detail_en: if radvor_available {
-                "Dry for the next 2h per DWD radar; rain expected later per hourly forecast.".into()
+            detail_en: if nowcast_available {
+                if is_radvor {
+                    "Dry for the next 2h per DWD radar; rain expected later per hourly forecast.".into()
+                } else {
+                    "Dry for the next 2h per 15-min nowcast; rain expected later per hourly forecast.".into()
+                }
             } else {
-                "Based on hourly ICON-D2/ECMWF forecast.".into()
+                "Based on hourly weather forecast.".into()
             },
             starts_in_minutes: Some(diff.max(0)),
             ends_in_minutes: None,
             nearest_dist_km,
             nearest_cardinal,
-            steps: radvor_steps.to_vec(),
+            steps: active_steps,
         };
     }
 
     let detail_de = if let (Some(d), Some(dir)) = (nearest_dist_km, &nearest_cardinal) {
         format!("DWD-Radar trocken für die nächsten 2 Std. (nächste Schauerzelle {d:.1} km {dir}).")
-    } else if radvor_available {
-        "Laut DWD-Radar (2 Std.) und Stundenprognose (6 Std.) trocken.".into()
+    } else if nowcast_available {
+        if is_radvor {
+            "Laut DWD-Radar (2 Std.) und Stundenprognose (6 Std.) trocken.".into()
+        } else {
+            "Laut 15-Min.-Nowcast (2 Std.) und Stundenprognose (6 Std.) trocken.".into()
+        }
     } else {
         "Kein Regen in den nächsten 6 Stunden erwartet.".into()
     };
     let detail_en = if let (Some(d), Some(dir)) = (nearest_dist_km, &nearest_cardinal) {
         format!("DWD radar dry for the next 2h (nearest rain cell {d:.1} km {dir}).")
-    } else if radvor_available {
-        "Dry per DWD radar (2h) and hourly forecast (6h).".into()
+    } else if nowcast_available {
+        if is_radvor {
+            "Dry per DWD radar (2h) and hourly forecast (6h).".into()
+        } else {
+            "Dry per 15-min nowcast (2h) and hourly forecast (6h).".into()
+        }
     } else {
         "No rain expected in the next 6 hours.".into()
     };
 
     RainAlertInfo {
         status: "dry".into(),
-        source: if radvor_available { "radvor" } else { "forecast" }.into(),
+        source: if nowcast_available {
+            nowcast_source.into()
+        } else {
+            "forecast".into()
+        },
         headline_de: "Trocken – kein Regen in Sicht".into(),
         headline_en: "Dry – no rain expected".into(),
         detail_de,
@@ -1937,7 +2296,7 @@ pub fn evaluate_rain_alert(
         ends_in_minutes: None,
         nearest_dist_km,
         nearest_cardinal,
-        steps: radvor_steps.to_vec(),
+        steps: active_steps,
     }
 }
 
@@ -2206,14 +2565,16 @@ pub async fn run_weather_sync(state: &ServerState) -> Result<WeatherSyncSummary,
         return Err("Wetter-Integration ist nicht aktiviert oder es fehlen Koordinaten.".into());
     }
     let (lat, lon) = (cfg.latitude.unwrap(), cfg.longitude.unwrap());
-    let today = now_berlin().date();
-    let end_date = today + ChronoDuration::days(5);
-    let today_str = today.format("%Y-%m-%d").to_string();
+    let approx_today = now_berlin().date();
+    let fetch_start = approx_today - ChronoDuration::days(1);
+    let fetch_end = approx_today + ChronoDuration::days(6);
     let captured_at = Utc::now().to_rfc3339();
 
-    let all_hours = fetch_forecast_hours(lat, lon, today, end_date).await?;
+    let bundle = fetch_forecast_bundle(lat, lon, fetch_start, fetch_end, false).await?;
+    let today = now_for_utc_offset(bundle.utc_offset_seconds).date();
+    let today_str = today.format("%Y-%m-%d").to_string();
     let mut by_day: HashMap<String, Vec<WeatherHourPoint>> = HashMap::new();
-    for h in all_hours {
+    for h in bundle.hours {
         if let Some(d) = h.time.get(0..10) {
             by_day.entry(d.to_string()).or_default().push(h);
         }
@@ -2269,7 +2630,7 @@ pub async fn run_weather_sync(state: &ServerState) -> Result<WeatherSyncSummary,
             }
             Some(ex)
         } else {
-            match fetch_brightsky_day_actual(lat, lon, past_date).await {
+            match fetch_day_actual(lat, lon, past_date).await {
                 Ok(Some(act)) => {
                     if station_name.is_none() {
                         station_name = act.station_name.clone();
@@ -2283,7 +2644,7 @@ pub async fn run_weather_sync(state: &ServerState) -> Result<WeatherSyncSummary,
                 }
                 Ok(None) => None,
                 Err(e) => {
-                    tracing::warn!("[Weather] Bright Sky Abruf für {past_str} fehlgeschlagen: {e}");
+                    tracing::warn!("[Weather] Ist-Wetter-Abruf für {past_str} fehlgeschlagen: {e}");
                     None
                 }
             }
@@ -2300,12 +2661,12 @@ pub async fn run_weather_sync(state: &ServerState) -> Result<WeatherSyncSummary,
         }
     }
 
-    if station_name.is_none() {
+    if station_name.is_none() && is_in_dwd_radvor_grid(lat, lon) {
         station_name = fetch_nearest_dwd_station(lat, lon).await;
     }
 
     let message = format!(
-        "Wetter synchronisiert: +{snapshots_saved} Vorhersage-Snapshots, +{actuals_saved} DWD-Ist-Tage, +{journal_facts_written} Journal-Tage aktualisiert."
+        "Wetter synchronisiert: +{snapshots_saved} Vorhersage-Snapshots, +{actuals_saved} Ist-Tage, +{journal_facts_written} Journal-Tage aktualisiert."
     );
     Ok(WeatherSyncSummary {
         snapshots_saved,
@@ -2371,9 +2732,9 @@ pub async fn get_weather_for_day(
     let mut station_name = actual.as_ref().and_then(|a| a.station_name.clone());
 
     if target_date < today {
-        // Past day: fetch Bright Sky actuals on demand if not yet stored
+        // Past day: fetch actuals (DWD Bright Sky in Germany, Open-Meteo worldwide) on demand
         if actual.is_none() {
-            match fetch_brightsky_day_actual(lat, lon, target_date).await {
+            match fetch_day_actual(lat, lon, target_date).await {
                 Ok(Some(act)) => {
                     station_name = act.station_name.clone();
                     {
@@ -2402,14 +2763,17 @@ pub async fn get_weather_for_day(
             }
         }
     } else if (target_date - today).num_days() <= 10 {
-        // Today or near future: fetch live forecast
+        // Today or near future: fetch live forecast (with minutely_15 when today)
         let fetch_end = if target_date == today {
             today + ChronoDuration::days(1)
         } else {
             target_date
         };
-        match fetch_forecast_hours(lat, lon, target_date, fetch_end).await {
-            Ok(all_hours) => {
+        let want_m15 = target_date == today;
+        match fetch_forecast_bundle(lat, lon, target_date, fetch_end, want_m15).await {
+            Ok(bundle) => {
+                let effective_now = now_for_utc_offset(bundle.utc_offset_seconds);
+                let all_hours = bundle.hours;
                 let day_hours: Vec<WeatherHourPoint> = all_hours
                     .iter()
                     .filter(|h| h.time.starts_with(date_str))
@@ -2448,8 +2812,8 @@ pub async fn get_weather_for_day(
                 }
 
                 if target_date == today {
-                    // Fetch/cache DWD RADVOR 5-minute radar nowcast
-                    let radvor_steps = if cfg.enable_radvor {
+                    // Tier 1: DWD RADVOR 5-minute radar (only inside DE1200 coverage)
+                    let radvor_steps = if cfg.enable_radvor && is_in_dwd_radvor_grid(lat, lon) {
                         let cache_key = format!("{lat:.3},{lon:.3}");
                         let cached = state
                             .weather
@@ -2475,14 +2839,38 @@ pub async fn get_weather_for_day(
                     } else {
                         Vec::new()
                     };
-                    rain_alert = Some(evaluate_rain_alert(now_local, &radvor_steps, &all_hours));
 
-                    // Also fetch today's partial DWD measurements so far (for live comparison)
-                    if let Ok(Some(today_act)) = fetch_brightsky_day_actual(lat, lon, today).await {
-                        if station_name.is_none() {
-                            station_name = today_act.station_name.clone();
+                    rain_alert = if !radvor_steps.is_empty() {
+                        Some(evaluate_rain_alert_with_nowcast(
+                            effective_now,
+                            &radvor_steps,
+                            "radvor",
+                            &all_hours,
+                        ))
+                    } else if !bundle.minutely_15.is_empty() {
+                        Some(evaluate_rain_alert_with_nowcast(
+                            effective_now,
+                            &bundle.minutely_15,
+                            "minutely15",
+                            &all_hours,
+                        ))
+                    } else {
+                        Some(evaluate_rain_alert_with_nowcast(
+                            effective_now,
+                            &[],
+                            "forecast",
+                            &all_hours,
+                        ))
+                    };
+
+                    // Also fetch today's partial measurements so far (for live comparison in DWD region)
+                    if is_in_dwd_radvor_grid(lat, lon) {
+                        if let Ok(Some(today_act)) = fetch_brightsky_day_actual(lat, lon, today).await {
+                            if station_name.is_none() {
+                                station_name = today_act.station_name.clone();
+                            }
+                            actual = Some(today_act);
                         }
-                        actual = Some(today_act);
                     }
                 }
             }
@@ -2492,7 +2880,7 @@ pub async fn get_weather_for_day(
         }
     }
 
-    if station_name.is_none() {
+    if station_name.is_none() && is_in_dwd_radvor_grid(lat, lon) {
         station_name = fetch_nearest_dwd_station(lat, lon).await;
     }
 
@@ -2673,5 +3061,55 @@ mod tests {
         assert_eq!(acc.by_lead[0].mae_temp_max, Some(2.0));
         assert_eq!(acc.by_lead[0].bias_temp_max, Some(2.0));
         assert_eq!(acc.by_lead[0].rain_accuracy_pct, Some(100.0));
+    }
+
+    #[test]
+    fn region_detection_distinguishes_dwd_and_worldwide_locations() {
+        // Berlin & Munich: inside DWD radar + ICON-D2
+        assert!(is_in_dwd_radvor_grid(52.52, 13.405));
+        assert!(is_in_icon_d2_domain(48.1351, 11.582));
+        // New York & Tokyo: outside DWD -> automatically use Open-Meteo Best Match + minutely_15 + worldwide actuals
+        assert!(!is_in_dwd_radvor_grid(40.7128, -74.006));
+        assert!(!is_in_icon_d2_domain(40.7128, -74.006));
+        assert!(!is_in_dwd_radvor_grid(35.6762, 139.6503));
+        assert!(!is_in_icon_d2_domain(35.6762, 139.6503));
+    }
+
+    #[test]
+    fn rain_alert_uses_minutely_15_nowcast_worldwide() {
+        let now = NaiveDateTime::parse_from_str("2026-06-15T14:00", "%Y-%m-%dT%H:%M").unwrap();
+        let m15 = vec![
+            RadvorStep {
+                timestamp: "2026-06-15T14:00".into(),
+                precip_mm: 0.0,
+                precip_rate_mmh: 0.0,
+                precip_max_15km_mmh: 0.0,
+                coverage_15km: 0.0,
+                nearest_dist_km: None,
+                nearest_cardinal: None,
+            },
+            RadvorStep {
+                timestamp: "2026-06-15T14:30".into(),
+                precip_mm: 0.6,
+                precip_rate_mmh: 2.4,
+                precip_max_15km_mmh: 2.4,
+                coverage_15km: 100.0,
+                nearest_dist_km: None,
+                nearest_cardinal: None,
+            },
+            RadvorStep {
+                timestamp: "2026-06-15T15:00".into(),
+                precip_mm: 0.0,
+                precip_rate_mmh: 0.0,
+                precip_max_15km_mmh: 0.0,
+                coverage_15km: 0.0,
+                nearest_dist_km: None,
+                nearest_cardinal: None,
+            },
+        ];
+        let alert = evaluate_rain_alert_with_nowcast(now, &m15, "minutely15", &[]);
+        assert_eq!(alert.status, "upcoming");
+        assert_eq!(alert.source, "minutely15");
+        assert_eq!(alert.starts_in_minutes, Some(30));
     }
 }

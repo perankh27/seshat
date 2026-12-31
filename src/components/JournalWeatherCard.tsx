@@ -326,7 +326,8 @@ export function JournalWeatherPanel({
               {data.stationName && (
                 <span>
                   {" · "}
-                  <MapPin size={11} style={{ verticalAlign: "-1px" }} /> DWD: {data.stationName}
+                  <MapPin size={11} style={{ verticalAlign: "-1px" }} />{" "}
+                  {data.stationName.startsWith("Open-Meteo") ? data.stationName : `DWD: ${data.stationName}`}
                 </span>
               )}
             </div>
@@ -367,7 +368,11 @@ export function JournalWeatherPanel({
             <CloudRain size={16} />
             <strong>{locale === "de" ? alert.headlineDe : alert.headlineEn}</strong>
             <span className="mode-badge">
-              {alert.source === "radvor" ? "DWD RADVOR (5 min)" : "ICON-D2 / ECMWF"}
+              {alert.source === "radvor"
+                ? "DWD RADVOR (5 min)"
+                : alert.source === "minutely15"
+                  ? "Open-Meteo (15 min)"
+                  : tx("Stundenprognose", "Hourly forecast")}
             </span>
           </div>
           <div className="journal-weather-alert-detail">
@@ -458,7 +463,7 @@ export function JournalWeatherPanel({
         {data.dayKind === "past" && actual && (
           <>
             <div className="journal-weather-kpi">
-              <span className="journal-weather-kpi-label">{tx("Tatsächlich (DWD)", "Actual (DWD)")}</span>
+              <span className="journal-weather-kpi-label">{tx("Tatsächlich (Gemessen)", "Actual (Observed)")}</span>
               <strong className="journal-weather-kpi-val">
                 {fmtTemp(actual.tempMin)} – {fmtTemp(actual.tempMax)}
               </strong>
@@ -669,7 +674,7 @@ export function JournalWeatherPanel({
         <div className="journal-weather-section">
           <div className="journal-weather-section-head">
             <h4>
-              <BarChart3 size={14} /> {tx("Prognose-Güte (Vorhersage vs. DWD-Station)", "Forecast Accuracy (vs. DWD Station)")}
+              <BarChart3 size={14} /> {tx("Prognose-Güte (Vorhersage vs. Tatsächlich)", "Forecast Accuracy (Forecast vs. Actual)")}
             </h4>
             <div className="journal-weather-lead-pills">
               {([7, 30, 90] as const).map((d) => (

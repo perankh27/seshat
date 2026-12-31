@@ -772,7 +772,7 @@ export interface RadvorStep {
 
 export interface RainAlertInfo {
   status: "raining" | "upcoming" | "dry";
-  source: "radvor" | "forecast" | "none";
+  source: "radvor" | "minutely15" | "forecast" | "none";
   headlineDe: string;
   headlineEn: string;
   detailDe: string;
