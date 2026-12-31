@@ -13,6 +13,7 @@ const TRAILING_PARAGRAPH_AFTER = new Set([
   "seshatCallout",
   "seshatEmbed",
   "seshatMermaid",
+  "seshatMathBlock",
 ]);
 const trailingParagraphPluginKey = new PluginKey("seshatTrailingParagraph");
 const multiSelectPluginKey = new PluginKey<MultiSelectPluginState>("seshatMultiSelect");
@@ -166,6 +167,10 @@ function describeUnit(unit: FlatUnit): string {
   if (node.type.name === "seshatMermaid") {
     const caption = String(node.attrs.caption || "").trim();
     return caption ? `📊 ${caption.slice(0, 36)}` : "📊 Mermaid-Diagramm";
+  }
+  if (node.type.name === "seshatMathBlock") {
+    const caption = String(node.attrs.caption || "").trim();
+    return caption ? `∑ ${caption.slice(0, 36)}` : "∑ LaTeX-Formel";
   }
   const text = node.textContent.replace(/\s+/g, " ").trim();
   if (text.length > 0) {
@@ -1021,6 +1026,26 @@ export function formatFlatUnits(
 }
 
 /**
+ * Returns true if at least one selected flat unit can still move in `direction`
+ * (even if another selected unit is already at the top/bottom edge).
+ */
+export function canMoveFlatUnits(
+  totalUnits: number,
+  unitIndices: number[],
+  direction: "up" | "down",
+): boolean {
+  const sorted = Array.from(
+    new Set(unitIndices.filter((i) => i >= 0 && i < totalUnits)),
+  ).sort((a, b) => a - b);
+  if (sorted.length === 0 || totalUnits <= 1) return false;
+  if (direction === "up") {
+    return sorted.some((idx, i) => idx > i);
+  }
+  const base = totalUnits - sorted.length;
+  return sorted.some((idx, i) => idx < base + i);
+}
+
+/**
  * Moves a set of selected flat units together one step up or down and returns their new indices.
  */
 export function moveFlatUnits(
@@ -1061,12 +1086,71 @@ export function moveFlatUnits(
 
   const { nodes } = rebuildTopNodes(next);
   const tr = state.tr.replaceWith(0, state.doc.content.size, Fragment.from(nodes));
-  view.dispatch(tr.scrollIntoView());
+  view.dispatch(tr);
 
   const newIndices: number[] = [];
   for (let i = 0; i < selFlags.length; i++) {
     if (selFlags[i]) newIndices.push(i);
   }
+  return newIndices;
+}
+
+/**
+ * Gathers all selected flat units into one contiguous block:
+ * - If there are unselected gaps between selected units:
+ *   - "down" pulls all selected units together at the position of the bottom-most selected unit.
+ *   - "up" pulls all selected units together at the position of the top-most selected unit.
+ * - If they are already contiguous:
+ *   - "down" moves the contiguous block to the very end of the document.
+ *   - "up" moves the contiguous block to the very beginning of the document.
+ */
+export function gatherFlatUnits(
+  editor: Editor,
+  unitIndices: number[],
+  direction: "up" | "down",
+): number[] {
+  const { state, view } = editor;
+  const units = flattenDocUnits(state.doc);
+  const sorted = Array.from(
+    new Set(unitIndices.filter((i) => i >= 0 && i < units.length)),
+  ).sort((a, b) => a - b);
+  if (sorted.length === 0) return [];
+
+  const selectedSet = new Set(sorted);
+  const minIdx = sorted[0];
+  const maxIdx = sorted[sorted.length - 1];
+  const hasGaps = maxIdx - minIdx + 1 > sorted.length;
+
+  const selectedUnits = sorted.map((i) => units[i]);
+  const unselectedUnits = units.filter((_, i) => !selectedSet.has(i));
+
+  let insertAt: number;
+  if (hasGaps) {
+    if (direction === "up") {
+      // Number of unselected units strictly before minIdx
+      insertAt = minIdx;
+    } else {
+      // Keep all unselected units up to maxIdx before the gathered block
+      const unselectedBeforeOrAtMax = units
+        .slice(0, maxIdx + 1)
+        .filter((_, i) => !selectedSet.has(i)).length;
+      insertAt = unselectedBeforeOrAtMax;
+    }
+  } else {
+    insertAt = direction === "up" ? 0 : unselectedUnits.length;
+  }
+
+  const nextUnits = unselectedUnits.slice();
+  nextUnits.splice(insertAt, 0, ...selectedUnits);
+
+  const newIndices = selectedUnits.map((_, offset) => insertAt + offset);
+  const unchanged =
+    newIndices.length === sorted.length && newIndices.every((v, i) => v === sorted[i]);
+  if (unchanged) return sorted;
+
+  const { nodes } = rebuildTopNodes(nextUnits);
+  const tr = state.tr.replaceWith(0, state.doc.content.size, Fragment.from(nodes));
+  view.dispatch(tr);
   return newIndices;
 }
 

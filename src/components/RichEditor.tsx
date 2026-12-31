@@ -108,6 +108,7 @@ import { TypeFilterSelect } from "./TypeFilterSelect";
 import {
   applyBlockFormat,
   BlockMoverExtension,
+  canMoveFlatUnits,
   copyFlatUnitsText,
   copyFlatUnitText,
   deleteFlatUnit,
@@ -122,6 +123,7 @@ import {
   focusFlatUnit,
   focusWritableEnd,
   formatFlatUnits,
+  gatherFlatUnits,
   getActiveBlockFormat,
   getMeasuredUnits,
   insertParagraphAfterUnit,
@@ -1324,11 +1326,10 @@ export function RichEditor({
     setMoveDateError(null);
   }, [entityId]);
 
-  // Sync multi-block selection decorations and temporarily pause editing (prevents mobile keyboard popup!)
+  // Pause direct editing only while multi-block selection mode is active (prevents mobile keyboard popup!)
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     editor.setEditable(!multiSelectMode, false);
-    updateMultiSelectState(editor, multiSelectMode, selectedUnits);
     if (multiSelectMode) {
       setBlockMenu(null);
       setHoveredHandle(null);
@@ -1337,6 +1338,16 @@ export function RichEditor({
     return () => {
       if (!editor.isDestroyed && multiSelectMode) {
         editor.setEditable(true, false);
+      }
+    };
+  }, [editor, multiSelectMode]);
+
+  // Sync multi-block selection decorations without toggling contentEditable on every click
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    updateMultiSelectState(editor, multiSelectMode, selectedUnits);
+    return () => {
+      if (!editor.isDestroyed && !multiSelectMode) {
         updateMultiSelectState(editor, false, []);
       }
     };
@@ -3733,24 +3744,65 @@ export function RichEditor({
               <span className="toolbar-sep" />
 
               <div className="editor-multiselect-group">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={selectedUnits[0] <= 0}
-                  onClick={() => setSelectedUnits(moveFlatUnits(editor, selectedUnits, "up"))}
-                  title={tx("Auswahl nach oben verschieben", "Move selection up")}
-                >
-                  <ArrowUp size={13} />
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={selectedUnits[selectedUnits.length - 1] >= flattenDocUnits(editor.state.doc).length - 1}
-                  onClick={() => setSelectedUnits(moveFlatUnits(editor, selectedUnits, "down"))}
-                  title={tx("Auswahl nach unten verschieben", "Move selection down")}
-                >
-                  <ArrowDown size={13} />
-                </button>
+                {(() => {
+                  const totalUnits = flattenDocUnits(editor.state.doc).length;
+                  const canMoveUp = canMoveFlatUnits(totalUnits, selectedUnits, "up");
+                  const canMoveDown = canMoveFlatUnits(totalUnits, selectedUnits, "down");
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={!canMoveUp}
+                        onClick={() => setSelectedUnits(moveFlatUnits(editor, selectedUnits, "up"))}
+                        title={tx("Alle markierten Blöcke 1 Schritt nach oben", "Move all selected blocks 1 step up")}
+                      >
+                        <ArrowUp size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={!canMoveDown}
+                        onClick={() => setSelectedUnits(moveFlatUnits(editor, selectedUnits, "down"))}
+                        title={tx("Alle markierten Blöcke 1 Schritt nach unten", "Move all selected blocks 1 step down")}
+                      >
+                        <ArrowDown size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={!canMoveUp}
+                        onClick={() => setSelectedUnits(gatherFlatUnits(editor, selectedUnits, "up"))}
+                        title={
+                          multiSelectSpanGap > 0
+                            ? tx(
+                                "Alle markierten Blöcke zusammen nach oben sammeln",
+                                "Gather all selected blocks together at top-most selected block",
+                              )
+                            : tx("Auswahl ganz an den Anfang verschieben", "Move selection to top of note")
+                        }
+                      >
+                        <ArrowUpToLine size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={!canMoveDown}
+                        onClick={() => setSelectedUnits(gatherFlatUnits(editor, selectedUnits, "down"))}
+                        title={
+                          multiSelectSpanGap > 0
+                            ? tx(
+                                "Alle markierten Blöcke zusammen nach unten sammeln",
+                                "Gather all selected blocks together at bottom-most selected block",
+                              )
+                            : tx("Auswahl ganz ans Ende verschieben", "Move selection to end of note")
+                        }
+                      >
+                        <ArrowDownToLine size={13} />
+                      </button>
+                    </>
+                  );
+                })()}
               </div>
 
               <span className="toolbar-sep" />
