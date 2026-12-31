@@ -177,6 +177,8 @@ function extractReadablePageInTab() {
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
 
+  const KEEP_CHAT_ATTRS = new Set(["href", "src", "alt", "colspan", "rowspan", "start"]);
+
   const sanitizeChatNode = (node) => {
     const c = node.cloneNode(true);
     const junk = [
@@ -187,6 +189,15 @@ function extractReadablePageInTab() {
     for (const j of junk) {
       c.querySelectorAll(j).forEach((el) => el.remove());
     }
+    // Strip Angular/framework bloat attributes (_ngcontent-*, jslog, class, style, data-*, ...)
+    // so long 80+ message chats stay compact and never hit HTML size caps.
+    c.querySelectorAll("*").forEach((el) => {
+      for (const attr of Array.from(el.attributes)) {
+        if (!KEEP_CHAT_ATTRS.has(attr.name.toLowerCase())) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    });
     return c;
   };
 
@@ -269,30 +280,59 @@ function extractReadablePageInTab() {
           ? firstUser.text.split("\n")[0].slice(0, 90)
           : `${provider}-Chat`;
 
-    const htmlParts = [];
-    const textParts = [`${provider}-Chat (${turns.length} Nachrichten)\nLink: ${location.href}`];
+    const MAX_AI_HTML_CHARS = 1_800_000;
+    const MAX_AI_TEXT_CHARS = 400_000;
+    const turnHtmlChunks = [];
+    const turnTextChunks = [];
 
     for (const turn of turns) {
       const heading = turn.role === "user" ? "🧑 Frage" : `🤖 ${provider}`;
-      htmlParts.push(`<h2>${heading}</h2>`);
+      let bodyHtml;
       if (turn.role === "user") {
         const paras = turn.text
           .split(/\n{2,}/)
           .map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br>")}</p>`)
           .join("");
-        htmlParts.push(paras || `<p>${escapeHtml(turn.text)}</p>`);
+        bodyHtml = paras || `<p>${escapeHtml(turn.text)}</p>`;
       } else {
-        htmlParts.push(turn.html || `<p>${escapeHtml(turn.text)}</p>`);
+        bodyHtml = turn.html || `<p>${escapeHtml(turn.text)}</p>`;
       }
-      textParts.push(`## ${heading}\n${turn.text}`);
+      turnHtmlChunks.push(`<h2>${heading}</h2>\n${bodyHtml}`);
+      turnTextChunks.push(`## ${heading}\n${turn.text}`);
+    }
+
+    // Tail-preserving cap: if a gigantic chat ever exceeds the HTML/text limit,
+    // drop OLDEST turns from the top so the newest questions & answers are NEVER truncated
+    // (the server uses tail-anchored append and preserves older archived turns).
+    let htmlStart = 0;
+    let htmlTotal = 0;
+    for (let i = turnHtmlChunks.length - 1; i >= 0; i--) {
+      const next = htmlTotal + turnHtmlChunks[i].length + 1;
+      if (next > MAX_AI_HTML_CHARS && i < turnHtmlChunks.length - 1) {
+        htmlStart = i + 1;
+        break;
+      }
+      htmlTotal = next;
+    }
+
+    const headerText = `${provider}-Chat (${turns.length} Nachrichten)\nLink: ${location.href}`;
+    let textStart = 0;
+    let textTotal = headerText.length + 2;
+    for (let i = turnTextChunks.length - 1; i >= 0; i--) {
+      const next = textTotal + turnTextChunks[i].length + 2;
+      if (next > MAX_AI_TEXT_CHARS && i < turnTextChunks.length - 1) {
+        textStart = i + 1;
+        break;
+      }
+      textTotal = next;
     }
 
     return {
       provider,
       turnCount: turns.length,
       title: `${provider}: ${chatTitle}`.slice(0, 180),
-      html: htmlParts.join("\n"),
-      text: textParts.join("\n\n"),
+      html: turnHtmlChunks.slice(htmlStart).join("\n"),
+      text: [headerText, ...turnTextChunks.slice(textStart)].join("\n\n"),
     };
   };
 
@@ -316,8 +356,8 @@ function extractReadablePageInTab() {
       author: aiChat.provider,
       siteName: aiChat.provider,
       excerpt: `${aiChat.provider}-Unterhaltung (${aiChat.turnCount} Nachrichten)`,
-      articleHtml: aiChat.html.slice(0, 600_000),
-      articleText: aiChat.text.slice(0, 150_000),
+      articleHtml: aiChat.html,
+      articleText: aiChat.text,
       selectionHtml: selectionHtml.slice(0, 600_000),
       selectionText: selectionText.slice(0, 150_000),
       imageUrls: [],

@@ -16,8 +16,9 @@ use seshat_core::util::{base64_encode, sha256_hex};
 
 const ARCHIVER_BOT_VERSION: &str = "seshat-archiver v1";
 const MAX_IMAGES_PER_ORDER: usize = 8;
-const MAX_CLIP_HTML_BYTES: usize = 2 * 1024 * 1024;
-const MAX_HTML_NODES_VISITED: usize = 20_000;
+const MAX_CLIP_HTML_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CLIP_BLOCKS: usize = 4_000;
+const MAX_HTML_NODES_VISITED: usize = 120_000;
 const MAX_HTML_BLOCK_DEPTH: usize = 48;
 const MAX_HTML_INLINE_DEPTH: usize = 24;
 const MAX_INLINE_NODES_PER_BLOCK: usize = 300;
@@ -1695,7 +1696,7 @@ pub fn build_clip_content_blocks(
 
     if content_blocks.is_empty() {
         if let Some(text) = content_text.filter(|s| !s.trim().is_empty()) {
-            for para in text.split("\n\n").take(400) {
+            for para in text.split("\n\n").take(MAX_CLIP_BLOCKS) {
                 let cleaned = collapse_ws(para);
                 if !cleaned.is_empty() {
                     content_blocks.push(json!({
@@ -2435,7 +2436,7 @@ fn collect_html_blocks(
     nodes_visited: &mut usize,
 ) {
     if depth > MAX_HTML_BLOCK_DEPTH
-        || out.len() >= 400
+        || out.len() >= MAX_CLIP_BLOCKS
         || *nodes_visited >= MAX_HTML_NODES_VISITED
     {
         return;
@@ -2578,7 +2579,7 @@ fn collect_html_blocks(
                     }
                 };
                 for child in el.children() {
-                    if *nodes_visited >= MAX_HTML_NODES_VISITED || out.len() >= 400 {
+                    if *nodes_visited >= MAX_HTML_NODES_VISITED || out.len() >= MAX_CLIP_BLOCKS {
                         break;
                     }
                     match child.value() {
@@ -3119,5 +3120,64 @@ mod tests {
         let body = parsed.content_html.unwrap_or_default();
         assert!(body.contains("Erster Absatz des Artikels."));
         assert!(!body.contains("Navigation"));
+    }
+
+    #[test]
+    fn long_ai_chat_over_400_blocks_still_appends_new_turns() {
+        let db = SeshatDb::open_in_memory().unwrap();
+        let build_chat_html = |turn_pairs: usize| -> String {
+            let mut html = String::new();
+            for i in 1..=turn_pairs {
+                html.push_str(&format!(
+                    "<h2>🧑 Frage</h2><p>Frage Nummer {i} zur langen Unterhaltung.</p>\
+                     <h2>🤖 Gemini</h2>\
+                     <p>Antwort Nummer {i} Absatz eins mit konkreten Details.</p>\
+                     <p>Antwort Nummer {i} Absatz zwei mit weiteren Schritten.</p>\
+                     <p>Antwort Nummer {i} Absatz drei als Zusammenfassung.</p>"
+                ));
+            }
+            html
+        };
+
+        // 80 pairs = 160 turns * ~3 blocks = 480 blocks (exceeded the old 400-block cap!)
+        let first_req = ClipPageRequest {
+            url: "https://gemini.google.com/app/longchat999".into(),
+            title: Some("Gemini: Langer Chat".into()),
+            author: Some("Gemini".into()),
+            site_name: Some("Gemini".into()),
+            excerpt: None,
+            content_html: Some(build_chat_html(80)),
+            content_text: None,
+            image_urls: vec![],
+            download_images: false,
+            type_name: Some("KI-Chat".into()),
+        };
+        let r1 = save_clipped_page_to_seshat(&db, &first_req, &[], vec![]).unwrap();
+        assert!(!r1.updated);
+        assert!(r1.block_count > 450, "expected >450 blocks, got {}", r1.block_count);
+
+        // User asks 2 brand-new questions (pairs 81 and 82 = 4 new turns)
+        let second_req = ClipPageRequest {
+            url: "https://gemini.google.com/app/longchat999".into(),
+            title: Some("Gemini: Langer Chat".into()),
+            author: Some("Gemini".into()),
+            site_name: Some("Gemini".into()),
+            excerpt: None,
+            content_html: Some(build_chat_html(82)),
+            content_text: None,
+            image_urls: vec![],
+            download_images: false,
+            type_name: Some("KI-Chat".into()),
+        };
+        let r2 = save_clipped_page_to_seshat(&db, &second_req, &[], vec![]).unwrap();
+        assert!(r2.updated);
+        assert!(!r2.unchanged);
+        assert_eq!(r2.appended_turns, 4);
+
+        let det = db.get_entity_detail(&r1.entity_id).unwrap();
+        let plain = seshat_core::util::extract_doc_text(&det.entity.doc_json);
+        assert!(plain.contains("Frage Nummer 82 zur langen Unterhaltung"));
+        assert!(plain.contains("Antwort Nummer 82 Absatz drei"));
+        assert_eq!(plain.matches("Frage Nummer 80 zur langen Unterhaltung").count(), 1);
     }
 }
