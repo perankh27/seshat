@@ -191,9 +191,26 @@ Seshat trennt normale und vertrauliche Daten strikt (**Fail-Closed**):
 
 ---
 
-## 10. Wichtige Tastenkürzel (Standard)
+## 10. Bedienung auf dem Handy (Touch) & Tastenkürzel (Desktop)
 
-Alle Tastenkürzel lassen sich unter **Hilfe → Tastenkürzel einrichten…** frei anpassen:
+### Handy / Tablet (Touch)
+
+Auf Smartphones gibt es keine Funktionstasten wie `F1`. Die wichtigsten Aktionen findest du direkt in der unteren Navigationsleiste:
+
+| Bereich / Geste | Aktion |
+| --- | --- |
+| **Journal** | Heutiges Tagesjournal öffnen |
+| **Suchen** | Globale Suche über Objekte, Texte, Anhänge & Facts |
+| **Erfassen** | Quick-Capture (Messwert oder Notiz direkt speichern) |
+| **Zuletzt** (tippen / lang drücken) | Zurück zum vorigen Objekt · **Lang drücken:** Liste der letzten 5 Seiten |
+| **Mehr → Hilfe** | Dieses Benutzerhandbuch & Touch-Übersicht öffnen |
+| **Mehr → Neues Objekt / Archiv / Über** | Objekte verwalten, Archiv öffnen, App-Version & Updates prüfen |
+| **Block-Aktionen im Editor** | Über das Block-Menü (Kopieren, Duplizieren, Verschieben, Mehrfachauswahl) |
+| **Webseite übernehmen (Android)** | Im Browser **Teilen → Seshat** (clippt die Seite direkt in Seshat) |
+
+### Desktop (Tastenkürzel, Standard)
+
+Auf dem Desktop lassen sich alle Tastenkürzel unter **Hilfe → Tastenkürzel einrichten…** frei anpassen:
 
 | Aktion | Tastenkürzel |
 | --- | --- |

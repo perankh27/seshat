@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { BookOpen, Coffee, Download, ExternalLink, Keyboard, Search, X } from "lucide-react";
+import { BookOpen, Coffee, Download, ExternalLink, Keyboard, Search, Smartphone, X } from "lucide-react";
 import userGuideDe from "../../docs/USER_GUIDE.de.md?raw";
 import userGuideEn from "../../docs/USER_GUIDE.md?raw";
 import { api } from "../api";
@@ -341,7 +341,19 @@ export function HelpDialog({ open, shortcuts, onOpenShortcuts, onClose }: HelpDi
   const [guideLocale, setGuideLocale] = useState<Locale>(locale);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 820px)").matches : false,
+  );
   const contentRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 820px)");
+    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    setIsMobile(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     if (open) {
@@ -400,8 +412,12 @@ export function HelpDialog({ open, shortcuts, onOpenShortcuts, onClose }: HelpDi
           data-active={tab === "shortcuts"}
           onClick={() => setTab("shortcuts")}
         >
-          <Keyboard size={15} />
-          <span>{tx("Tastenkürzel & Info", "Shortcuts & Info")}</span>
+          {isMobile ? <Smartphone size={15} /> : <Keyboard size={15} />}
+          <span>
+            {isMobile
+              ? tx("Touch & Info", "Touch & Info")
+              : tx("Tastenkürzel & Info", "Shortcuts & Info")}
+          </span>
         </button>
       </div>
 
@@ -507,27 +523,65 @@ export function HelpDialog({ open, shortcuts, onOpenShortcuts, onClose }: HelpDi
         </div>
       ) : (
         <div className="dialog-body help-dialog-body">
-          <section className="help-section">
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
-              <h3 style={{ margin: 0 }}>{tx("Aktive Tastenkürzel", "Active shortcuts")}</h3>
-              <button type="button" className="btn btn-sm" onClick={onOpenShortcuts}>
-                <Keyboard size={14} />
-                {tx("Tastenkürzel anpassen…", "Customize shortcuts…")}
-              </button>
-            </div>
-            <div className="help-shortcut-list">
-              {activeShortcuts.map((def) => (
-                <div key={def.id} className="help-shortcut-row">
-                  <span>{getShortcutLabel(def, locale)}</span>
-                  <kbd>{formatShortcutDisplay(shortcuts[def.id], locale)}</kbd>
+          {isMobile ? (
+            <section className="help-section">
+              <h3>{tx("Bedienung auf dem Handy (Touch)", "Mobile Touch Controls")}</h3>
+              <div className="help-shortcut-list">
+                <div className="help-shortcut-row">
+                  <span>{tx("Heutiges Tagesjournal öffnen", "Open today's journal")}</span>
+                  <kbd>{tx("Journal", "Journal")}</kbd>
                 </div>
-              ))}
-              <div className="help-shortcut-row">
-                <span>{tx("Tab schließen", "Close tab")}</span>
-                <kbd>{tx("Mittelklick", "Middle click")}</kbd>
+                <div className="help-shortcut-row">
+                  <span>{tx("Globale Suche", "Global search")}</span>
+                  <kbd>{tx("Suchen", "Search")}</kbd>
+                </div>
+                <div className="help-shortcut-row">
+                  <span>{tx("Fact / Notiz erfassen", "Quick capture")}</span>
+                  <kbd>{tx("Erfassen", "Capture")}</kbd>
+                </div>
+                <div className="help-shortcut-row">
+                  <span>{tx("Vorige Seite / Letzte 5 Seiten", "Previous page / Last 5 pages")}</span>
+                  <kbd>{tx("Zuletzt · lang drücken", "Switch · long press")}</kbd>
+                </div>
+                <div className="help-shortcut-row">
+                  <span>{tx("Hilfe, Über, Updates & Objekte", "Help, About, Updates & Objects")}</span>
+                  <kbd>{tx("Mehr", "More")}</kbd>
+                </div>
+                <div className="help-shortcut-row">
+                  <span>{tx("Webseite aus Browser speichern (Android)", "Clip web page (Android)")}</span>
+                  <kbd>{tx("Teilen → Seshat", "Share → Seshat")}</kbd>
+                </div>
               </div>
-            </div>
-          </section>
+              <p className="help-muted" style={{ marginBlockStart: "0.6rem" }}>
+                {tx(
+                  "Tastenkürzel (z. B. F1, Strg+K) sind in der Desktop-Version verfügbar.",
+                  "Keyboard shortcuts (e.g. F1, Ctrl+K) are available in the desktop version.",
+                )}
+              </p>
+            </section>
+          ) : (
+            <section className="help-section">
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+                <h3 style={{ margin: 0 }}>{tx("Aktive Tastenkürzel", "Active shortcuts")}</h3>
+                <button type="button" className="btn btn-sm" onClick={onOpenShortcuts}>
+                  <Keyboard size={14} />
+                  {tx("Tastenkürzel anpassen…", "Customize shortcuts…")}
+                </button>
+              </div>
+              <div className="help-shortcut-list">
+                {activeShortcuts.map((def) => (
+                  <div key={def.id} className="help-shortcut-row">
+                    <span>{getShortcutLabel(def, locale)}</span>
+                    <kbd>{formatShortcutDisplay(shortcuts[def.id], locale)}</kbd>
+                  </div>
+                ))}
+                <div className="help-shortcut-row">
+                  <span>{tx("Tab schließen", "Close tab")}</span>
+                  <kbd>{tx("Mittelklick", "Middle click")}</kbd>
+                </div>
+              </div>
+            </section>
+          )}
 
           <section className="help-section">
             <h3>{tx("Quick-Capture Beispiele", "Quick-Capture Examples")}</h3>
@@ -599,10 +653,12 @@ export function HelpDialog({ open, shortcuts, onOpenShortcuts, onClose }: HelpDi
       )}
 
       <div className="dialog-footer">
-        <button type="button" className="btn" onClick={onOpenShortcuts}>
-          <Keyboard size={14} />
-          {tx("Tastenkürzel einrichten…", "Configure shortcuts…")}
-        </button>
+        {!isMobile && (
+          <button type="button" className="btn" onClick={onOpenShortcuts}>
+            <Keyboard size={14} />
+            {tx("Tastenkürzel einrichten…", "Configure shortcuts…")}
+          </button>
+        )}
         <button type="button" className="btn btn-primary" onClick={onClose}>
           {tx("Schließen", "Close")}
         </button>

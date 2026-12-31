@@ -191,9 +191,26 @@ Seshat enforces strict **fail-closed** privacy boundaries:
 
 ---
 
-## 10. Key Shortcuts (Defaults)
+## 10. Mobile Touch Controls & Desktop Shortcuts
 
-Customize any shortcut anytime under **Help → Configure shortcuts…**:
+### Phone / Tablet (Touch)
+
+Mobile devices do not have function keys like `F1`. Key actions are directly available from the bottom navigation bar:
+
+| Control / Gesture | Action |
+| --- | --- |
+| **Journal** | Open today's daily journal |
+| **Search** | Global search across objects, notes, attachments & facts |
+| **Capture** | Open Quick Capture to log a measurement or note |
+| **Switch** (tap / long press) | Jump back to previous object · **Long press:** show last 5 pages |
+| **More → Help** | Open this User Guide & touch overview |
+| **More → New object / Archive / About** | Manage objects, browse archive, check app version & updates |
+| **Editor block actions** | Via the Block Menu (copy, duplicate, move, multi-select) |
+| **Save web page (Android)** | In the browser, tap **Share → Seshat** to clip the page |
+
+### Desktop (Keyboard Shortcuts, Defaults)
+
+On desktop, customize any shortcut anytime under **Help → Configure shortcuts…**:
 
 | Action | Shortcut |
 | --- | --- |

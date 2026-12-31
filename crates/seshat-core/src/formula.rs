@@ -591,7 +591,7 @@ fn validate_ast(expr: &Expr) -> Result<(), String> {
         Expr::Call { name, args } => {
             match name.as_str() {
                 "age" | "age_text" | "days_until_anniversary" | "days_since" | "days_until"
-                | "months_since" => {
+                | "months_since" | "year" | "month" | "month_name" => {
                     if args.len() != 1 || !matches!(args[0], Expr::Ident(_)) {
                         return Err(format!(
                             "Funktion {name}(...) erwartet genau einen Eigenschafts-Slug, z. B. {name}(geburtsdatum)."
@@ -627,7 +627,7 @@ fn validate_ast(expr: &Expr) -> Result<(), String> {
                 }
                 unknown => {
                     return Err(format!(
-                        "Unbekannte Funktion „{unknown}“. Erlaubt: age, age_text, days_until_anniversary, days_since, days_until, months_since, round, abs, floor, ceil, min, max."
+                        "Unbekannte Funktion „{unknown}“. Erlaubt: age, age_text, days_until_anniversary, days_since, days_until, months_since, year, month, month_name, round, abs, floor, ceil, min, max."
                     ));
                 }
             }
@@ -791,6 +791,47 @@ fn eval_call(name: &str, args: &[Expr], ctx: &FormulaContext) -> Option<FormulaV
                 }
                 ParsedDate::MonthDay { .. } => None,
             }
+        }
+        "year" => {
+            let slug = extract_ident_arg(args)?;
+            let raw = ctx.get_date_prop(slug)?.value_text.as_deref()?;
+            match parse_date_str(raw)? {
+                ParsedDate::Full(d) => Some(FormulaValue::Number(d.year() as f64)),
+                ParsedDate::MonthDay { .. } => None,
+            }
+        }
+        "month" => {
+            let slug = extract_ident_arg(args)?;
+            let raw = ctx.get_date_prop(slug)?.value_text.as_deref()?;
+            let month = match parse_date_str(raw)? {
+                ParsedDate::Full(d) => d.month(),
+                ParsedDate::MonthDay { month, .. } => month,
+            };
+            Some(FormulaValue::Number(month as f64))
+        }
+        "month_name" => {
+            let slug = extract_ident_arg(args)?;
+            let raw = ctx.get_date_prop(slug)?.value_text.as_deref()?;
+            let month = match parse_date_str(raw)? {
+                ParsedDate::Full(d) => d.month(),
+                ParsedDate::MonthDay { month, .. } => month,
+            };
+            let name = match month {
+                1 => "Januar",
+                2 => "Februar",
+                3 => "März",
+                4 => "April",
+                5 => "Mai",
+                6 => "Juni",
+                7 => "Juli",
+                8 => "August",
+                9 => "September",
+                10 => "Oktober",
+                11 => "November",
+                12 => "Dezember",
+                _ => return None,
+            };
+            Some(FormulaValue::Text(name.to_string()))
         }
         "abs" => {
             let x = eval_num(args.first()?, ctx)?;
@@ -1014,8 +1055,41 @@ mod tests {
     }
 
     #[test]
+    fn year_month_and_month_name_extract_date_parts() {
+        let mut ctx = ctx_on(2026, 12, 31);
+        ctx.insert("datum", text_prop("2026-03-14"));
+        assert_eq!(evaluate_formula("year(datum)", &ctx), Some(FormulaValue::Number(2026.0)));
+        assert_eq!(evaluate_formula("month(datum)", &ctx), Some(FormulaValue::Number(3.0)));
+        assert_eq!(
+            evaluate_formula("month_name(datum)", &ctx),
+            Some(FormulaValue::Text("März".to_string()))
+        );
+
+        // German dotted format
+        ctx.insert("geburtsdatum", text_prop("09.11.1989"));
+        assert_eq!(evaluate_formula("year(geburtsdatum)", &ctx), Some(FormulaValue::Number(1989.0)));
+        assert_eq!(evaluate_formula("month(geburtsdatum)", &ctx), Some(FormulaValue::Number(11.0)));
+        assert_eq!(
+            evaluate_formula("month_name(geburtsdatum)", &ctx),
+            Some(FormulaValue::Text("November".to_string()))
+        );
+
+        // Yearless birthday: year returns None, month & month_name still work
+        ctx.insert("geburtsdatum", text_prop("--05-21"));
+        assert_eq!(evaluate_formula("year(geburtsdatum)", &ctx), None);
+        assert_eq!(evaluate_formula("month(geburtsdatum)", &ctx), Some(FormulaValue::Number(5.0)));
+        assert_eq!(
+            evaluate_formula("month_name(geburtsdatum)", &ctx),
+            Some(FormulaValue::Text("Mai".to_string()))
+        );
+    }
+
+    #[test]
     fn validate_formula_checks_syntax_and_unknown_functions() {
         assert!(validate_formula("age(geburtsdatum)").is_ok());
+        assert!(validate_formula("year(datum)").is_ok());
+        assert!(validate_formula("month(datum)").is_ok());
+        assert!(validate_formula("month_name(datum)").is_ok());
         assert!(validate_formula("round(preis * 1.19, 2)").is_ok());
         assert!(validate_formula("unknown_fn(x)").is_err());
         assert!(validate_formula("age(123)").is_err());

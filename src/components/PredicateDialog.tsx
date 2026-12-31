@@ -33,6 +33,9 @@ type FormulaPreset =
   | "days_until_anniversary"
   | "days_since"
   | "days_until"
+  | "year"
+  | "month"
+  | "month_name"
   | "custom";
 
 const DATE_PRESETS: FormulaPreset[] = [
@@ -41,10 +44,15 @@ const DATE_PRESETS: FormulaPreset[] = [
   "days_until_anniversary",
   "days_since",
   "days_until",
+  "year",
+  "month",
+  "month_name",
 ];
 
 function parsePresetFromFormula(formula: string): { preset: FormulaPreset; slug: string } {
-  const m = formula.trim().match(/^(age|age_text|days_until_anniversary|days_since|days_until)\(([a-zA-Z0-9_-]+)\)$/);
+  const m = formula
+    .trim()
+    .match(/^(age|age_text|days_until_anniversary|days_since|days_until|year|month|month_name)\(([a-zA-Z0-9_-]+)\)$/);
   if (m) {
     return { preset: m[1] as FormulaPreset, slug: m[2] };
   }
@@ -178,13 +186,14 @@ export function PredicateDialog({
     setFormula(`${preset}(${slug})`);
     setTemporalMode("snapshot");
 
-    if (preset === "age_text") {
+    if (preset === "age_text" || preset === "month_name") {
       setValueType("text");
       if (autoFillMeta) setUnit("");
     } else {
       setValueType("number");
       if (autoFillMeta) {
         if (preset === "age") setUnit(tx("Jahre", "years"));
+        else if (preset === "year" || preset === "month") setUnit("");
         else setUnit(tx("Tage", "days"));
       }
     }
@@ -340,6 +349,9 @@ export function PredicateDialog({
                     <option value="days_until_anniversary">{tx("⏳ Tage bis nächster Geburtstag / Jahrestag", "⏳ Days until next birthday / anniversary")}</option>
                     <option value="days_since">{tx("📅 Tage seit Datum", "📅 Days since date")}</option>
                     <option value="days_until">{tx("⏳ Tage bis Datum", "⏳ Days until date")}</option>
+                    <option value="year">{tx("🗓️ Jahr (aus Datum)", "🗓️ Year (from date)")}</option>
+                    <option value="month">{tx("📆 Monat als Zahl (1–12, aus Datum)", "📆 Month number (1–12, from date)")}</option>
+                    <option value="month_name">{tx("📆 Monatsname (aus Datum)", "📆 Month name (from date)")}</option>
                     <option value="custom">{tx("🧮 Eigene Rechenformel", "🧮 Custom math formula")}</option>
                   </select>
                 </div>
@@ -400,8 +412,8 @@ export function PredicateDialog({
                   />
                   <span className="formula-syntax-hint">
                     {tx(
-                      "Funktionen: age(slug), age_text(slug), days_until_anniversary(slug), days_since(slug), days_until(slug), round(x, 2), abs(x), min(a, b), max(a, b) sowie + - * /",
-                      "Functions: age(slug), age_text(slug), days_until_anniversary(slug), days_since(slug), days_until(slug), round(x, 2), abs(x), min(a, b), max(a, b) plus + - * /",
+                      "Funktionen: age(slug), age_text(slug), days_until_anniversary(slug), days_since(slug), days_until(slug), year(slug), month(slug), month_name(slug), round(x, 2), abs(x), min(a, b), max(a, b) sowie + - * /",
+                      "Functions: age(slug), age_text(slug), days_until_anniversary(slug), days_since(slug), days_until(slug), year(slug), month(slug), month_name(slug), round(x, 2), abs(x), min(a, b), max(a, b) plus + - * /",
                     )}
                   </span>
                 </div>
