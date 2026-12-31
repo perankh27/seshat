@@ -6,6 +6,31 @@ const numFmtCache: Record<Locale, Intl.NumberFormat> = {
   en: new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }),
 };
 
+const numNoGroupFmtCache: Record<Locale, Intl.NumberFormat> = {
+  de: new Intl.NumberFormat("de-DE", { maximumFractionDigits: 2, useGrouping: false }),
+  en: new Intl.NumberFormat("en-US", { maximumFractionDigits: 2, useGrouping: false }),
+};
+
+const NO_GROUPING_KEY_RE =
+  /(^|[-_\s])(jahr|year|baujahr|geburtsjahr|plz|postleitzahl|zip|postal|nummer|nr|number|id|iban|bic|telefon|phone|isbn|ean|code)($|[-_\s])/i;
+
+/**
+ * Returns true for properties whose numeric values must never use thousands separators
+ * (e.g. calendar years like 2026, postal codes like 80331, IDs, invoice/serial numbers).
+ */
+export function shouldOmitNumberGrouping(
+  predicate?: Pick<PredicateDef, "slug" | "title" | "formula" | "unit"> | null,
+): boolean {
+  if (!predicate) return false;
+  if (predicate.formula && /^\s*year\s*\(/i.test(predicate.formula)) {
+    return true;
+  }
+  return (
+    NO_GROUPING_KEY_RE.test(predicate.slug ?? "") ||
+    NO_GROUPING_KEY_RE.test(predicate.title ?? "")
+  );
+}
+
 const dateShortFmtCache: Record<Locale, Intl.DateTimeFormat> = {
   de: new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "2-digit" }),
   en: new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }),
@@ -31,8 +56,24 @@ const timeFmtCache: Record<Locale, Intl.DateTimeFormat> = {
   en: new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit" }),
 };
 
-export function formatNumber(val: number, locale: Locale = getLocale()): string {
-  return numFmtCache[locale].format(val);
+export function formatNumber(
+  val: number,
+  locale: Locale = getLocale(),
+  opts?: { noGrouping?: boolean },
+): string {
+  // In German typography (DIN 5008), 4-digit numbers (e.g. 2026, 1500) normally omit
+  // thousands separators; grouping starts at 5 digits (10.000).
+  const omitGrouping =
+    Boolean(opts?.noGrouping) || (locale === "de" && Math.abs(val) < 10_000);
+  return omitGrouping ? numNoGroupFmtCache[locale].format(val) : numFmtCache[locale].format(val);
+}
+
+export function formatPredicateNumber(
+  val: number,
+  predicate?: Pick<PredicateDef, "slug" | "title" | "formula" | "unit"> | null,
+  locale: Locale = getLocale(),
+): string {
+  return formatNumber(val, locale, { noGrouping: shouldOmitNumberGrouping(predicate) });
 }
 
 export function formatFactValue(
@@ -41,9 +82,8 @@ export function formatFactValue(
   locale: Locale = getLocale(),
 ): string {
   if (fact.valueNumber !== null && fact.valueNumber !== undefined) {
-    return predicate.unit
-      ? `${formatNumber(fact.valueNumber, locale)} ${predicate.unit}`
-      : formatNumber(fact.valueNumber, locale);
+    const formatted = formatPredicateNumber(fact.valueNumber, predicate, locale);
+    return predicate.unit ? `${formatted} ${predicate.unit}` : formatted;
   }
   if (fact.valueBool !== null && fact.valueBool !== undefined) {
     return fact.valueBool ? tx("Ja", "Yes", locale) : tx("Nein", "No", locale);

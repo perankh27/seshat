@@ -19,7 +19,8 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import { useI18n } from "../i18n";
+import { getLocale, useI18n } from "../i18n";
+import { formatPredicateNumber } from "../utils/format";
 import type {
   EntityRefBadge,
   PredicateDef,
@@ -125,9 +126,7 @@ function formatPropValue(
     return `${val.valueEntityIcon ?? "📄"} ${val.valueEntityTitle}`;
   }
   if (val.valueNumber !== null && val.valueNumber !== undefined) {
-    const formatted = Number.isInteger(val.valueNumber)
-      ? String(val.valueNumber)
-      : val.valueNumber.toLocaleString("de-DE", { maximumFractionDigits: 2 });
+    const formatted = formatPredicateNumber(val.valueNumber, pred, getLocale());
     return pred.unit ? `${formatted} ${pred.unit}` : formatted;
   }
   if (val.valueBool !== null && val.valueBool !== undefined) {

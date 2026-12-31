@@ -13,6 +13,7 @@ import {
   formatDateTime,
   formatFactValue,
   formatNumber,
+  formatPredicateNumber,
   parseNumericFactInput,
   temporalModeLabel,
   toLocalDayKey,
@@ -687,7 +688,7 @@ function PropertyTableRow({
                       });
                       const amt =
                         f.valueNumber !== null && f.valueNumber !== undefined
-                          ? `${formatNumber(f.valueNumber)}${predicate.unit ? ` ${predicate.unit}` : ""}`
+                          ? `${formatPredicateNumber(f.valueNumber, predicate)}${predicate.unit ? ` ${predicate.unit}` : ""}`
                           : "";
                       return (
                         <span key={f.id} className="prop-today-chip">
