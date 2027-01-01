@@ -502,6 +502,7 @@ export function App() {
     Record<string, string> | undefined
   >(undefined);
   const [newDialogStayOnCurrent, setNewDialogStayOnCurrent] = useState(false);
+  const [newDialogCompactComm, setNewDialogCompactComm] = useState(false);
   const pendingQuickCreateResolveRef = useRef<((entity: Entity | null) => void) | null>(null);
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
@@ -1920,6 +1921,11 @@ export function App() {
     const stayHere = newDialogStayOnCurrent;
     if (stayHere) {
       setDailyRefreshTick((t) => t + 1);
+      if (created.kind === "object") {
+        window.dispatchEvent(
+          new CustomEvent("seshat:day-entity-created", { detail: { entityId: created.id } }),
+        );
+      }
     }
     if (pendingQuickCreateResolveRef.current) {
       await Promise.all([
@@ -2557,6 +2563,7 @@ export function App() {
               setNewDialogInitialDate(opts?.initialDate);
               setNewDialogInitialPropValues(opts?.initialPropValues);
               setNewDialogStayOnCurrent(Boolean(opts?.stayOnCurrent));
+              setNewDialogCompactComm(Boolean(opts?.compactCommunication));
               setNewDialogKind("object");
             }}
             onWorkspaceMutated={() => {
@@ -3058,6 +3065,7 @@ export function App() {
           initialDate={newDialogInitialDate}
           initialPropValues={newDialogInitialPropValues}
           prioritizedTypeIds={newDialogPrioritizedTypeIds}
+          compactCommunication={newDialogCompactComm}
           submitLabel={newDialogSubmitLabel}
           onClose={() => {
             setNewDialogKind(null);
@@ -3066,6 +3074,7 @@ export function App() {
             setNewDialogInitialDate(undefined);
             setNewDialogInitialPropValues(undefined);
             setNewDialogStayOnCurrent(false);
+            setNewDialogCompactComm(false);
             setNewDialogPrioritizedTypeIds([]);
             setNewDialogSubmitLabel(undefined);
             if (pendingQuickCreateResolveRef.current) {

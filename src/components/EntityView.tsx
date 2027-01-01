@@ -135,6 +135,7 @@ interface EntityViewProps {
       initialTitle?: string;
       initialPropValues?: Record<string, string>;
       stayOnCurrent?: boolean;
+      compactCommunication?: boolean;
     },
   ) => void;
   onWorkspaceMutated?: () => void;
@@ -285,6 +286,7 @@ export function EntityView({
   const [dayFacts, setDayFacts] = useState<TimelineEntry[]>([]);
   const [dayRelated, setDayRelated] = useState<DayRelatedEntity[]>([]);
   const [expandedDayEntityIds, setExpandedDayEntityIds] = useState<Record<string, boolean>>({});
+  const [autoFocusDayEntityId, setAutoFocusDayEntityId] = useState<string | null>(null);
   const [expandedRelGroups, setExpandedRelGroups] = useState<Record<string, boolean>>({});
   const [relLinkDrafts, setRelLinkDrafts] = useState<Record<string, string>>({});
   const [relBusyKey, setRelBusyKey] = useState<string | null>(null);
@@ -316,6 +318,23 @@ export function EntityView({
     window.addEventListener(WORKSPACE_MODEL_CHANGED_EVENT, onModelChanged);
     return () => window.removeEventListener(WORKSPACE_MODEL_CHANGED_EVENT, onModelChanged);
   }, []);
+
+  useEffect(() => {
+    const onCreated = (ev: Event) => {
+      const id = (ev as CustomEvent<{ entityId?: string }>).detail?.entityId;
+      if (!id) return;
+      setExpandedDayEntityIds((prev) => ({ ...prev, [id]: true }));
+      setAutoFocusDayEntityId(id);
+    };
+    window.addEventListener("seshat:day-entity-created", onCreated);
+    return () => window.removeEventListener("seshat:day-entity-created", onCreated);
+  }, []);
+
+  useEffect(() => {
+    if (!autoFocusDayEntityId) return;
+    const t = window.setTimeout(() => setAutoFocusDayEntityId(null), 3000);
+    return () => window.clearTimeout(t);
+  }, [autoFocusDayEntityId]);
 
   const workspaceModel = useMemo(
     () => resolveWorkspaceModel(allTypes),
@@ -2108,12 +2127,16 @@ export function EntityView({
                     <button
                       type="button"
                       className="btn btn-sm btn-primary"
-                      onClick={() =>
+                      onClick={() => {
+                        const isCommTab =
+                          jt.id === workspaceModel.communicationTypeId ||
+                          /^(kommunikation|communication)$/i.test(jt.title.trim());
                         onNewObjectForType(jt.id, {
                           initialDate: journalDayKey,
                           stayOnCurrent: true,
-                        })
-                      }
+                          compactCommunication: isCommTab,
+                        });
+                      }}
                       title={tx(
                         `Neues Objekt vom Typ „${jt.title}“ für den ${journalDayKey} anlegen`,
                         `Create new "${jt.title}" object for ${journalDayKey}`,
@@ -2136,12 +2159,16 @@ export function EntityView({
                       <button
                         type="button"
                         className="btn btn-sm btn-primary"
-                        onClick={() =>
+                        onClick={() => {
+                          const isCommTab =
+                            jt.id === workspaceModel.communicationTypeId ||
+                            /^(kommunikation|communication)$/i.test(jt.title.trim());
                           onNewObjectForType(jt.id, {
                             initialDate: journalDayKey,
                             stayOnCurrent: true,
-                          })
-                        }
+                            compactCommunication: isCommTab,
+                          });
+                        }}
                       >
                         <Plus size={14} />
                         <span>
@@ -2228,6 +2255,7 @@ export function EntityView({
                                 fallbackTitle={item.title}
                                 fallbackIcon={item.icon}
                                 collapsed={false}
+                                autoFocus={autoFocusDayEntityId === item.entityId}
                                 allEntities={allEntities}
                                 onToggleCollapsed={() =>
                                   setExpandedDayEntityIds((prev) => ({

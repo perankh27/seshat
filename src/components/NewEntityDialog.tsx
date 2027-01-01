@@ -41,12 +41,20 @@ interface NewEntityDialogProps {
   initialDate?: string;
   initialPropValues?: Record<string, string>;
   prioritizedTypeIds?: string[];
+  compactCommunication?: boolean;
   submitLabel?: string;
   onClose: () => void;
   onCreate: (input: CreateEntityInput, initialFacts?: InitialFactDraft[]) => Promise<void>;
 }
 
 const QUICK_TYPE_LIMIT = 5;
+
+function isContactLikePredicate(p: PredicateDef): boolean {
+  if (p.valueType !== "entity_ref") return false;
+  const t = p.title.trim().toLowerCase();
+  const s = p.slug.trim().toLowerCase();
+  return /(kontakt|contact|person|absender|empf[äa]nger|partner|teilnehmer)/.test(`${t} ${s}`);
+}
 
 function predTypeIds(p: PredicateDef): string[] {
   if (p.defaultForTypeIds && p.defaultForTypeIds.length > 0) return p.defaultForTypeIds;
@@ -71,6 +79,7 @@ export function NewEntityDialog({
   initialDate,
   initialPropValues,
   prioritizedTypeIds = [],
+  compactCommunication = false,
   submitLabel,
   onClose,
   onCreate,
@@ -97,6 +106,7 @@ export function NewEntityDialog({
     return init;
   });
   const [saving, setSaving] = useState(false);
+  const [showAllFields, setShowAllFields] = useState(false);
   const [templateCache, setTemplateCache] = useState<Record<string, Record<string, unknown> | null>>({});
   const [applyTypeTemplate, setApplyTypeTemplate] = useState(true);
 
@@ -153,6 +163,7 @@ export function NewEntityDialog({
     setExtraPredIds(seedExtra);
     setPropDrafts(seedProps);
     setIconManuallyEdited(false);
+    setShowAllFields(false);
     setApplyTypeTemplate(true);
     setTemplateCache({});
     if (kind === "object" && initialTypeIds.length > 0) {
@@ -442,9 +453,49 @@ export function NewEntityDialog({
     }
   };
 
+  const isCompactComm = Boolean(compactCommunication && kind === "object" && !showAllFields);
+
+  const compactPredicates = useMemo(() => {
+    if (!isCompactComm) return activePredicates;
+    const dirPred = activePredicates.find((p) => getSmartPickerKind(p) === "direction");
+    const contactPred =
+      activePredicates.find(isContactLikePredicate) ??
+      activePredicates.find((p) => p.valueType === "entity_ref");
+    const picked: PredicateDef[] = [];
+    if (dirPred) picked.push(dirPred);
+    if (contactPred && !picked.some((x) => x.id === contactPred.id)) picked.push(contactPred);
+    for (const pid of extraPredIds) {
+      const extra = activePredicates.find((p) => p.id === pid);
+      if (extra && !picked.some((x) => x.id === extra.id)) picked.push(extra);
+    }
+    return picked;
+  }, [isCompactComm, activePredicates, extraPredIds]);
+
+  const displayedPredicates = isCompactComm ? compactPredicates : activePredicates;
+  const hiddenCompactFieldCount = isCompactComm
+    ? Math.max(0, activePredicates.length - compactPredicates.length)
+    : 0;
+
+  const fallbackCompactTitle = useMemo(() => {
+    if (!isCompactComm) return "";
+    const contactPred =
+      compactPredicates.find(isContactLikePredicate) ??
+      compactPredicates.find((p) => p.valueType === "entity_ref");
+    const dirPred = compactPredicates.find((p) => getSmartPickerKind(p) === "direction");
+    const contactId = contactPred ? (propDrafts[contactPred.id] ?? "").trim() : "";
+    const contactEnt = contactId ? entities.find((e) => e.id === contactId) : undefined;
+    const dirVal = dirPred ? (propDrafts[dirPred.id] ?? "").trim() : "";
+    if (contactEnt) {
+      return dirVal ? `${dirVal} ${contactEnt.title}` : contactEnt.title;
+    }
+    return "";
+  }, [isCompactComm, compactPredicates, propDrafts, entities]);
+
+  const effectiveTitle = title.trim() || fallbackCompactTitle;
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || saving) return;
+    if (!effectiveTitle || saving) return;
     setSaving(true);
     try {
       const initialFacts: InitialFactDraft[] = [];
@@ -472,7 +523,7 @@ export function NewEntityDialog({
       await onCreate(
         {
           kind,
-          title: title.trim(),
+          title: effectiveTitle,
           icon: icon.trim() || defaultIcon,
           typeIds: kind === "object" ? selectedTypes : undefined,
           docJson:
@@ -502,11 +553,23 @@ export function NewEntityDialog({
     (p) => (propDrafts[p.id] ?? "").trim() !== "",
   ).length;
 
+  const compactDateLabel = useMemo(() => {
+    if (!initialDate || !/^\d{4}-\d{2}-\d{2}$/.test(initialDate.trim())) return "";
+    const [y, m, d] = initialDate.trim().split("-");
+    return locale === "en" ? `${y}-${m}-${d}` : `${d}.${m}.${y}`;
+  }, [initialDate, locale]);
+
   return (
     <ModalDialog
       open={open}
       onClose={onClose}
-      title={kind === "type" ? tx("Neuen Typ / Trait erstellen", "Create new type / trait") : tx("Neues Objekt erstellen", "Create new object")}
+      title={
+        isCompactComm
+          ? `${primaryTypeBadge?.icon ?? "💬"} ${tx("Neue Kommunikation", "New communication")}`
+          : kind === "type"
+            ? tx("Neuen Typ / Trait erstellen", "Create new type / trait")
+            : tx("Neues Objekt erstellen", "Create new object")
+      }
       className="new-entity-dialog"
     >
       <form onSubmit={handleSubmit}>
@@ -515,49 +578,62 @@ export function NewEntityDialog({
           <div className="new-ent-section">
             <div className="new-ent-section-head">
               <label htmlFor="new-ent-title" className="new-ent-label">
-                Name &amp; Icon
+                {isCompactComm ? tx("Thema / Betreff", "Subject / Topic") : "Name & Icon"}
               </label>
-              {iconInheritedFromType && (
-                <span className="new-ent-hint">{tx("Icon automatisch vom Typ", "Icon inherited from type")}</span>
+              {isCompactComm && compactDateLabel ? (
+                <span className="new-ent-compact-date-pill">
+                  <Calendar size={11} />
+                  <span>{compactDateLabel}</span>
+                </span>
+              ) : (
+                iconInheritedFromType && (
+                  <span className="new-ent-hint">{tx("Icon automatisch vom Typ", "Icon inherited from type")}</span>
+                )
               )}
             </div>
             <div className="new-ent-hero-row">
-              <button
-                type="button"
-                className="new-ent-icon-trigger"
-                data-open={iconPickerOpen}
-                onClick={() => {
-                  setIconPickerOpen((prev) => !prev);
-                  setAllTypesOpen(false);
-                }}
-                aria-expanded={iconPickerOpen}
-                aria-label={tx("Icon auswählen", "Choose icon")}
-                title={
-                  iconInheritedFromType
-                    ? tx("Icon ändern (aktuell automatisch vom Typ)", "Change icon (currently inherited from type)")
-                    : tx("Icon ändern", "Change icon")
-                }
-              >
-                <span className="new-ent-icon-glyph">{icon || defaultIcon}</span>
-                <ChevronDown size={11} className="new-ent-icon-caret" />
-              </button>
+              {!isCompactComm && (
+                <button
+                  type="button"
+                  className="new-ent-icon-trigger"
+                  data-open={iconPickerOpen}
+                  onClick={() => {
+                    setIconPickerOpen((prev) => !prev);
+                    setAllTypesOpen(false);
+                  }}
+                  aria-expanded={iconPickerOpen}
+                  aria-label={tx("Icon auswählen", "Choose icon")}
+                  title={
+                    iconInheritedFromType
+                      ? tx("Icon ändern (aktuell automatisch vom Typ)", "Change icon (currently inherited from type)")
+                      : tx("Icon ändern", "Change icon")
+                  }
+                >
+                  <span className="new-ent-icon-glyph">{icon || defaultIcon}</span>
+                  <ChevronDown size={11} className="new-ent-icon-caret" />
+                </button>
+              )}
               <input
                 id="new-ent-title"
                 className="input new-ent-title-input"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder={
-                  kind === "type"
-                    ? tx("z. B. Artikel, Verkäufer, Fahrzeug…", "e.g. Product, Vendor, Vehicle…")
-                    : tx("Name eingeben, z. B. Januar 2027, Projekt…", "Enter name, e.g. January 2027, Project…")
+                  isCompactComm
+                    ? fallbackCompactTitle
+                      ? tx(`Optional (Standard: „${fallbackCompactTitle}“)`, `Optional (default: "${fallbackCompactTitle}")`)
+                      : tx("z. B. Rückruf, Termin, E-Mail…", "e.g. Callback, Appointment, Email…")
+                    : kind === "type"
+                      ? tx("z. B. Artikel, Verkäufer, Fahrzeug…", "e.g. Product, Vendor, Vehicle…")
+                      : tx("Name eingeben, z. B. Januar 2027, Projekt…", "Enter name, e.g. January 2027, Project…")
                 }
-                required
+                required={!isCompactComm || !fallbackCompactTitle}
                 autoFocus
                 data-autofocus
               />
             </div>
 
-            {iconPickerOpen && (
+            {!isCompactComm && iconPickerOpen && (
               <div
                 className="new-ent-popover-card"
                 onKeyDown={handlePanelEscape(() => setIconPickerOpen(false))}
@@ -600,7 +676,7 @@ export function NewEntityDialog({
           </div>
 
           {/* Inline Type Filter + Quick Most-Used Types */}
-          {kind === "object" && types.length > 0 && (
+          {kind === "object" && types.length > 0 && !isCompactComm && (
             <div className="new-ent-section">
               <div className="new-ent-section-head">
                 <span className="new-ent-label">
@@ -792,34 +868,36 @@ export function NewEntityDialog({
             </div>
           )}
 
-          {/* Properties Grid with Smart Year/Month Pickers */}
-          {kind === "object" && (activePredicates.length > 0 || addablePredicates.length > 0) && (
+          {/* Properties Grid with Smart Year/Month/Direction Pickers */}
+          {kind === "object" && (displayedPredicates.length > 0 || (!isCompactComm && addablePredicates.length > 0)) && (
             <div className="new-ent-section new-ent-props-section">
-              <div className="new-ent-section-head">
-                <span className="new-ent-label">
-                  {tx("Eigenschaften", "Properties")}
-                  <span className="new-ent-hint-inline">
-                    {filledPropCount > 0
-                      ? tx(`· ${filledPropCount} ausgefüllt`, `· ${filledPropCount} filled`)
-                      : tx("· optional", "· optional")}
+              {!isCompactComm && (
+                <div className="new-ent-section-head">
+                  <span className="new-ent-label">
+                    {tx("Eigenschaften", "Properties")}
+                    <span className="new-ent-hint-inline">
+                      {filledPropCount > 0
+                        ? tx(`· ${filledPropCount} ausgefüllt`, `· ${filledPropCount} filled`)
+                        : tx("· optional", "· optional")}
+                    </span>
                   </span>
-                </span>
-                {hasFillableDatePredicates && (
-                  <button
-                    type="button"
-                    className="new-ent-inline-link"
-                    onClick={fillTodayDatePredicates}
-                    title={tx("Aktuelles Jahr / Monat / Datum übernehmen", "Fill current year / month / date")}
-                  >
-                    <Calendar size={12} />
-                    <span>{tx("Heute einsetzen", "Fill today")}</span>
-                  </button>
-                )}
-              </div>
+                  {hasFillableDatePredicates && (
+                    <button
+                      type="button"
+                      className="new-ent-inline-link"
+                      onClick={fillTodayDatePredicates}
+                      title={tx("Aktuelles Jahr / Monat / Datum übernehmen", "Fill current year / month / date")}
+                    >
+                      <Calendar size={12} />
+                      <span>{tx("Heute einsetzen", "Fill today")}</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
-              {activePredicates.length > 0 && (
+              {displayedPredicates.length > 0 && (
                 <div className="new-ent-props-grid">
-                  {activePredicates.map((p) => {
+                  {displayedPredicates.map((p) => {
                     const val = propDrafts[p.id] ?? "";
                     const isExtra = extraPredIds.includes(p.id);
                     const smartPicker = getSmartPickerKind(p);
@@ -908,19 +986,27 @@ export function NewEntityDialog({
                             })}
                           </select>
                         ) : smartPicker === "direction" ? (
-                          <select
-                            id={`new-ent-prop-${p.id}`}
-                            className="select new-ent-prop-input"
-                            value={val}
-                            onChange={(e) => setDraftValue(p.id, e.target.value)}
+                          <div
+                            className="new-ent-direction-pills"
+                            role="group"
+                            aria-label={tx("Richtung auswählen", "Select direction")}
                           >
-                            <option value="">{tx("— Richtung —", "— Direction —")}</option>
-                            {DIRECTION_OPTIONS.map((opt) => (
-                              <option key={opt} value={opt}>
-                                {opt}
-                              </option>
-                            ))}
-                          </select>
+                            {DIRECTION_OPTIONS.map((opt) => {
+                              const active = val === opt;
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  className={active ? "pill pill-active new-ent-dir-btn" : "pill pill-toggle new-ent-dir-btn"}
+                                  aria-pressed={active}
+                                  onClick={() => setDraftValue(p.id, active ? "" : opt)}
+                                >
+                                  <span>{opt === "von" ? "←" : "→"}</span>
+                                  <span>{opt}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
                         ) : p.valueType === "boolean" ? (
                           <select
                             id={`new-ent-prop-${p.id}`}
@@ -972,7 +1058,7 @@ export function NewEntityDialog({
                 </div>
               )}
 
-              {addablePredicates.length > 0 && (
+              {!isCompactComm && addablePredicates.length > 0 && (
                 <div className="new-ent-prop-add">
                   <Plus size={13} className="new-ent-prop-add-icon" />
                   <select
@@ -994,10 +1080,28 @@ export function NewEntityDialog({
                   </select>
                 </div>
               )}
+
+              {isCompactComm && (
+                <button
+                  type="button"
+                  className="new-ent-compact-expand"
+                  onClick={() => setShowAllFields(true)}
+                >
+                  <ChevronDown size={13} />
+                  <span>
+                    {hiddenCompactFieldCount > 0
+                      ? tx(
+                          `Weitere Eigenschaften & Datum (${hiddenCompactFieldCount})`,
+                          `More properties & date (${hiddenCompactFieldCount})`,
+                        )
+                      : tx("Alle Felder & Typ anzeigen", "Show all fields & type")}
+                  </span>
+                </button>
+              )}
             </div>
           )}
 
-          {kind === "object" && activeTemplateDoc && primaryTypeBadge && (
+          {kind === "object" && !isCompactComm && activeTemplateDoc && primaryTypeBadge && (
             <label className="new-ent-template-banner">
               <input
                 type="checkbox"
@@ -1024,8 +1128,13 @@ export function NewEntityDialog({
           <button type="button" className="btn" onClick={onClose}>
             {tx("Abbrechen", "Cancel")}
           </button>
-          <button type="submit" className="btn btn-primary" disabled={saving || !title.trim()}>
-            {saving ? tx("Lege an…", "Creating…") : submitLabel ?? tx("Anlegen", "Create")}
+          <button type="submit" className="btn btn-primary" disabled={saving || !effectiveTitle}>
+            {saving
+              ? tx("Lege an…", "Creating…")
+              : submitLabel ??
+                (isCompactComm
+                  ? tx("Anlegen & schreiben", "Create & write")
+                  : tx("Anlegen", "Create"))}
           </button>
         </div>
       </form>

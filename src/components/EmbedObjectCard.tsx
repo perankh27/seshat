@@ -148,10 +148,21 @@ function InlineEmbedEditor({
 
   useEffect(() => {
     if (!editor || !autoFocus) return;
-    const raf = requestAnimationFrame(() => {
-      if (!editor.isDestroyed) editor.commands.focus("end");
-    });
-    return () => cancelAnimationFrame(raf);
+    const focusNow = () => {
+      if (editor.isDestroyed) return;
+      editor.commands.focus("end");
+      try {
+        editor.view.dom.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } catch {
+        // ignore scroll errors
+      }
+    };
+    const raf = requestAnimationFrame(focusNow);
+    const timer = window.setTimeout(focusNow, 80);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
   }, [editor, autoFocus]);
 
   useEffect(() => {
