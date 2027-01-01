@@ -1321,7 +1321,7 @@ export function EntityView({
       : []),
   ];
 
-  const entityTabsBar = isCompactJournal ? (
+  const entityTabsBar = (
     <JournalInlineTabs
       tabs={tabItems}
       activeTab={activeTab}
@@ -1329,43 +1329,44 @@ export function EntityView({
       onKeyDown={handleTabKeyDown}
       tabRefs={tabRefs}
     />
-  ) : (
-    <div
-      className="entity-tabs"
-      role="tablist"
-      aria-label={tx("Objekt-Bereiche", "Object sections")}
-      onKeyDown={handleTabKeyDown}
-    >
-      {tabItems.map((tab) => (
-        <button
-          key={tab.key}
-          ref={(el) => {
-            tabRefs.current[tab.key] = el;
-          }}
-          type="button"
-          role="tab"
-          id={`entity-tab-${tab.key}`}
-          aria-selected={activeTab === tab.key}
-          tabIndex={activeTab === tab.key ? 0 : -1}
-          className="entity-tab"
-          data-active={activeTab === tab.key}
-          data-has-open={tab.hasOpen ? "true" : undefined}
-          title={tab.title}
-          onClick={() => setActiveTab(tab.key)}
-        >
-          {tab.icon}
-          <span>{tab.label}</span>
-          {tab.badge !== undefined && tab.badge !== null && (
-            <span className="entity-tab-count">{tab.badge}</span>
-          )}
-        </button>
-      ))}
-      {journalTabConfigControl}
-    </div>
   );
 
+  const handleLogCommunicationForContact = () => {
+    if (!workspaceModel.communicationTypeId || !onNewObjectForType) return;
+    const commTypeId = workspaceModel.communicationTypeId;
+    const contactPred =
+      allPredicates.find((p) => {
+        if (p.valueType !== "entity_ref") return false;
+        const s = p.slug.trim().toLowerCase();
+        const t = p.title.trim().toLowerCase();
+        return s === "kontakt" || s === "contact" || t === "kontakt" || t === "contact";
+      }) ??
+      allPredicates.find((p) => {
+        if (p.valueType !== "entity_ref") return false;
+        const defs =
+          p.defaultForTypeIds && p.defaultForTypeIds.length > 0
+            ? p.defaultForTypeIds
+            : p.defaultForTypeId
+              ? [p.defaultForTypeId]
+              : [];
+        return defs.includes(commTypeId);
+      });
+    onNewObjectForType(commTypeId, {
+      initialDate: todayKey,
+      initialPropValues: contactPred ? { [contactPred.id]: entity.id } : undefined,
+      stayOnCurrent: false,
+      compactCommunication: true,
+    });
+  };
+
+  const primaryObjectType = types[0] ?? null;
+
   return (
-    <div className="main-inner" data-journal={isCompactJournal ? "true" : undefined}>
+    <div
+      className="main-inner"
+      data-journal={isCompactJournal ? "true" : undefined}
+      data-sticky-header="true"
+    >
       {entity.archived && (
         <div className="sync-banner" data-kind="info" style={{ justifyContent: "space-between" }}>
           <span>
@@ -1727,103 +1728,57 @@ export function EntityView({
           )}
         </header>
       ) : (
-      <header className="entity-header">
-        <div className="entity-header-top">
-          <div className="entity-title-row" style={{ flex: 1 }}>
-            <input
-              className="entity-icon-input"
-              value={iconDraft}
-              aria-label={tx("Objekt-Icon", "Object icon")}
-              maxLength={4}
-              onChange={(e) => setIconDraft(e.target.value)}
-              onBlur={() => {
-                if (iconDraft.trim() && iconDraft !== entity.icon) {
-                  onUpdateEntity({ icon: iconDraft.trim() });
-                }
-              }}
-            />
-            <input
-              className="entity-title-input"
-              value={titleDraft}
-              aria-label={tx("Objekt-Name", "Object name")}
-              onChange={(e) => setTitleDraft(e.target.value)}
-              onBlur={() => {
-                if (titleDraft.trim() && titleDraft.trim() !== entity.title) {
-                  onUpdateEntity({ title: titleDraft.trim() });
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") e.currentTarget.blur();
-              }}
-            />
-          </div>
+        <header className="entity-header entity-header-journal-sticky entity-header-object-sticky">
+          <div className="journal-sticky-row">
+            <div className="journal-sticky-left object-sticky-left">
+              <input
+                className="object-sticky-icon-input"
+                value={iconDraft}
+                aria-label={tx("Objekt-Icon", "Object icon")}
+                maxLength={4}
+                onChange={(e) => setIconDraft(e.target.value)}
+                onBlur={() => {
+                  if (iconDraft.trim() && iconDraft !== entity.icon) {
+                    onUpdateEntity({ icon: iconDraft.trim() });
+                  }
+                }}
+              />
 
-          <div className="entity-header-actions">
-            {onToggleFavorite && (
-              <button
-                type="button"
-                className="icon-btn favorite-btn"
-                data-active={isFavorite}
-                title={isFavorite ? tx("Aus Favoriten entfernen", "Remove from favorites") : tx("Zu Favoriten hinzufügen", "Add to favorites")}
-                aria-label={isFavorite ? tx("Aus Favoriten entfernen", "Remove from favorites") : tx("Zu Favoriten hinzufügen", "Add to favorites")}
-                aria-pressed={isFavorite}
-                onClick={onToggleFavorite}
-              >
-                <Star size={16} fill={isFavorite ? "currentColor" : "none"} />
-              </button>
-            )}
-            <button
-              type="button"
-              className="icon-btn"
-              title={tx("Als Markdown exportieren", "Export as Markdown")}
-              aria-label={tx("Als Markdown exportieren", "Export as Markdown")}
-              onClick={handleExportMarkdown}
-            >
-              <Download size={16} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              title={entity.archived ? tx("Objekt wiederherstellen", "Restore object") : tx("Objekt archivieren", "Archive object")}
-              aria-label={entity.archived ? tx("Objekt wiederherstellen", "Restore object") : tx("Objekt archivieren", "Archive object")}
-              onClick={() => onArchiveEntity(entity.id, !entity.archived)}
-            >
-              {entity.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
-            </button>
-            <button
-              type="button"
-              className="icon-btn btn-danger"
-              title={tx("Objekt endgültig löschen", "Permanently delete object")}
-              aria-label={tx("Objekt endgültig löschen", "Permanently delete object")}
-              onClick={() => setDeleteConfirmOpen(true)}
-            >
-              <Trash2 size={16} />
-            </button>
-          </div>
-        </div>
+              <div className="object-title-sizer-wrap" title={entity.title}>
+                <span className="object-title-sizer" aria-hidden="true">
+                  {titleDraft || " "}
+                </span>
+                <input
+                  className="object-sticky-title-input"
+                  value={titleDraft}
+                  aria-label={tx("Objekt-Name", "Object name")}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onBlur={() => {
+                    if (titleDraft.trim() && titleDraft.trim() !== entity.title) {
+                      onUpdateEntity({ title: titleDraft.trim() });
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.currentTarget.blur();
+                  }}
+                />
+              </div>
 
-        <div className="entity-types-bar" aria-label={tx("Zugewiesene Typen", "Assigned types")}>
-          {types.length === 0 ? (
-            <span className="pill pill-readonly-empty">{tx("Ohne Typ", "No type")}</span>
-          ) : (
-            types.map((t) => {
-              const count = typeCounts.get(t.id) ?? 0;
-              return (
+              {primaryObjectType && (
                 <button
-                  key={t.id}
                   type="button"
-                  className="pill pill-type-link"
+                  className="pill pill-type-link journal-sticky-type-pill object-sticky-type-pill"
                   onClick={(e) => {
                     setTypeMenu(null);
                     if ((e.ctrlKey || e.metaKey) && onOpenTypeInSplit) {
-                      onOpenTypeInSplit(t.id);
+                      onOpenTypeInSplit(primaryObjectType.id);
                     } else if (onOpenType) {
-                      onOpenType(t.id);
+                      onOpenType(primaryObjectType.id);
                     } else {
                       const rect = e.currentTarget.getBoundingClientRect();
                       setTypeMenuFilter("");
                       setTypeMenu({
-                        type: t,
+                        type: primaryObjectType,
                         x: Math.max(12, Math.min(rect.left, window.innerWidth - 310)),
                         y: Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - 380)),
                       });
@@ -1833,241 +1788,426 @@ export function EntityView({
                     if (e.button === 1 && onOpenTypeInSplit) {
                       e.preventDefault();
                       setTypeMenu(null);
-                      onOpenTypeInSplit(t.id);
+                      onOpenTypeInSplit(primaryObjectType.id);
                     }
                   }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     setTypeMenuFilter("");
                     setTypeMenu({
-                      type: t,
+                      type: primaryObjectType,
                       x: Math.max(12, Math.min(e.clientX, window.innerWidth - 310)),
                       y: Math.max(12, Math.min(e.clientY, window.innerHeight - 380)),
                     });
                   }}
                   title={tx(
-                    `Alle ${count} Objekte vom Typ „${t.title}“ anzeigen · Rechtsklick für Schnellliste · Strg+Klick für Split-Ansicht`,
-                    `Show all ${count} objects of type "${t.title}" · Right-click for quick list · Ctrl+Click for split view`,
+                    `Alle ${typeCounts.get(primaryObjectType.id) ?? 0} Objekte vom Typ „${primaryObjectType.title}“ anzeigen · Rechtsklick für Schnellliste · Strg+Klick für Split-Ansicht`,
+                    `Show all ${typeCounts.get(primaryObjectType.id) ?? 0} objects of type "${primaryObjectType.title}" · Right-click for quick list · Ctrl+Click for split view`,
                   )}
                 >
-                  <span>{t.icon}</span>
-                  <span>{t.title}</span>
-                  {count > 0 && <span className="pill-type-count">{count}</span>}
+                  <span>{primaryObjectType.icon}</span>
+                  <span className="journal-sticky-type-label">{primaryObjectType.title}</span>
+                  {(typeCounts.get(primaryObjectType.id) ?? 0) > 0 && (
+                    <span className="pill-type-count">{typeCounts.get(primaryObjectType.id)}</span>
+                  )}
+                  {types.length > 1 && (
+                    <span className="pill-type-count">+{types.length - 1}</span>
+                  )}
                 </button>
-              );
-            })
-          )}
-          <button
-            type="button"
-            className="btn btn-sm entity-type-edit-btn"
-            onClick={() => {
-              setTypeSearch("");
-              setTypesModalOpen(true);
-            }}
-            title={tx("Typen / Traits dieses Objekts ändern", "Edit types / traits of this object")}
-          >
-            <Tags size={13} />
-            <span>{tx("Typ ändern", "Edit types")}</span>
-          </button>
-
-          {isContactLike && workspaceModel.communicationTypeId && onNewObjectForType && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                const commTypeId = workspaceModel.communicationTypeId;
-                const contactPred =
-                  allPredicates.find((p) => {
-                    if (p.valueType !== "entity_ref") return false;
-                    const s = p.slug.trim().toLowerCase();
-                    const t = p.title.trim().toLowerCase();
-                    return s === "kontakt" || s === "contact" || t === "kontakt" || t === "contact";
-                  }) ??
-                  allPredicates.find((p) => {
-                    if (p.valueType !== "entity_ref") return false;
-                    const defs =
-                      p.defaultForTypeIds && p.defaultForTypeIds.length > 0
-                        ? p.defaultForTypeIds
-                        : p.defaultForTypeId
-                          ? [p.defaultForTypeId]
-                          : [];
-                    return defs.includes(commTypeId);
-                  });
-                onNewObjectForType(commTypeId, {
-                  initialDate: todayKey,
-                  initialPropValues: contactPred ? { [contactPred.id]: entity.id } : undefined,
-                  stayOnCurrent: false,
-                });
-              }}
-              title={tx(
-                `Neue Kommunikation (Anruf, Chat, E-Mail, Besuch) für „${entity.title}“ mit heutigem Datum erfassen`,
-                `Log new communication (call, chat, email, visit) for "${entity.title}" with today's date`,
               )}
-            >
-              <MessageSquarePlus size={13} />
-              <span>{tx("Kommunikation protokollieren", "Log communication")}</span>
-            </button>
-          )}
+            </div>
 
-          {isContactLike && carddavStatus?.configured && (
-            <button
-              type="button"
-              className="bday-cal-btn"
-              data-synced={Boolean(carddavStatus.linked && !carddavStatus.hasDiff)}
-              data-stale={Boolean(carddavStatus.linked && carddavStatus.hasDiff)}
-              onClick={() => setContactSyncOpen(true)}
-              title={
-                carddavStatus.linked
-                  ? carddavStatus.hasDiff
-                    ? tx(
-                        "Abweichungen zwischen Seshat und Nextcloud-Kontakt — klicken zum Abgleichen",
-                        "Differences between Seshat and Nextcloud contact — click to sync",
-                      )
-                    : tx(
-                        `Synchronisiert mit Nextcloud-Kontakt „${carddavStatus.contact?.fullName ?? ""}“ — klicken für Details`,
-                        `Synced with Nextcloud contact "${carddavStatus.contact?.fullName ?? ""}" — click for details`,
-                      )
-                  : tx(
-                      "Mit einem Nextcloud-/Pixel-Kontakt über CardDAV verknüpfen & synchronisieren",
-                      "Link & sync with a Nextcloud/phone contact via CardDAV",
-                    )
-              }
-            >
-              {carddavStatus.linked ? <UserCheck size={13} /> : <UserRoundPlus size={13} />}
-              <span>
-                {carddavStatus.linked
-                  ? carddavStatus.hasDiff
-                    ? tx("Kontakt abgleichen", "Sync contact")
-                    : tx("Kontakt synchron", "Contact synced")
-                  : tx("Kontakt verknüpfen", "Link contact")}
-              </span>
-            </button>
-          )}
+            {entityTabsBar}
 
-          {birthdayCalendarControl && (
-            <span className="bday-cal-inline-group">
-              <button
-                type="button"
-                className="bday-cal-btn"
-                data-synced={Boolean(bdayStatus?.synced && !bdayOutOfSync)}
-                data-stale={bdayOutOfSync}
-                disabled={bdayBusy}
-                onClick={() => {
-                  handleSyncBirthday().catch(() => {});
-                }}
-                title={
-                  bdayStatus?.synced
-                    ? bdayOutOfSync
-                      ? tx(
-                          `Geburtsdatum geändert (${birthdayDate}) — Termin in Nextcloud („${bdayStatus.calendarLabel}“) aktualisieren`,
-                          `Birth date changed (${birthdayDate}) — update event in Nextcloud ("${bdayStatus.calendarLabel}")`,
-                        )
-                      : tx(
-                          `Jährlicher Geburtstagstermin in Nextcloud („${bdayStatus.calendarLabel}“): ${bdayStatus.summary ?? ""} — Klicken zum Aktualisieren`,
-                          `Yearly birthday event in Nextcloud ("${bdayStatus.calendarLabel}"): ${bdayStatus.summary ?? ""} — click to refresh`,
-                        )
-                    : tx(
-                        `Jährlichen Geburtstagstermin (${birthdayDate}) im Nextcloud-Hauptkalender anlegen`,
-                        `Create yearly birthday event (${birthdayDate}) in Nextcloud calendar`,
-                      )
-                }
-              >
-                {bdayBusy ? (
-                  <RefreshCw size={13} className="spin" />
-                ) : bdayStatus?.synced && !bdayOutOfSync ? (
-                  <CalendarCheck size={13} />
-                ) : (
-                  <CalendarPlus size={13} />
-                )}
-                <span>
-                  {bdayBusy
-                    ? tx("Kalender…", "Calendar…")
-                    : bdayStatus?.synced
-                      ? bdayOutOfSync
-                        ? tx("Geburtstag im Kalender aktualisieren", "Update birthday in calendar")
-                        : tx("Geburtstag im Kalender", "Birthday in calendar")
-                      : tx("Geburtstag → Kalender", "Birthday → Calendar")}
-                </span>
-              </button>
-              {bdayStatus?.synced && (
+            <div className="journal-sticky-right">
+              {isContactLike && workspaceModel.communicationTypeId && onNewObjectForType && (
                 <button
                   type="button"
-                  className="bday-cal-remove-btn"
-                  disabled={bdayBusy}
-                  onClick={() => {
-                    handleRemoveBirthday().catch(() => {});
-                  }}
-                  title={tx("Geburtstagstermin aus Nextcloud-Kalender entfernen", "Remove birthday event from Nextcloud calendar")}
-                  aria-label={tx("Geburtstagstermin aus Nextcloud-Kalender entfernen", "Remove birthday event from Nextcloud calendar")}
+                  className="icon-btn object-sticky-quick-btn"
+                  onClick={handleLogCommunicationForContact}
+                  title={tx(
+                    `Neue Kommunikation für „${entity.title}“ erfassen`,
+                    `Log new communication for "${entity.title}"`,
+                  )}
+                  aria-label={tx("Kommunikation protokollieren", "Log communication")}
                 >
-                  <X size={12} />
+                  <MessageSquarePlus size={15} />
                 </button>
               )}
-            </span>
-          )}
 
-          {isJournalEntity && onSyncJournalNextcloud && (
-            <button
-              type="button"
-              className="bday-cal-btn"
-              disabled={journalNextcloudSyncing}
-              onClick={() => {
-                onSyncJournalNextcloud().catch(() => {});
-              }}
-              title={tx(
-                "Offene & abgehakte @-Checkboxen dieses Monats sofort bidirektional mit Nextcloud-Aufgaben abgleichen",
-                "Sync open & checked @-checkboxes in this month's journal with Nextcloud Tasks",
+              {isContactLike && carddavStatus?.configured && (
+                <button
+                  type="button"
+                  className="icon-btn object-sticky-quick-btn"
+                  data-synced={Boolean(carddavStatus.linked && !carddavStatus.hasDiff)}
+                  data-stale={Boolean(carddavStatus.linked && carddavStatus.hasDiff)}
+                  onClick={() => setContactSyncOpen(true)}
+                  title={
+                    carddavStatus.linked
+                      ? carddavStatus.hasDiff
+                        ? tx(
+                            "Abweichungen mit Nextcloud-Kontakt — klicken zum Abgleichen",
+                            "Differences with Nextcloud contact — click to sync",
+                          )
+                        : tx(
+                            `Synchronisiert mit Nextcloud-Kontakt „${carddavStatus.contact?.fullName ?? ""}“`,
+                            `Synced with Nextcloud contact "${carddavStatus.contact?.fullName ?? ""}"`,
+                          )
+                      : tx(
+                          "Mit Nextcloud-/Pixel-Kontakt über CardDAV verknüpfen",
+                          "Link with Nextcloud/phone contact via CardDAV",
+                        )
+                  }
+                  aria-label={tx("Kontakt-Sync", "Contact sync")}
+                >
+                  {carddavStatus.linked ? <UserCheck size={15} /> : <UserRoundPlus size={15} />}
+                </button>
               )}
-            >
-              <RefreshCw size={13} className={journalNextcloudSyncing ? "spin" : undefined} />
-              <span>
-                {journalNextcloudSyncing
-                  ? tx("Gleiche ab…", "Syncing…")
-                  : tx("Mit Kalender abgleichen", "Sync with calendar")}
-              </span>
-            </button>
-          )}
-        </div>
 
-        {isJournalEntity && journalNextcloudFeedback && (
-          <div
-            className={
-              journalNextcloudFeedback.ok ? "bday-cal-feedback" : "bday-cal-error"
-            }
-            role="status"
-          >
-            <span>{journalNextcloudFeedback.text}</span>
-            {onDismissJournalNextcloudFeedback && (
+              {birthdayCalendarControl && (
+                <button
+                  type="button"
+                  className="icon-btn object-sticky-quick-btn"
+                  data-synced={Boolean(bdayStatus?.synced && !bdayOutOfSync)}
+                  data-stale={bdayOutOfSync}
+                  disabled={bdayBusy}
+                  onClick={() => {
+                    handleSyncBirthday().catch(() => {});
+                  }}
+                  title={
+                    bdayStatus?.synced
+                      ? bdayOutOfSync
+                        ? tx(
+                            `Geburtstag geändert (${birthdayDate}) — in Nextcloud aktualisieren`,
+                            `Birthday changed (${birthdayDate}) — update in Nextcloud`,
+                          )
+                        : tx(
+                            `Geburtstag im Nextcloud-Kalender („${bdayStatus.calendarLabel}“) — klicken zum Aktualisieren`,
+                            `Birthday in Nextcloud calendar ("${bdayStatus.calendarLabel}") — click to refresh`,
+                          )
+                      : tx(
+                          `Geburtstag (${birthdayDate}) in Nextcloud-Kalender eintragen`,
+                          `Add birthday (${birthdayDate}) to Nextcloud calendar`,
+                        )
+                  }
+                  aria-label={tx("Geburtstag in Kalender", "Birthday in calendar")}
+                >
+                  {bdayBusy ? (
+                    <RefreshCw size={15} className="spin" />
+                  ) : bdayStatus?.synced && !bdayOutOfSync ? (
+                    <CalendarCheck size={15} />
+                  ) : (
+                    <CalendarPlus size={15} />
+                  )}
+                </button>
+              )}
+
+              {onToggleFavorite && (
+                <button
+                  type="button"
+                  className="icon-btn favorite-btn journal-sticky-fav-btn"
+                  data-active={isFavorite}
+                  title={
+                    isFavorite
+                      ? tx("Aus Favoriten entfernen", "Remove from favorites")
+                      : tx("Zu Favoriten hinzufügen", "Add to favorites")
+                  }
+                  aria-label={
+                    isFavorite
+                      ? tx("Aus Favoriten entfernen", "Remove from favorites")
+                      : tx("Zu Favoriten hinzufügen", "Add to favorites")
+                  }
+                  aria-pressed={isFavorite}
+                  onClick={onToggleFavorite}
+                >
+                  <Star size={15} fill={isFavorite ? "currentColor" : "none"} />
+                </button>
+              )}
+
+              <div className="journal-more-wrap" ref={journalMenuRef}>
+                <button
+                  type="button"
+                  className="icon-btn journal-more-btn"
+                  data-open={journalMenuOpen}
+                  aria-haspopup="menu"
+                  aria-expanded={journalMenuOpen}
+                  title={tx("Objekt-Aktionen & Menü", "Object actions & menu")}
+                  aria-label={tx("Objekt-Aktionen & Menü", "Object actions & menu")}
+                  onClick={() => setJournalMenuOpen((v) => !v)}
+                >
+                  {journalNextcloudSyncing || bdayBusy ? (
+                    <RefreshCw size={15} className="spin" />
+                  ) : (
+                    <MoreHorizontal size={16} />
+                  )}
+                </button>
+
+                {journalMenuOpen && (
+                  <div className="journal-more-menu" role="menu">
+                    {types.length > 0 && (
+                      <div className="object-more-types-row">
+                        {types.map((t) => {
+                          const count = typeCounts.get(t.id) ?? 0;
+                          return (
+                            <button
+                              key={t.id}
+                              type="button"
+                              className="pill pill-type-link"
+                              onClick={(e) => {
+                                setJournalMenuOpen(false);
+                                setTypeMenu(null);
+                                if ((e.ctrlKey || e.metaKey) && onOpenTypeInSplit) {
+                                  onOpenTypeInSplit(t.id);
+                                } else if (onOpenType) {
+                                  onOpenType(t.id);
+                                }
+                              }}
+                              title={tx(
+                                `Alle ${count} Objekte vom Typ „${t.title}“ anzeigen`,
+                                `Show all ${count} objects of type "${t.title}"`,
+                              )}
+                            >
+                              <span>{t.icon}</span>
+                              <span>{t.title}</span>
+                              {count > 0 && <span className="pill-type-count">{count}</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
+                        setTypeSearch("");
+                        setTypesModalOpen(true);
+                      }}
+                    >
+                      <Tags size={14} />
+                      <span>{tx("Typ ändern", "Edit types")}</span>
+                    </button>
+
+                    {isContactLike && workspaceModel.communicationTypeId && onNewObjectForType && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="journal-more-item"
+                        onClick={() => {
+                          setJournalMenuOpen(false);
+                          handleLogCommunicationForContact();
+                        }}
+                      >
+                        <MessageSquarePlus size={14} />
+                        <span>{tx("Kommunikation protokollieren", "Log communication")}</span>
+                      </button>
+                    )}
+
+                    {isContactLike && carddavStatus?.configured && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="journal-more-item"
+                        onClick={() => {
+                          setJournalMenuOpen(false);
+                          setContactSyncOpen(true);
+                        }}
+                      >
+                        {carddavStatus.linked ? <UserCheck size={14} /> : <UserRoundPlus size={14} />}
+                        <span>
+                          {carddavStatus.linked
+                            ? carddavStatus.hasDiff
+                              ? tx("Kontakt abgleichen", "Sync contact")
+                              : tx("Kontakt synchron", "Contact synced")
+                            : tx("Kontakt verknüpfen", "Link contact")}
+                        </span>
+                      </button>
+                    )}
+
+                    {birthdayCalendarControl && (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="journal-more-item"
+                          disabled={bdayBusy}
+                          onClick={() => {
+                            setJournalMenuOpen(false);
+                            handleSyncBirthday().catch(() => {});
+                          }}
+                        >
+                          {bdayStatus?.synced && !bdayOutOfSync ? (
+                            <CalendarCheck size={14} />
+                          ) : (
+                            <CalendarPlus size={14} />
+                          )}
+                          <span>
+                            {bdayStatus?.synced
+                              ? bdayOutOfSync
+                                ? tx("Geburtstag im Kalender aktualisieren", "Update birthday in calendar")
+                                : tx("Geburtstag im Kalender aktualisieren", "Refresh birthday in calendar")
+                              : tx("Geburtstag → Kalender", "Birthday → Calendar")}
+                          </span>
+                        </button>
+                        {bdayStatus?.synced && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="journal-more-item"
+                            disabled={bdayBusy}
+                            onClick={() => {
+                              setJournalMenuOpen(false);
+                              handleRemoveBirthday().catch(() => {});
+                            }}
+                          >
+                            <X size={14} />
+                            <span>
+                              {tx("Geburtstag aus Kalender entfernen", "Remove birthday from calendar")}
+                            </span>
+                          </button>
+                        )}
+                      </>
+                    )}
+
+                    {isJournalEntity && onSyncJournalNextcloud && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="journal-more-item"
+                        disabled={journalNextcloudSyncing}
+                        onClick={() => {
+                          setJournalMenuOpen(false);
+                          onSyncJournalNextcloud().catch(() => {});
+                        }}
+                      >
+                        <RefreshCw size={14} className={journalNextcloudSyncing ? "spin" : undefined} />
+                        <span>
+                          {journalNextcloudSyncing
+                            ? tx("Gleiche mit Kalender ab…", "Syncing with calendar…")
+                            : tx("Mit Kalender abgleichen", "Sync with calendar")}
+                        </span>
+                      </button>
+                    )}
+
+                    <div className="journal-more-sep" role="separator" />
+
+                    {onToggleFavorite && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="journal-more-item"
+                        onClick={() => {
+                          setJournalMenuOpen(false);
+                          onToggleFavorite();
+                        }}
+                      >
+                        <Star size={14} fill={isFavorite ? "currentColor" : "none"} />
+                        <span>
+                          {isFavorite
+                            ? tx("Aus Favoriten entfernen", "Remove from favorites")
+                            : tx("Zu Favoriten hinzufügen", "Add to favorites")}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
+                        handleExportMarkdown().catch(() => {});
+                      }}
+                    >
+                      <Download size={14} />
+                      <span>{tx("Als Markdown exportieren", "Export as Markdown")}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
+                        onArchiveEntity(entity.id, !entity.archived);
+                      }}
+                    >
+                      {entity.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+                      <span>
+                        {entity.archived
+                          ? tx("Objekt wiederherstellen", "Restore object")
+                          : tx("Objekt archivieren", "Archive object")}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item journal-more-item-danger"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
+                        setDeleteConfirmOpen(true);
+                      }}
+                    >
+                      <Trash2 size={14} />
+                      <span>{tx("Endgültig löschen", "Permanently delete")}</span>
+                    </button>
+
+                    <div className="journal-more-sep" role="separator" />
+                    <div className="journal-more-meta">
+                      <div>
+                        <span>{tx("Erstellt:", "Created:")}</span>{" "}
+                        <time dateTime={entity.createdAt}>{formatFullTimestamp(entity.createdAt, locale)}</time>
+                      </div>
+                      <div>
+                        <span>{tx("Geändert:", "Updated:")}</span>{" "}
+                        <time dateTime={entity.updatedAt}>{formatFullTimestamp(entity.updatedAt, locale)}</time>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {isJournalEntity && journalNextcloudFeedback && (
+            <div
+              className={
+                journalNextcloudFeedback.ok ? "bday-cal-feedback" : "bday-cal-error"
+              }
+              role="status"
+            >
+              <span>{journalNextcloudFeedback.text}</span>
+              {onDismissJournalNextcloudFeedback && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={onDismissJournalNextcloudFeedback}
+                  aria-label={tx("Hinweis schließen", "Dismiss notice")}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+          )}
+
+          {bdayError && (
+            <div className="bday-cal-error" role="alert">
+              <span>{tx("Kalender-Sync fehlgeschlagen", "Calendar sync failed")}: {bdayError}</span>
               <button
                 type="button"
                 className="icon-btn"
-                onClick={onDismissJournalNextcloudFeedback}
-                aria-label={tx("Hinweis schließen", "Dismiss notice")}
+                onClick={() => setBdayError(null)}
+                aria-label={tx("Fehlermeldung schließen", "Close error")}
               >
                 <X size={13} />
               </button>
-            )}
-          </div>
-        )}
-
-        {bdayError && (
-          <div className="bday-cal-error" role="alert">
-            <span>{tx("Kalender-Sync fehlgeschlagen", "Calendar sync failed")}: {bdayError}</span>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setBdayError(null)}
-              aria-label={tx("Fehlermeldung schließen", "Close error")}
-            >
-              <X size={13} />
-            </button>
-          </div>
-        )}
-      </header>
+            </div>
+          )}
+        </header>
       )}
-
-      {/* Object View Tabs (for regular objects; Daily Journals render them inline in the sticky header) */}
-      {!isCompactJournal && entityTabsBar}
 
       {/* Dedicated Communication Bilingual Translation Tab */}
       {showTranslationTab && (
