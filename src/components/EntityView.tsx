@@ -82,6 +82,7 @@ import { RichEditor } from "./RichEditor";
 import { ConflictResolveDialog } from "./ConflictResolveDialog";
 import { EntityContactSyncDialog } from "./EntityContactSyncDialog";
 import { JournalCommunicationTab } from "./JournalCommunicationTab";
+import { JournalInlineTabs, type JournalTabItem } from "./JournalInlineTabs";
 import { JournalPhotosStrip, useImmichDayPhotoMeta } from "./JournalPhotosStrip";
 import { JournalTasksPanel, useCarryoverTasksCount } from "./JournalTasksPanel";
 import {
@@ -1186,53 +1187,20 @@ export function EntityView({
     </div>
   ) : null;
 
-  const entityTabsBar = (
-    <div
-      className={isCompactJournal ? "entity-tabs journal-inline-tabs" : "entity-tabs"}
-      role="tablist"
-      aria-label={tx("Objekt-Bereiche", "Object sections")}
-      onKeyDown={handleTabKeyDown}
-      onWheel={
-        isCompactJournal
-          ? (e) => {
-              if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.currentTarget.scrollWidth > e.currentTarget.clientWidth) {
-                e.currentTarget.scrollLeft += e.deltaY;
-              }
-            }
-          : undefined
-      }
-    >
-      <button
-        ref={(el) => {
-          tabRefs.current.notes = el;
-        }}
-        type="button"
-        role="tab"
-        id="entity-tab-notes"
-        aria-selected={activeTab === "notes"}
-        tabIndex={activeTab === "notes" ? 0 : -1}
-        className="entity-tab"
-        data-active={activeTab === "notes"}
-        onClick={() => setActiveTab("notes")}
-      >
-        <FileText size={15} />
-        <span>{tx("Notizen", "Notes")}</span>
-      </button>
-      {showTranslationTab && (
-        <button
-          ref={(el) => {
-            tabRefs.current.translation = el;
-          }}
-          type="button"
-          role="tab"
-          id="entity-tab-translation"
-          aria-selected={activeTab === "translation"}
-          tabIndex={activeTab === "translation" ? 0 : -1}
-          className="entity-tab"
-          data-active={activeTab === "translation"}
-          onClick={() => setActiveTab("translation")}
-          title={
-            detectedContactLang
+  const tabItems: JournalTabItem[] = [
+    {
+      key: "notes",
+      label: tx("Notizen", "Notes"),
+      icon: <FileText size={15} />,
+    },
+    ...(showTranslationTab
+      ? [
+          {
+            key: "translation",
+            label: tx("Übersetzung", "Translation"),
+            icon: <Languages size={15} />,
+            badge: translationTabBadge ?? undefined,
+            title: detectedContactLang
               ? tx(
                   `Zweisprachige Ansicht & Übersetzung (${detectedContactLang.lang.nameDe} erkannt)`,
                   `Bilingual view & translation (${detectedContactLang.lang.nameEn} detected)`,
@@ -1240,240 +1208,159 @@ export function EntityView({
               : tx(
                   "Zweisprachige Ansicht & Übersetzung dieser Kommunikation",
                   "Bilingual view & translation for this communication",
-                )
-          }
-        >
-          <Languages size={15} />
-          <span>{tx("Übersetzung", "Translation")}</span>
-          {translationTabBadge && (
-            <span className="entity-tab-count">{translationTabBadge}</span>
-          )}
-        </button>
-      )}
-      {journalDayKey &&
-        journalTabTypes.map((jt) => {
-          const tabKey = `daytype:${jt.id}`;
+                ),
+          },
+        ]
+      : []),
+    ...(journalDayKey
+      ? journalTabTypes.map((jt) => {
           const count = dayRelated.filter((item) => item.typeIds.includes(jt.id)).length;
-          return (
-            <button
-              key={jt.id}
-              ref={(el) => {
-                tabRefs.current[tabKey] = el;
-              }}
-              type="button"
-              role="tab"
-              id={`entity-tab-${tabKey}`}
-              aria-selected={activeTab === tabKey}
-              tabIndex={activeTab === tabKey ? 0 : -1}
-              className="entity-tab"
-              data-active={activeTab === tabKey}
-              onClick={() => setActiveTab(tabKey)}
-            >
-              <span>{jt.icon}</span>
-              <span>{jt.title}</span>
-              <span className="entity-tab-count">{count}</span>
-            </button>
-          );
-        })}
-      {journalDayKey && immichMeta.configured && (
+          return {
+            key: `daytype:${jt.id}`,
+            label: jt.title,
+            icon: <span>{jt.icon}</span>,
+            badge: count,
+          };
+        })
+      : []),
+    ...(journalDayKey && immichMeta.configured
+      ? [
+          {
+            key: "photos",
+            label: tx("Fotos", "Photos"),
+            icon: <Camera size={15} />,
+            badge: immichMeta.count,
+            title: tx("Immich-Fotos von diesem Tag anzeigen", "View Immich photos from this day"),
+          },
+        ]
+      : []),
+    ...(journalDayKey && weatherEnabled
+      ? [
+          {
+            key: "weather",
+            label: tx("Wetter", "Weather"),
+            icon: <CloudSun size={15} />,
+            badge: (() => {
+              const s =
+                weatherMeta.data?.dayKind === "past"
+                  ? weatherMeta.data?.actual
+                  : weatherMeta.data?.liveForecast;
+              if (!s) return undefined;
+              const ic = describeWmo(s.weatherCode, locale).icon;
+              return `${ic}${s.tempMax !== null ? ` ${Math.round(s.tempMax)}°` : ""}`;
+            })(),
+            title: tx(
+              "Wettervorhersage, DWD-Regenradar & Prognose-Abgleich anzeigen",
+              "View weather forecast, DWD rain radar & forecast comparison",
+            ),
+          },
+        ]
+      : []),
+    ...(journalDayKey && onEnsureJournalDay
+      ? [
+          {
+            key: "carryover",
+            label: tx("Offen", "Open"),
+            icon: <ListChecks size={15} />,
+            badge: carryoverCount,
+            hasOpen: carryoverCount > 0,
+            title: tx(
+              "Offene Aufgaben aus vorherigen Tagen einblenden & übernehmen",
+              "Show & carry over open tasks from previous days",
+            ),
+          },
+        ]
+      : []),
+    ...objectRelationTabs.map((relTab) => ({
+      key: relTab.key,
+      label: relTab.label,
+      icon: <span>{relTab.icon}</span>,
+      badge: relTab.items.length,
+      title:
+        relTab.direction === "out"
+          ? `${relTab.predicate.title} (${relTab.cardinalityLabel})`
+          : `${relTab.label} ← ${relTab.predicate.title} (${relTab.cardinalityLabel})`,
+    })),
+    ...objectPropertyTabs.map(({ key: propKey, summary: propSum }) => ({
+      key: propKey,
+      label: propSum.predicate.title,
+      icon: <span>{propSum.predicate.icon}</span>,
+      badge: propSum.totalCount,
+      title: tx(
+        `${propSum.predicate.title}-Verlauf & Schnelleingabe`,
+        `${propSum.predicate.title} history & quick entry`,
+      ),
+    })),
+    {
+      key: "media",
+      label: tx("Bilder & Anhänge", "Media & Files"),
+      icon: <ImageIcon size={15} />,
+      badge: attachments.length,
+    },
+    {
+      key: "properties",
+      label: tx("Eigenschaften", "Properties"),
+      icon: <SlidersHorizontal size={15} />,
+      badge: shownPropTotal,
+    },
+    {
+      key: "links",
+      label: tx("Verknüpfungen", "Links"),
+      icon: <Link2 size={15} />,
+      badge: totalLinksCount,
+    },
+    ...(journalDayKey
+      ? [
+          {
+            key: "daylog",
+            label: tx("Protokolliert", "Logged"),
+            icon: <CalendarClock size={15} />,
+            badge: dayFacts.length,
+          },
+        ]
+      : []),
+  ];
+
+  const entityTabsBar = isCompactJournal ? (
+    <JournalInlineTabs
+      tabs={tabItems}
+      activeTab={activeTab}
+      onSelectTab={setActiveTab}
+      onKeyDown={handleTabKeyDown}
+      tabRefs={tabRefs}
+    />
+  ) : (
+    <div
+      className="entity-tabs"
+      role="tablist"
+      aria-label={tx("Objekt-Bereiche", "Object sections")}
+      onKeyDown={handleTabKeyDown}
+    >
+      {tabItems.map((tab) => (
         <button
+          key={tab.key}
           ref={(el) => {
-            tabRefs.current.photos = el;
+            tabRefs.current[tab.key] = el;
           }}
           type="button"
           role="tab"
-          id="entity-tab-photos"
-          aria-selected={activeTab === "photos"}
-          tabIndex={activeTab === "photos" ? 0 : -1}
+          id={`entity-tab-${tab.key}`}
+          aria-selected={activeTab === tab.key}
+          tabIndex={activeTab === tab.key ? 0 : -1}
           className="entity-tab"
-          data-active={activeTab === "photos"}
-          onClick={() => setActiveTab("photos")}
-          title={tx("Immich-Fotos von diesem Tag anzeigen", "View Immich photos from this day")}
+          data-active={activeTab === tab.key}
+          data-has-open={tab.hasOpen ? "true" : undefined}
+          title={tab.title}
+          onClick={() => setActiveTab(tab.key)}
         >
-          <Camera size={15} />
-          <span>{tx("Fotos", "Photos")}</span>
-          <span className="entity-tab-count">{immichMeta.count}</span>
-        </button>
-      )}
-      {journalDayKey && weatherEnabled && (
-        <button
-          ref={(el) => {
-            tabRefs.current.weather = el;
-          }}
-          type="button"
-          role="tab"
-          id="entity-tab-weather"
-          aria-selected={activeTab === "weather"}
-          tabIndex={activeTab === "weather" ? 0 : -1}
-          className="entity-tab"
-          data-active={activeTab === "weather"}
-          onClick={() => setActiveTab("weather")}
-          title={tx(
-            "Wettervorhersage, DWD-Regenradar & Prognose-Abgleich anzeigen",
-            "View weather forecast, DWD rain radar & forecast comparison",
+          {tab.icon}
+          <span>{tab.label}</span>
+          {tab.badge !== undefined && tab.badge !== null && (
+            <span className="entity-tab-count">{tab.badge}</span>
           )}
-        >
-          <CloudSun size={15} />
-          <span>{tx("Wetter", "Weather")}</span>
-          {(() => {
-            const s =
-              weatherMeta.data?.dayKind === "past"
-                ? weatherMeta.data?.actual
-                : weatherMeta.data?.liveForecast;
-            if (!s) return null;
-            const ic = describeWmo(s.weatherCode, locale).icon;
-            return (
-              <span className="entity-tab-count">
-                {ic} {s.tempMax !== null ? `${Math.round(s.tempMax)}°` : ""}
-              </span>
-            );
-          })()}
-        </button>
-      )}
-      {journalDayKey && onEnsureJournalDay && (
-        <button
-          ref={(el) => {
-            tabRefs.current.carryover = el;
-          }}
-          type="button"
-          role="tab"
-          id="entity-tab-carryover"
-          aria-selected={activeTab === "carryover"}
-          tabIndex={activeTab === "carryover" ? 0 : -1}
-          className="entity-tab"
-          data-active={activeTab === "carryover"}
-          data-has-open={carryoverCount > 0 ? "true" : undefined}
-          onClick={() => setActiveTab("carryover")}
-          title={tx(
-            "Offene Aufgaben aus vorherigen Tagen einblenden & übernehmen",
-            "Show & carry over open tasks from previous days",
-          )}
-        >
-          <ListChecks size={15} />
-          <span>{tx("Offen", "Open")}</span>
-          <span className="entity-tab-count">{carryoverCount}</span>
-        </button>
-      )}
-      {objectRelationTabs.map((relTab) => (
-        <button
-          key={relTab.key}
-          ref={(el) => {
-            tabRefs.current[relTab.key] = el;
-          }}
-          type="button"
-          role="tab"
-          id={`entity-tab-${relTab.key}`}
-          aria-selected={activeTab === relTab.key}
-          tabIndex={activeTab === relTab.key ? 0 : -1}
-          className="entity-tab"
-          data-active={activeTab === relTab.key}
-          onClick={() => setActiveTab(relTab.key)}
-          title={
-            relTab.direction === "out"
-              ? `${relTab.predicate.title} (${relTab.cardinalityLabel})`
-              : `${relTab.label} ← ${relTab.predicate.title} (${relTab.cardinalityLabel})`
-          }
-        >
-          <span>{relTab.icon}</span>
-          <span>{relTab.label}</span>
-          <span className="entity-tab-count">{relTab.items.length}</span>
         </button>
       ))}
-      {objectPropertyTabs.map(({ key: propKey, summary: propSum }) => (
-        <button
-          key={propKey}
-          ref={(el) => {
-            tabRefs.current[propKey] = el;
-          }}
-          type="button"
-          role="tab"
-          id={`entity-tab-${propKey}`}
-          aria-selected={activeTab === propKey}
-          tabIndex={activeTab === propKey ? 0 : -1}
-          className="entity-tab"
-          data-active={activeTab === propKey}
-          onClick={() => setActiveTab(propKey)}
-          title={tx(
-            `${propSum.predicate.title}-Verlauf & Schnelleingabe`,
-            `${propSum.predicate.title} history & quick entry`,
-          )}
-        >
-          <span>{propSum.predicate.icon}</span>
-          <span>{propSum.predicate.title}</span>
-          <span className="entity-tab-count">{propSum.totalCount}</span>
-        </button>
-      ))}
-      <button
-        ref={(el) => {
-          tabRefs.current.media = el;
-        }}
-        type="button"
-        role="tab"
-        id="entity-tab-media"
-        aria-selected={activeTab === "media"}
-        tabIndex={activeTab === "media" ? 0 : -1}
-        className="entity-tab"
-        data-active={activeTab === "media"}
-        onClick={() => setActiveTab("media")}
-      >
-        <ImageIcon size={15} />
-        <span>{tx("Bilder & Anhänge", "Media & Files")}</span>
-        <span className="entity-tab-count">{attachments.length}</span>
-      </button>
-      <button
-        ref={(el) => {
-          tabRefs.current.properties = el;
-        }}
-        type="button"
-        role="tab"
-        id="entity-tab-properties"
-        aria-selected={activeTab === "properties"}
-        tabIndex={activeTab === "properties" ? 0 : -1}
-        className="entity-tab"
-        data-active={activeTab === "properties"}
-        onClick={() => setActiveTab("properties")}
-      >
-        <SlidersHorizontal size={15} />
-        <span>{tx("Eigenschaften", "Properties")}</span>
-        <span className="entity-tab-count">{shownPropTotal}</span>
-      </button>
-      <button
-        ref={(el) => {
-          tabRefs.current.links = el;
-        }}
-        type="button"
-        role="tab"
-        id="entity-tab-links"
-        aria-selected={activeTab === "links"}
-        tabIndex={activeTab === "links" ? 0 : -1}
-        className="entity-tab"
-        data-active={activeTab === "links"}
-        onClick={() => setActiveTab("links")}
-      >
-        <Link2 size={15} />
-        <span>{tx("Verknüpfungen", "Links")}</span>
-        <span className="entity-tab-count">{totalLinksCount}</span>
-      </button>
-      {journalDayKey && (
-        <button
-          ref={(el) => {
-            tabRefs.current.daylog = el;
-          }}
-          type="button"
-          role="tab"
-          id="entity-tab-daylog"
-          aria-selected={activeTab === "daylog"}
-          tabIndex={activeTab === "daylog" ? 0 : -1}
-          className="entity-tab"
-          data-active={activeTab === "daylog"}
-          onClick={() => setActiveTab("daylog")}
-        >
-          <CalendarClock size={15} />
-          <span>{tx("Protokolliert", "Logged")}</span>
-          <span className="entity-tab-count">{dayFacts.length}</span>
-        </button>
-      )}
-      {!isCompactJournal && journalTabConfigControl}
+      {journalTabConfigControl}
     </div>
   );
 
