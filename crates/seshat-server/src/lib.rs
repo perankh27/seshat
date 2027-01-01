@@ -473,6 +473,14 @@ pub fn build_router(state: ServerState) -> Router {
             post(web_import_email_handler),
         )
         .route(
+            "/api/v1/web/import/history/preview",
+            post(web_preview_history_import_handler),
+        )
+        .route(
+            "/api/v1/web/import/history",
+            post(web_import_history_handler),
+        )
+        .route(
             "/api/v1/web/day/{day_key}/entities",
             get(web_day_related_entities_handler),
         );
@@ -3103,6 +3111,52 @@ async fn web_import_email_handler(
     match res {
         Ok(import_res) => {
             if !import_res.skipped_duplicate {
+                if let Err(e) = state.flush_web_ops_to_store() {
+                    return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+                }
+            }
+            (StatusCode::OK, Json(import_res)).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_preview_history_import_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<archive::HistoryPreviewRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match archive::preview_browser_history(&view, &req) {
+        Ok(pv) => (StatusCode::OK, Json(pv)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_import_history_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<archive::HistoryImportRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let res = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        archive::import_browser_history_to_seshat(&view, &req)
+    };
+    match res {
+        Ok(import_res) => {
+            if import_res.imported_count > 0 {
                 if let Err(e) = state.flush_web_ops_to_store() {
                     return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
                 }

@@ -11,8 +11,24 @@ const siteWarn = document.getElementById("siteWarn");
 const tokenWarn = document.getElementById("tokenWarn");
 const modeClipBtn = document.getElementById("modeClipBtn");
 const modeOrderBtn = document.getElementById("modeOrderBtn");
+const modeHistoryBtn = document.getElementById("modeHistoryBtn");
 const clipPane = document.getElementById("clipPane");
 const orderPane = document.getElementById("orderPane");
+const historyPane = document.getElementById("historyPane");
+const historyPermCard = document.getElementById("historyPermCard");
+const grantHistoryPermBtn = document.getElementById("grantHistoryPermBtn");
+const historyControls = document.getElementById("historyControls");
+const historyRangeSelect = document.getElementById("historyRangeSelect");
+const historyQueryInput = document.getElementById("historyQueryInput");
+const historyStripTrackingCheck = document.getElementById("historyStripTrackingCheck");
+const historyLoadBtn = document.getElementById("historyLoadBtn");
+const historySelectBar = document.getElementById("historySelectBar");
+const historyCountLabel = document.getElementById("historyCountLabel");
+const historySelectAllBtn = document.getElementById("historySelectAllBtn");
+const historySelectNoneBtn = document.getElementById("historySelectNoneBtn");
+const historyList = document.getElementById("historyList");
+const historyImportModeSelect = document.getElementById("historyImportModeSelect");
+const historyImportBtn = document.getElementById("historyImportBtn");
 const clipTitleInput = document.getElementById("clipTitleInput");
 const clipTypeSelect = document.getElementById("clipTypeSelect");
 const clipScopeSelect = document.getElementById("clipScopeSelect");
@@ -40,21 +56,32 @@ const saveSettingsBtn = document.getElementById("saveSettingsBtn");
 
 let activeTab = null;
 let extractedPreview = null;
+let historyItems = [];
+const historySelected = new Set();
 
 function setMode(mode) {
   const isClip = mode === "clip";
+  const isOrder = mode === "order";
+  const isHistory = mode === "history";
   modeClipBtn.dataset.active = isClip ? "true" : "false";
   modeClipBtn.setAttribute("aria-selected", String(isClip));
-  modeOrderBtn.dataset.active = !isClip ? "true" : "false";
-  modeOrderBtn.setAttribute("aria-selected", String(!isClip));
+  modeOrderBtn.dataset.active = isOrder ? "true" : "false";
+  modeOrderBtn.setAttribute("aria-selected", String(isOrder));
+  modeHistoryBtn.dataset.active = isHistory ? "true" : "false";
+  modeHistoryBtn.setAttribute("aria-selected", String(isHistory));
   clipPane.hidden = !isClip;
-  orderPane.hidden = isClip;
+  orderPane.hidden = !isOrder;
+  historyPane.hidden = !isHistory;
   resultCard.hidden = true;
   setStatus("");
+  if (isHistory) {
+    refreshHistoryTabState();
+  }
 }
 
 modeClipBtn.addEventListener("click", () => setMode("clip"));
 modeOrderBtn.addEventListener("click", () => setMode("order"));
+modeHistoryBtn.addEventListener("click", () => setMode("history"));
 
 async function getConfig() {
   const stored = await chrome.storage.local.get([
@@ -839,5 +866,339 @@ testConnBtn.addEventListener("click", async () => {
     testConnBtn.disabled = false;
   }
 });
+
+async function hasHistoryPermission() {
+  return chrome.permissions.contains({ permissions: ["history"] });
+}
+
+async function refreshHistoryTabState() {
+  const granted = await hasHistoryPermission();
+  historyPermCard.hidden = granted;
+  historyControls.hidden = !granted;
+  if (granted && historyItems.length === 0) {
+    await loadBrowserHistory();
+  }
+}
+
+function getHistoryStartTimeMs(range) {
+  const now = Date.now();
+  switch (range) {
+    case "today": {
+      const d = new Date();
+      d.setHours(0, 0, 0, 0);
+      return d.getTime();
+    }
+    case "24h":
+      return now - 24 * 60 * 60 * 1000;
+    case "30d":
+      return now - 30 * 24 * 60 * 60 * 1000;
+    case "90d":
+      return now - 90 * 24 * 60 * 60 * 1000;
+    case "7d":
+    default:
+      return now - 7 * 24 * 60 * 60 * 1000;
+  }
+}
+
+function updateHistoryImportButton() {
+  const n = historySelected.size;
+  historyImportBtn.disabled = n === 0;
+  historyImportBtn.textContent = `🕒 Ausgewählte importieren (${n})`;
+}
+
+function renderHistoryList() {
+  historyList.textContent = "";
+  if (historyItems.length === 0) {
+    historyList.hidden = true;
+    historySelectBar.hidden = true;
+    updateHistoryImportButton();
+    return;
+  }
+  const dupCount = historyItems.filter((it) => it.duplicate).length;
+  historyCountLabel.textContent =
+    dupCount > 0
+      ? `${historyItems.length} Einträge (${dupCount} bereits in Seshat)`
+      : `${historyItems.length} Einträge`;
+  historySelectBar.hidden = false;
+  historyList.hidden = false;
+
+  for (const item of historyItems) {
+    const li = document.createElement("li");
+    const label = document.createElement("label");
+    label.className = item.duplicate ? "history-item is-dup" : "history-item";
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = historySelected.has(item.normalizedUrl);
+    cb.addEventListener("change", () => {
+      if (cb.checked) {
+        historySelected.add(item.normalizedUrl);
+      } else {
+        historySelected.delete(item.normalizedUrl);
+      }
+      updateHistoryImportButton();
+    });
+
+    const body = document.createElement("div");
+    body.className = "history-item-body";
+
+    const title = document.createElement("div");
+    title.className = "history-item-title";
+    title.textContent = item.title || item.host || item.normalizedUrl;
+    title.title = item.normalizedUrl;
+
+    const meta = document.createElement("div");
+    meta.className = "history-item-meta";
+    const metaText = document.createElement("span");
+    metaText.textContent = `${item.dayKey} ${item.timeLabel} · ${item.host || ""}`;
+    meta.appendChild(metaText);
+    if (item.duplicate) {
+      const badge = document.createElement("span");
+      badge.className = "history-dup-badge";
+      badge.textContent = "Duplikat";
+      meta.appendChild(badge);
+    }
+
+    body.appendChild(title);
+    body.appendChild(meta);
+    label.appendChild(cb);
+    label.appendChild(body);
+    li.appendChild(label);
+    historyList.appendChild(li);
+  }
+  updateHistoryImportButton();
+}
+
+async function loadBrowserHistory() {
+  const cfg = await getConfig();
+  if (!cfg.syncToken) {
+    tokenWarn.classList.add("show");
+    setStatus("Bitte zuerst das Seshat Sync-Token hinterlegen.", "err");
+    return;
+  }
+  historyLoadBtn.disabled = true;
+  setStatus("Lade Browser-Verlauf …", "busy");
+  try {
+    const startTime = getHistoryStartTimeMs(historyRangeSelect.value);
+    const text = historyQueryInput.value.trim();
+    const rawItems = await chrome.history.search({
+      text,
+      startTime,
+      maxResults: 150,
+    });
+
+    let seshatHost = "";
+    try {
+      seshatHost = new URL(cfg.serverUrl).host.toLowerCase();
+    } catch {
+      seshatHost = "";
+    }
+
+    const filtered = rawItems
+      .filter((it) => {
+        if (!it.url || !(it.url.startsWith("https://") || it.url.startsWith("http://"))) {
+          return false;
+        }
+        try {
+          const u = new URL(it.url);
+          if (seshatHost && u.host.toLowerCase() === seshatHost) return false;
+        } catch {
+          return false;
+        }
+        return true;
+      })
+      .map((it) => ({
+        url: it.url,
+        title: it.title || "",
+        lastVisitTimeMs: typeof it.lastVisitTime === "number" ? it.lastVisitTime : null,
+        visitCount: typeof it.visitCount === "number" ? it.visitCount : 1,
+      }));
+
+    if (filtered.length === 0) {
+      historyItems = [];
+      historySelected.clear();
+      renderHistoryList();
+      setStatus("Keine passenden Verlaufs-Einträge gefunden.", "ok");
+      return;
+    }
+
+    await ensureHostPermission(cfg.serverUrl);
+    const resp = await fetchWithTimeout(
+      `${cfg.serverUrl}/api/v1/web/import/history/preview`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cfg.syncToken}`,
+        },
+        body: JSON.stringify({
+          items: filtered,
+          stripTracking: historyStripTrackingCheck.checked,
+        }),
+      },
+      20000
+    );
+    if (!resp.ok) {
+      const msg = await resp.text();
+      throw new Error(`HTTP ${resp.status}: ${msg || "Vorschau fehlgeschlagen"}`);
+    }
+    const preview = await resp.json();
+    const visitByUrl = new Map(filtered.map((f) => [f.url, f.lastVisitTimeMs]));
+    historyItems = (Array.isArray(preview.items) ? preview.items : []).map((it) => ({
+      ...it,
+      lastVisitTimeMs: visitByUrl.get(it.url) ?? null,
+    }));
+    historySelected.clear();
+    renderHistoryList();
+    setStatus(`${historyItems.length} Einträge geladen — wähle die gewünschten aus.`, "ok");
+  } catch (err) {
+    setStatus(`Fehler: ${err.message}`, "err");
+  } finally {
+    historyLoadBtn.disabled = false;
+  }
+}
+
+async function importSelectedHistory() {
+  const cfg = await getConfig();
+  if (!cfg.syncToken) {
+    tokenWarn.classList.add("show");
+    return;
+  }
+  const chosen = historyItems.filter((it) => historySelected.has(it.normalizedUrl));
+  if (chosen.length === 0) return;
+
+  const mode = historyImportModeSelect.value;
+  historyImportBtn.disabled = true;
+  historyLoadBtn.disabled = true;
+  resultCard.hidden = true;
+
+  try {
+    await ensureHostPermission(cfg.serverUrl);
+    if (mode === "fullclip") {
+      let okCount = 0;
+      let errCount = 0;
+      let lastEntity = null;
+      for (let i = 0; i < chosen.length; i++) {
+        const it = chosen[i];
+        setStatus(`Clippe ${i + 1}/${chosen.length}: ${it.host} …`, "busy");
+        try {
+          const r = await fetchWithTimeout(
+            `${cfg.serverUrl}/api/v1/web/clip-page`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${cfg.syncToken}`,
+              },
+              body: JSON.stringify({
+                url: it.normalizedUrl,
+                title: it.title || undefined,
+                typeName: "Webclip",
+                downloadImages: false,
+              }),
+            },
+            30000
+          );
+          if (!r.ok) {
+            errCount += 1;
+          } else {
+            const data = await r.json();
+            okCount += 1;
+            lastEntity = data;
+          }
+        } catch {
+          errCount += 1;
+        }
+      }
+      setStatus(
+        errCount > 0
+          ? `${okCount} Webclips gespeichert, ${errCount} fehlgeschlagen.`
+          : `${okCount} Webclips gespeichert ✓`,
+        errCount > 0 ? "err" : "ok"
+      );
+      if (lastEntity && lastEntity.entityId) {
+        resultCard.hidden = false;
+        resultBadge.textContent = "Importiert";
+        resultTitle.textContent = lastEntity.title || `${okCount} Webclips`;
+        resultMeta.textContent = `${okCount} URLs als Webclip importiert`;
+        openEntityLink.href = entityUrl(cfg.serverUrl, lastEntity.entityId);
+      }
+    } else {
+      setStatus(`Importiere ${chosen.length} Einträge …`, "busy");
+      const resp = await fetchWithTimeout(
+        `${cfg.serverUrl}/api/v1/web/import/history`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cfg.syncToken}`,
+          },
+          body: JSON.stringify({
+            items: chosen.map((it) => ({
+              url: it.url,
+              title: it.title,
+              lastVisitTimeMs: it.lastVisitTimeMs ?? null,
+              visitCount: it.visitCount,
+            })),
+            mode,
+            stripTracking: historyStripTrackingCheck.checked,
+          }),
+        },
+        30000
+      );
+      if (!resp.ok) {
+        const msg = await resp.text();
+        throw new Error(`HTTP ${resp.status}: ${msg || "Import fehlgeschlagen"}`);
+      }
+      const res = await resp.json();
+      setStatus(
+        `${res.importedCount} importiert, ${res.skippedCount} übersprungen (Duplikate) ✓`,
+        "ok"
+      );
+      if (res.primaryEntityId) {
+        resultCard.hidden = false;
+        resultBadge.textContent = mode === "journal" ? "Journal aktualisiert" : "Importiert";
+        resultTitle.textContent = res.primaryEntityTitle || "Browser-Verlauf";
+        resultMeta.textContent = `${res.importedCount} neu · ${res.skippedCount} übersprungen`;
+        openEntityLink.href = entityUrl(cfg.serverUrl, res.primaryEntityId);
+      }
+    }
+    historySelected.clear();
+    await loadBrowserHistory();
+  } catch (err) {
+    setStatus(`Fehler: ${err.message}`, "err");
+  } finally {
+    historyLoadBtn.disabled = false;
+    updateHistoryImportButton();
+  }
+}
+
+grantHistoryPermBtn.addEventListener("click", async () => {
+  const granted = await chrome.permissions.request({ permissions: ["history"] });
+  if (granted) {
+    await refreshHistoryTabState();
+  } else {
+    setStatus("Verlauf-Zugriff wurde nicht erlaubt.", "err");
+  }
+});
+
+historyLoadBtn.addEventListener("click", loadBrowserHistory);
+historyRangeSelect.addEventListener("change", loadBrowserHistory);
+historyQueryInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") loadBrowserHistory();
+});
+historySelectAllBtn.addEventListener("click", () => {
+  for (const it of historyItems) {
+    if (!it.duplicate) {
+      historySelected.add(it.normalizedUrl);
+    }
+  }
+  renderHistoryList();
+});
+historySelectNoneBtn.addEventListener("click", () => {
+  historySelected.clear();
+  renderHistoryList();
+});
+historyImportBtn.addEventListener("click", importSelectedHistory);
 
 init();

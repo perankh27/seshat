@@ -24,10 +24,13 @@
 
     <div class="mode-tabs" role="tablist" aria-label="Modus">
       <button type="button" class="mode-tab" id="modeClipBtn" role="tab" aria-selected="true" data-active="true">
-        🌐 Webseite clippen
+        🌐 Clippen
       </button>
       <button type="button" class="mode-tab" id="modeOrderBtn" role="tab" aria-selected="false" data-active="false">
         🛒 eBay / Etsy
+      </button>
+      <button type="button" class="mode-tab" id="modeHistoryBtn" role="tab" aria-selected="false" data-active="false">
+        🕒 Verlauf
       </button>
     </div>
 
@@ -80,6 +83,63 @@
       <button type="button" class="btn-primary" id="archiveBtn">
         🛒 Bestellung in Seshat archivieren
       </button>
+    </section>
+
+    <!-- Selective Browser History Import Mode -->
+    <section id="historyPane" class="mode-pane" hidden>
+      <div id="historyPermCard" class="site-card" hidden>
+        <div class="site-row">
+          <span>Für den selektiven Verlauf-Import wird die optionale Browser-Berechtigung <strong>history</strong> benötigt.</span>
+        </div>
+        <button type="button" class="btn-primary btn-sm" id="grantHistoryPermBtn" style="margin-top:8px;">
+          Verlauf-Zugriff erlauben
+        </button>
+      </div>
+
+      <div id="historyControls" hidden>
+        <div class="clip-row">
+          <div class="field clip-row-grow">
+            <label for="historyRangeSelect">Zeitraum</label>
+            <select id="historyRangeSelect">
+              <option value="today">Heute</option>
+              <option value="24h">Letzte 24 h</option>
+              <option value="7d" selected>Letzte 7 Tage</option>
+              <option value="30d">Letzte 30 Tage</option>
+              <option value="90d">Letzte 90 Tage</option>
+            </select>
+          </div>
+          <div class="field clip-row-grow" style="flex:1.4;">
+            <label for="historyQueryInput">Suche / Domain</label>
+            <input type="text" id="historyQueryInput" placeholder="z. B. github.com">
+          </div>
+        </div>
+        <div class="history-toolbar">
+          <label class="check-row">
+            <input type="checkbox" id="historyStripTrackingCheck" checked>
+            <span>Tracking-Parameter entfernen</span>
+          </label>
+          <button type="button" class="btn-secondary btn-sm" id="historyLoadBtn">Laden</button>
+        </div>
+        <div class="history-select-bar" id="historySelectBar" hidden>
+          <span id="historyCountLabel" class="history-count">0 Einträge</span>
+          <div class="history-select-actions">
+            <button type="button" class="link-btn" id="historySelectAllBtn">Alle neuen</button>
+            <button type="button" class="link-btn" id="historySelectNoneBtn">Keine</button>
+          </div>
+        </div>
+        <ul class="history-list" id="historyList" hidden></ul>
+        <div class="field">
+          <label for="historyImportModeSelect">Import-Ziel</label>
+          <select id="historyImportModeSelect">
+            <option value="journal">Tages-Journal (Links nach Datum)</option>
+            <option value="webclip">Eigene Webclip-Objekte (Link + Metadaten)</option>
+            <option value="fullclip">Vollständige Webclips (mit Seiteninhalt)</option>
+          </select>
+        </div>
+        <button type="button" class="btn-primary" id="historyImportBtn" disabled>
+          🕒 Ausgewählte importieren (0)
+        </button>
+      </div>
     </section>
 
     <div class="status" id="status" role="status" aria-live="polite"></div>

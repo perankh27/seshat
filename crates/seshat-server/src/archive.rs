@@ -2768,6 +2768,614 @@ fn collect_html_inlines_into(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Selective Browser History Import
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserHistoryEntry {
+    pub url: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub last_visit_time_ms: Option<f64>,
+    #[serde(default)]
+    pub visit_count: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPreviewRequest {
+    #[serde(default)]
+    pub items: Vec<BrowserHistoryEntry>,
+    #[serde(default = "default_true")]
+    pub strip_tracking: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPreviewItem {
+    pub url: String,
+    pub normalized_url: String,
+    pub title: String,
+    pub host: String,
+    pub day_key: String,
+    pub time_label: String,
+    pub visit_count: u32,
+    pub duplicate: bool,
+    pub existing_entity_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPreviewResponse {
+    pub items: Vec<HistoryPreviewItem>,
+    pub total: usize,
+    pub duplicate_count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryImportRequest {
+    #[serde(default)]
+    pub items: Vec<BrowserHistoryEntry>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub type_name: Option<String>,
+    #[serde(default = "default_true")]
+    pub strip_tracking: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryImportResultItem {
+    pub url: String,
+    pub title: String,
+    pub entity_id: String,
+    pub entity_title: String,
+    pub skipped_duplicate: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryImportResponse {
+    pub imported_count: usize,
+    pub skipped_count: usize,
+    pub journal_days_updated: Vec<String>,
+    pub items: Vec<HistoryImportResultItem>,
+    pub primary_entity_id: Option<String>,
+    pub primary_entity_title: Option<String>,
+}
+
+fn is_tracking_query_param(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    k.starts_with("utm_")
+        || matches!(
+            k.as_str(),
+            "fbclid"
+                | "gclid"
+                | "dclid"
+                | "msclkid"
+                | "mc_cid"
+                | "mc_eid"
+                | "igshid"
+                | "si"
+                | "ref_src"
+                | "ref_url"
+                | "spm"
+                | "_ga"
+                | "_gl"
+        )
+}
+
+pub fn normalize_history_url(raw: &str, strip_tracking: bool) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parsed = reqwest::Url::parse(trimmed).ok()?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        _ => return None,
+    }
+    if strip_tracking {
+        let kept: Vec<(String, String)> = parsed
+            .query_pairs()
+            .filter(|(k, _)| !is_tracking_query_param(k))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        if kept.is_empty() {
+            parsed.set_query(None);
+        } else {
+            let mut qp = parsed.query_pairs_mut();
+            qp.clear();
+            for (k, v) in kept {
+                qp.append_pair(&k, &v);
+            }
+            drop(qp);
+        }
+        parsed.set_fragment(None);
+    }
+    let out = parsed.to_string();
+    if let Some(ai_canon) = canonicalize_ai_chat_url(&out) {
+        return Some(ai_canon);
+    }
+    Some(out)
+}
+
+fn visit_local_date_and_time(ms: Option<f64>) -> (chrono::NaiveDate, String) {
+    let dt_utc = ms
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .and_then(|v| chrono::DateTime::from_timestamp_millis(v as i64))
+        .unwrap_or_else(chrono::Utc::now);
+    let local = dt_utc.with_timezone(&chrono::Local);
+    (local.date_naive(), local.format("%H:%M").to_string())
+}
+
+fn is_ai_chat_url(url: &str) -> bool {
+    canonicalize_ai_chat_url(url).is_some()
+}
+
+fn find_url_predicate_id(db: &SeshatDb) -> Option<String> {
+    let preds = db.list_predicates().ok()?;
+    preds
+        .into_iter()
+        .find(|p| {
+            let slug = p.slug.to_ascii_lowercase();
+            let title = p.title.to_ascii_lowercase();
+            slug == "url" || slug == "link" || title == "url" || title == "link"
+        })
+        .map(|p| p.id)
+}
+
+fn collect_urls_in_doc_json(doc: &JsonValue, out: &mut HashSet<String>) {
+    match doc {
+        JsonValue::Object(map) => {
+            if let Some(marks) = map.get("marks").and_then(|m| m.as_array()) {
+                for mark in marks {
+                    if mark.get("type").and_then(|t| t.as_str()) == Some("link") {
+                        if let Some(href) = mark
+                            .get("attrs")
+                            .and_then(|a| a.get("href"))
+                            .and_then(|h| h.as_str())
+                        {
+                            out.insert(href.to_string());
+                            if let Some(norm) = normalize_history_url(href, true) {
+                                out.insert(norm);
+                            }
+                        }
+                    }
+                }
+            }
+            for v in map.values() {
+                collect_urls_in_doc_json(v, out);
+            }
+        }
+        JsonValue::Array(arr) => {
+            for v in arr {
+                collect_urls_in_doc_json(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn preview_browser_history(
+    db: &SeshatDb,
+    req: &HistoryPreviewRequest,
+) -> Result<HistoryPreviewResponse, String> {
+    let pred_url_id = find_url_predicate_id(db);
+    let mut url_to_entity: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    if let Some(pid) = pred_url_id.as_deref() {
+        if let Ok(rows) = db.list_active_url_facts(pid) {
+            for (entity_id, stored_url) in rows {
+                url_to_entity
+                    .entry(stored_url.clone())
+                    .or_insert_with(|| entity_id.clone());
+                if let Some(norm) = normalize_history_url(&stored_url, true) {
+                    url_to_entity.entry(norm).or_insert_with(|| entity_id.clone());
+                }
+            }
+        }
+    }
+
+    let mut seen_in_batch = HashSet::new();
+    let mut items = Vec::new();
+    let mut duplicate_count = 0usize;
+
+    for raw in &req.items {
+        let Some(norm_url) = normalize_history_url(&raw.url, req.strip_tracking) else {
+            continue;
+        };
+        if !seen_in_batch.insert(norm_url.clone()) {
+            continue;
+        }
+        let (date, time_label) = visit_local_date_and_time(raw.last_visit_time_ms);
+        let day_key = date.format("%Y-%m-%d").to_string();
+        let host = extract_host_from_url(&norm_url).unwrap_or_default();
+        let title = raw
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if !host.is_empty() {
+                    host.clone()
+                } else {
+                    norm_url.clone()
+                }
+            });
+
+        let existing_entity_id = url_to_entity
+            .get(&norm_url)
+            .or_else(|| url_to_entity.get(raw.url.trim()))
+            .cloned();
+        let duplicate = existing_entity_id.is_some();
+        if duplicate {
+            duplicate_count += 1;
+        }
+
+        items.push(HistoryPreviewItem {
+            url: raw.url.trim().to_string(),
+            normalized_url: norm_url,
+            title,
+            host,
+            day_key,
+            time_label,
+            visit_count: raw.visit_count.unwrap_or(1),
+            duplicate,
+            existing_entity_id,
+        });
+    }
+
+    let total = items.len();
+    Ok(HistoryPreviewResponse {
+        items,
+        total,
+        duplicate_count,
+    })
+}
+
+fn append_history_items_to_journal_doc(
+    doc: &JsonValue,
+    entries: &[(String, String, String)], // (time_label, title, url)
+) -> (JsonValue, usize, usize) {
+    let mut blocks = doc
+        .get("content")
+        .and_then(|c| c.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut existing_urls = HashSet::new();
+    collect_urls_in_doc_json(doc, &mut existing_urls);
+
+    let mut new_list_items = Vec::new();
+    let mut skipped = 0usize;
+    for (time_label, title, url) in entries {
+        let norm = normalize_history_url(url, true).unwrap_or_else(|| url.clone());
+        if existing_urls.contains(url) || existing_urls.contains(&norm) {
+            skipped += 1;
+            continue;
+        }
+        existing_urls.insert(url.clone());
+        existing_urls.insert(norm);
+        new_list_items.push(json!({
+            "type": "listItem",
+            "content": [{
+                "type": "paragraph",
+                "content": [
+                    { "type": "text", "text": format!("{time_label} · ") },
+                    {
+                        "type": "text",
+                        "text": title,
+                        "marks": [{
+                            "type": "link",
+                            "attrs": {
+                                "href": url,
+                                "target": "_blank",
+                                "rel": "noopener noreferrer"
+                            }
+                        }]
+                    }
+                ]
+            }]
+        }));
+    }
+
+    let added = new_list_items.len();
+    if added == 0 {
+        return (doc.clone(), 0, skipped);
+    }
+
+    // Trim trailing empty paragraph before appending section if desired
+    while blocks.last().map(is_empty_paragraph).unwrap_or(false) {
+        blocks.pop();
+    }
+
+    // Find an existing "## Browser-Verlauf" heading
+    let heading_idx = blocks.iter().position(|b| {
+        b.get("type").and_then(|t| t.as_str()) == Some("heading")
+            && seshat_core::util::extract_doc_text(b)
+                .trim()
+                .eq_ignore_ascii_case("browser-verlauf")
+    });
+
+    if let Some(h_idx) = heading_idx {
+        // Insert into immediately following bulletList if present, else insert bulletList right after heading
+        let next_idx = h_idx + 1;
+        if let Some(next_block) = blocks.get_mut(next_idx) {
+            if next_block.get("type").and_then(|t| t.as_str()) == Some("bulletList") {
+                if let Some(arr) = next_block.get_mut("content").and_then(|c| c.as_array_mut()) {
+                    arr.extend(new_list_items);
+                }
+            } else {
+                blocks.insert(
+                    next_idx,
+                    json!({ "type": "bulletList", "content": new_list_items }),
+                );
+            }
+        } else {
+            blocks.push(json!({ "type": "bulletList", "content": new_list_items }));
+        }
+    } else {
+        blocks.push(json!({
+            "type": "heading",
+            "attrs": { "level": 2 },
+            "content": [{ "type": "text", "text": "Browser-Verlauf" }]
+        }));
+        blocks.push(json!({ "type": "bulletList", "content": new_list_items }));
+    }
+
+    blocks.push(json!({ "type": "paragraph" }));
+
+    (
+        json!({
+            "type": "doc",
+            "content": blocks
+        }),
+        added,
+        skipped,
+    )
+}
+
+pub fn import_browser_history_to_seshat(
+    db: &SeshatDb,
+    req: &HistoryImportRequest,
+) -> Result<HistoryImportResponse, String> {
+    let mode = req
+        .mode
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "journal".to_string());
+
+    let mut seen_urls = HashSet::new();
+    let mut cleaned: Vec<(chrono::NaiveDate, String, String, String)> = Vec::new();
+    for raw in &req.items {
+        let Some(norm_url) = normalize_history_url(&raw.url, req.strip_tracking) else {
+            continue;
+        };
+        if !seen_urls.insert(norm_url.clone()) {
+            continue;
+        }
+        let (date, time_label) = visit_local_date_and_time(raw.last_visit_time_ms);
+        let host = extract_host_from_url(&norm_url).unwrap_or_default();
+        let title = raw
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if !host.is_empty() {
+                    host
+                } else {
+                    norm_url.clone()
+                }
+            });
+        cleaned.push((date, time_label, title, norm_url));
+    }
+
+    let mut imported_count = 0usize;
+    let mut skipped_count = 0usize;
+    let mut journal_days_updated = Vec::new();
+    let mut items = Vec::new();
+    let mut primary_entity_id: Option<String> = None;
+    let mut primary_entity_title: Option<String> = None;
+
+    if mode == "webclip" {
+        let requested_type = req
+            .type_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        for (date, time_label, title, norm_url) in cleaned {
+            let target_type = match requested_type {
+                Some(t) if !t.eq_ignore_ascii_case("webclip") => t,
+                _ if is_ai_chat_url(&norm_url) => "KI-Chat",
+                _ => "Webclip",
+            };
+            let (type_id, _type_title, type_icon) = find_or_create_clip_type(db, target_type)?;
+            let pred_url =
+                find_or_create_pred(db, &["url", "link"], "URL", "🔗", ValueType::Text, None, &type_id)?;
+            if let Some(existing_id) = find_existing_entity_by_url(db, &pred_url.id, &norm_url)? {
+                let existing = db.get_entity(&existing_id).map_err(|e| e.to_string())?;
+                skipped_count += 1;
+                if primary_entity_id.is_none() {
+                    primary_entity_id = Some(existing.id.clone());
+                    primary_entity_title = Some(existing.title.clone());
+                }
+                items.push(HistoryImportResultItem {
+                    url: norm_url,
+                    title,
+                    entity_id: existing.id,
+                    entity_title: existing.title,
+                    skipped_duplicate: true,
+                });
+                continue;
+            }
+
+            let pred_source = find_or_create_pred(
+                db,
+                &["quelle", "source", "website"],
+                "Quelle",
+                "🌐",
+                ValueType::Text,
+                None,
+                &type_id,
+            )?;
+            let host = extract_host_from_url(&norm_url).unwrap_or_default();
+            let visit_str = format!("{} {time_label}", date.format("%Y-%m-%d"));
+            let doc = json!({
+                "type": "doc",
+                "content": [
+                    {
+                        "type": "paragraph",
+                        "content": [
+                            { "type": "text", "text": "🔗 " },
+                            {
+                                "type": "text",
+                                "text": norm_url,
+                                "marks": [{
+                                    "type": "link",
+                                    "attrs": {
+                                        "href": norm_url,
+                                        "target": "_blank",
+                                        "rel": "noopener noreferrer"
+                                    }
+                                }]
+                            }
+                        ]
+                    },
+                    {
+                        "type": "paragraph",
+                        "content": [
+                            { "type": "text", "text": format!("Aus Browser-Verlauf importiert am {visit_str}") }
+                        ]
+                    },
+                    { "type": "paragraph" }
+                ]
+            });
+
+            let created = db
+                .create_entity(CreateEntityInput {
+                    kind: EntityKind::Object,
+                    title: title.clone(),
+                    icon: Some(type_icon),
+                    color: None,
+                    type_ids: Some(vec![type_id]),
+                    doc_json: Some(doc),
+                })
+                .map_err(|e| e.to_string())?;
+
+            let observed_at = date
+                .and_hms_opt(12, 0, 0)
+                .map(|dt| dt.and_utc().to_rfc3339());
+            let _ = db.record_fact(RecordFactInput {
+                subject_id: created.id.clone(),
+                predicate_id: pred_url.id,
+                value_number: None,
+                value_text: Some(norm_url.clone()),
+                value_bool: None,
+                value_entity_id: None,
+                observed_at: observed_at.clone(),
+                note: None,
+                meta_json: Some(json!({ "source": "browser-history" })),
+                supersedes_fact_id: None,
+            });
+            if !host.is_empty() {
+                let _ = db.record_fact(RecordFactInput {
+                    subject_id: created.id.clone(),
+                    predicate_id: pred_source.id,
+                    value_number: None,
+                    value_text: Some(host),
+                    value_bool: None,
+                    value_entity_id: None,
+                    observed_at,
+                    note: None,
+                    meta_json: Some(json!({ "source": "browser-history" })),
+                    supersedes_fact_id: None,
+                });
+            }
+
+            imported_count += 1;
+            if primary_entity_id.is_none() {
+                primary_entity_id = Some(created.id.clone());
+                primary_entity_title = Some(created.title.clone());
+            }
+            items.push(HistoryImportResultItem {
+                url: norm_url,
+                title,
+                entity_id: created.id,
+                entity_title: created.title,
+                skipped_duplicate: false,
+            });
+        }
+    } else {
+        // Default: group by visit day and append under "## Browser-Verlauf" in daily journal
+        let mut by_day: std::collections::BTreeMap<
+            chrono::NaiveDate,
+            Vec<(String, String, String)>,
+        > = std::collections::BTreeMap::new();
+        for (date, time_label, title, norm_url) in cleaned {
+            by_day
+                .entry(date)
+                .or_default()
+                .push((time_label, title, norm_url));
+        }
+
+        for (date, mut entries) in by_day {
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let day_key = date.format("%Y-%m-%d").to_string();
+            let journal = db
+                .ensure_daily_journal_entity(&day_key, date)
+                .map_err(|e| e.to_string())?;
+            let (updated_doc, added, skipped) =
+                append_history_items_to_journal_doc(&journal.doc_json, &entries);
+            skipped_count += skipped;
+            if added > 0 {
+                db.update_entity(UpdateEntityInput {
+                    id: journal.id.clone(),
+                    title: None,
+                    icon: None,
+                    color: None,
+                    doc_json: Some(updated_doc),
+                    archived: None,
+                })
+                .map_err(|e| e.to_string())?;
+                imported_count += added;
+                journal_days_updated.push(day_key.clone());
+            }
+            if primary_entity_id.is_none() {
+                primary_entity_id = Some(journal.id.clone());
+                primary_entity_title = Some(journal.title.clone());
+            }
+            for (_time, title, url) in entries {
+                items.push(HistoryImportResultItem {
+                    url,
+                    title,
+                    entity_id: journal.id.clone(),
+                    entity_title: journal.title.clone(),
+                    skipped_duplicate: added == 0,
+                });
+            }
+        }
+    }
+
+    Ok(HistoryImportResponse {
+        imported_count,
+        skipped_count,
+        journal_days_updated,
+        items,
+        primary_entity_id,
+        primary_entity_title,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3179,5 +3787,54 @@ mod tests {
         assert!(plain.contains("Frage Nummer 82 zur langen Unterhaltung"));
         assert!(plain.contains("Antwort Nummer 82 Absatz drei"));
         assert_eq!(plain.matches("Frage Nummer 80 zur langen Unterhaltung").count(), 1);
+    }
+
+    #[test]
+    fn browser_history_normalizes_tracking_params_and_deduplicates_journal() {
+        let cleaned = normalize_history_url(
+            "https://example.com/article?id=42&utm_source=newsletter&fbclid=abc#section",
+            true,
+        )
+        .unwrap();
+        assert_eq!(cleaned, "https://example.com/article?id=42");
+
+        let db = SeshatDb::open_in_memory().unwrap();
+        let req = HistoryImportRequest {
+            items: vec![
+                BrowserHistoryEntry {
+                    url: "https://example.com/article?id=42&utm_source=x".into(),
+                    title: Some("Test Artikel".into()),
+                    last_visit_time_ms: Some(1_767_225_600_000.0), // 2026-01-01
+                    visit_count: Some(2),
+                },
+                BrowserHistoryEntry {
+                    url: "chrome://settings".into(),
+                    title: Some("Settings".into()),
+                    last_visit_time_ms: Some(1_767_225_600_000.0),
+                    visit_count: Some(1),
+                },
+            ],
+            mode: Some("journal".into()),
+            type_name: None,
+            strip_tracking: true,
+        };
+        let r1 = import_browser_history_to_seshat(&db, &req).unwrap();
+        assert_eq!(r1.imported_count, 1);
+        assert_eq!(r1.skipped_count, 0);
+
+        let pv = preview_browser_history(
+            &db,
+            &HistoryPreviewRequest {
+                items: req.items.clone(),
+                strip_tracking: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(pv.total, 1);
+
+        // Second journal import must skip duplicate link
+        let r2 = import_browser_history_to_seshat(&db, &req).unwrap();
+        assert_eq!(r2.imported_count, 0);
+        assert_eq!(r2.skipped_count, 1);
     }
 }

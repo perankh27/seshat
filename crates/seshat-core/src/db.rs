@@ -5225,7 +5225,7 @@ impl SeshatDb {
         Ok(())
     }
 
-    fn ensure_daily_journal_entity(&self, day_key: &str, date: NaiveDate) -> Result<Entity> {
+    pub fn ensure_daily_journal_entity(&self, day_key: &str, date: NaiveDate) -> Result<Entity> {
         let existing_id: Option<(String, i64)> = self
             .conn
             .query_row(
