@@ -4,6 +4,18 @@ Alle wesentlichen Änderungen an **Seshat** werden in dieser Datei dokumentiert.
 
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) und [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2027-01-01
+
+### Hinzugefügt
+- **Selektiver Browser-Verlauf-Import (`seshat-archiver` v1.3.0 & Server):** Neuer 3. Tab **„🕒 Verlauf“** in der Browser-Extension mit optionaler `history`-Berechtigung, Zeitraum-/Domain-Filter, Tracking-Parameter-Bereinigung, Duplikat-Erkennung und drei Import-Modi (*Tages-Journal*, *Webclip-Metadaten*, *Vollständige Webclips*) über `POST /api/v1/web/import/history/preview` und `POST /api/v1/web/import/history`.
+- **Aufgaben-Priorisierung mit `!` & Nextcloud CalDAV `PRIORITY`:** Ein eigenständiges `!` am Anfang oder Ende einer Journal-Checkbox (`! Aufgabe` / `Aufgabe !`) wird auf RFC-5545 `PRIORITY:1` in Nextcloud Tasks gemappt (ohne `!` im Nextcloud-`SUMMARY` und ohne Duplikate beim nachträglichen Priorisieren) und im Tab **„☑ Offen“** nach oben sortiert sowie mit rotem `!`-Badge hervorgehoben.
+- **UI-Ergonomie-Paket (Desktop & Mobil):** Einheitlicher kompakter 1-zeiliger Sticky-Header mit dynamischem „Mehr“-Overflow für alle Objekte und das Tagesjournal, durchsuchbare Picker & `#typ`-Suche, Inline-Objekterstellung mit Zieltyp-Auswahl direkt aus dem EntityPicker, Sticky-Filter, Split-View-Fokus sowie iOS-/Touch-Feinschliff.
+- **Kommunikation & Übersetzung:** Schlanker Quick-Create-Dialog (Richtung & Kontakt) mit Auto-Expand & Fokus, Gruppierung im Journal-Tab *Kommunikation* nach Kontakt (`von`/`an` als Split auf Desktop bzw. Tabs mobil) sowie zweisprachiger Übersetzungs-Tab.
+- **Eigenschaften, Formeln & MCP:** Option `hide_when_empty` pro Eigenschaft (inkl. Sync), `coalesce()`-Formelfunktion mit Stored-Fact-Fallback und automatischer Abhängigkeits-Erkennung sowie neue MCP-Tools (`create_type`, `create_predicate`, `assign_type`, `add_attachment`).
+
+### Verbessert & Behoben
+- **Formatierung & Editor:** Tausenderpunkte für Jahreszahlen, IDs/PLZ und 4-stellige deutsche Zahlen entfallen (DIN 5008); unbeschnittene Mehrfachauswahl-Marker + linker Rand auf iPhone; Such-Löschbutton im Verlauf-Dialog; höhere 400-Block/Node-Limits im Clipper für lange KI-Chats (v1.2.3).
+
 ## [0.6.1] - 2026-12-31
 
 ### Hinzugefügt
