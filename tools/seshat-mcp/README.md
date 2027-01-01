@@ -20,6 +20,10 @@ Es werden **keine Secrets im Repository** gespeichert. `seshat_mcp.py` sucht Zug
 - `seshat_write_markdown` — Markdown oder lokale `.md`-Datei in eine Notiz schreiben (`append`, `under_heading`, `replace`)
 - `seshat_record_fact` — Strukturierte Eigenschaft / Messwert protokollieren
 - `seshat_today_journal` — Heutiges Daily Journal lesen oder ergänzen
+- `seshat_create_type` — Neuen Typ/Trait idempotent anlegen
+- `seshat_create_predicate` — Neue Eigenschaft (inkl. Zeitreihe, Einheit, Standard-Typen, Verlaufs-Tab) idempotent anlegen
+- `seshat_assign_type` — Bestehendem Objekt einen Typ zuweisen oder entfernen
+- `seshat_add_attachment` — Lokale Datei (z. B. Foto/PDF) als Anhang an ein Objekt hochladen
 
 Bewusst **kein** Lösch-Tool enthalten (Schutz vor versehentlichem Datenverlust).
 

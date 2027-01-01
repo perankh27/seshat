@@ -14,8 +14,10 @@ Configuration resolution order:
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import json
+import mimetypes
 import os
 import re
 import sqlite3
@@ -27,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 SERVER_NAME = "seshat-mcp"
-SERVER_VERSION = "0.1.19"
+SERVER_VERSION = "0.2.0"
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 
 DEFAULT_ENV_FILE = Path.home() / ".config" / "seshat" / "mcp.env"
@@ -194,6 +196,23 @@ class SeshatClient:
 
     def record_fact(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request("POST", "/api/v1/web/facts", payload)
+
+    def create_predicate(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/api/v1/web/predicates", payload)
+
+    def toggle_entity_type(self, entity_id: str, type_id: str) -> list[dict[str, Any]]:
+        return self._request(
+            "POST",
+            f"/api/v1/web/entities/{urllib.parse.quote(entity_id)}/types/{urllib.parse.quote(type_id)}",
+            {},
+        )
+
+    def add_attachment(self, entity_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/v1/web/entities/{urllib.parse.quote(entity_id)}/attachments",
+            payload,
+        )
 
 
 # ==================== Markdown <-> TipTap JSON Converter ====================
@@ -949,6 +968,238 @@ def tool_today_journal(args: dict[str, Any]) -> dict[str, Any]:
     return tool_get_entity({"entity_id": entity_id})
 
 
+def _resolve_type_ids_by_names(ov: dict[str, Any], names: list[str] | None) -> list[str]:
+    if not names:
+        return []
+    types = ov.get("types") or []
+    out: list[str] = []
+    for raw in names:
+        norm = str(raw).strip().lower()
+        if not norm:
+            continue
+        match = next(
+            (t for t in types if str(t.get("title", "")).strip().lower() == norm),
+            None,
+        )
+        if not match:
+            avail = ", ".join(t["title"] for t in types[:25])
+            raise ValueError(f"Typ '{raw}' nicht gefunden. Verfügbare Typen: {avail}")
+        if match["id"] not in out:
+            out.append(match["id"])
+    return out
+
+
+def tool_create_type(args: dict[str, Any]) -> dict[str, Any]:
+    title = str(args.get("title") or "").strip()
+    if not title:
+        raise ValueError("'title' darf nicht leer sein.")
+    ov = CLIENT.get_overview()
+    existing = next(
+        (t for t in (ov.get("types") or []) if str(t.get("title", "")).strip().lower() == title.lower()),
+        None,
+    )
+    if existing:
+        return {
+            "status": "already_exists",
+            "id": existing["id"],
+            "title": existing["title"],
+            "icon": existing.get("icon"),
+            "color": existing.get("color"),
+        }
+
+    payload: dict[str, Any] = {
+        "kind": "type",
+        "title": title,
+        "icon": str(args.get("icon") or "🏷️").strip() or "🏷️",
+    }
+    if args.get("color"):
+        payload["color"] = str(args["color"]).strip()
+
+    created = CLIENT.create_entity(payload)
+    return {
+        "status": "created",
+        "id": created["id"],
+        "title": created["title"],
+        "icon": created.get("icon"),
+        "color": created.get("color"),
+    }
+
+
+def tool_create_predicate(args: dict[str, Any]) -> dict[str, Any]:
+    title = str(args.get("title") or "").strip()
+    if not title:
+        raise ValueError("'title' darf nicht leer sein.")
+    value_type = str(args.get("value_type") or "text").strip().lower()
+    if value_type not in ("number", "text", "boolean", "entity_ref", "date"):
+        raise ValueError(f"Ungültiger value_type '{value_type}'. Erlaubt: number, text, boolean, entity_ref, date.")
+    temporal_mode = str(args.get("temporal_mode") or "snapshot").strip().lower()
+    if temporal_mode not in ("snapshot", "fixed", "timeseries", "cumulative", "event"):
+        raise ValueError(
+            f"Ungültiger temporal_mode '{temporal_mode}'. Erlaubt: snapshot, fixed, timeseries, cumulative, event."
+        )
+
+    ov = CLIENT.get_overview()
+    slug_in = str(args.get("slug") or "").strip().lower()
+    existing = next(
+        (
+            p
+            for p in (ov.get("predicates") or [])
+            if str(p.get("title", "")).strip().lower() == title.lower()
+            or (slug_in and str(p.get("slug", "")).strip().lower() == slug_in)
+        ),
+        None,
+    )
+    if existing:
+        return {
+            "status": "already_exists",
+            "id": existing["id"],
+            "title": existing["title"],
+            "slug": existing.get("slug"),
+            "valueType": existing.get("valueType"),
+            "temporalMode": existing.get("temporalMode"),
+            "unit": existing.get("unit"),
+        }
+
+    default_type_ids = _resolve_type_ids_by_names(ov, args.get("default_for_types"))
+    target_type_ids = _resolve_type_ids_by_names(ov, args.get("target_types"))
+
+    payload: dict[str, Any] = {
+        "title": title,
+        "valueType": value_type,
+        "temporalMode": temporal_mode,
+    }
+    if slug_in:
+        payload["slug"] = slug_in
+    if args.get("icon"):
+        payload["icon"] = str(args["icon"]).strip()
+    if args.get("color"):
+        payload["color"] = str(args["color"]).strip()
+    if args.get("unit"):
+        payload["unit"] = str(args["unit"]).strip()
+    if default_type_ids:
+        payload["defaultForTypeId"] = default_type_ids[0]
+        payload["defaultForTypeIds"] = default_type_ids
+    if target_type_ids:
+        payload["targetTypeId"] = target_type_ids[0]
+        payload["targetTypeIds"] = target_type_ids
+    if args.get("formula"):
+        payload["formula"] = str(args["formula"]).strip()
+    if args.get("inverse_label"):
+        payload["inverseLabel"] = str(args["inverse_label"]).strip()
+    if args.get("cardinality"):
+        payload["cardinality"] = str(args["cardinality"]).strip()
+    if args.get("show_as_tab") is not None:
+        payload["showAsTab"] = bool(args["show_as_tab"])
+    if args.get("hide_when_empty") is not None:
+        payload["hideWhenEmpty"] = bool(args["hide_when_empty"])
+
+    created = CLIENT.create_predicate(payload)
+    return {
+        "status": "created",
+        "id": created["id"],
+        "title": created["title"],
+        "slug": created.get("slug"),
+        "valueType": created.get("valueType"),
+        "temporalMode": created.get("temporalMode"),
+        "unit": created.get("unit"),
+        "showAsTab": created.get("showAsTab", False),
+    }
+
+
+def tool_assign_type(args: dict[str, Any]) -> dict[str, Any]:
+    type_name = str(args.get("type_name") or "").strip()
+    if not type_name:
+        raise ValueError("'type_name' darf nicht leer sein.")
+    assign = True if args.get("assign") is None else bool(args["assign"])
+
+    ov = CLIENT.get_overview()
+    ent_item = _resolve_entity(
+        ov,
+        entity_id=args.get("entity_id"),
+        title=args.get("title"),
+        type_name=args.get("filter_type_name"),
+    )
+    type_ids = _resolve_type_ids_by_names(ov, [type_name])
+    target_type_id = type_ids[0]
+
+    detail = CLIENT.get_entity_detail(ent_item["id"])
+    current_types = detail.get("types") or []
+    has_type = any(t.get("id") == target_type_id for t in current_types)
+
+    if assign and has_type:
+        return {
+            "status": "unchanged",
+            "entityId": ent_item["id"],
+            "title": ent_item["title"],
+            "types": [t["title"] for t in current_types],
+        }
+    if not assign and not has_type:
+        return {
+            "status": "unchanged",
+            "entityId": ent_item["id"],
+            "title": ent_item["title"],
+            "types": [t["title"] for t in current_types],
+        }
+
+    updated_types = CLIENT.toggle_entity_type(ent_item["id"], target_type_id)
+    return {
+        "status": "assigned" if assign else "removed",
+        "entityId": ent_item["id"],
+        "title": ent_item["title"],
+        "types": [t["title"] for t in (updated_types or [])],
+    }
+
+
+MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
+
+
+def tool_add_attachment(args: dict[str, Any]) -> dict[str, Any]:
+    raw_path = str(args.get("file_path") or "").strip()
+    if not raw_path:
+        raise ValueError("'file_path' darf nicht leer sein.")
+    p = Path(raw_path).expanduser().resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"Datei nicht gefunden: {p}")
+    raw_bytes = p.read_bytes()
+    if len(raw_bytes) > MAX_ATTACHMENT_BYTES:
+        raise ValueError(
+            f"Datei ist zu groß ({len(raw_bytes)} Bytes, max. {MAX_ATTACHMENT_BYTES} Bytes)."
+        )
+
+    ov = CLIENT.get_overview()
+    ent_item = _resolve_entity(
+        ov,
+        entity_id=args.get("entity_id"),
+        title=args.get("title"),
+        type_name=args.get("type_name"),
+    )
+
+    filename = str(args.get("filename") or p.name).strip() or p.name
+    guessed_mime, _ = mimetypes.guess_type(filename)
+    mime_type = str(args.get("mime_type") or guessed_mime or "application/octet-stream").strip()
+    data_b64 = base64.b64encode(raw_bytes).decode("ascii")
+
+    payload: dict[str, Any] = {
+        "entityId": ent_item["id"],
+        "filename": filename,
+        "mimeType": mime_type,
+        "dataBase64": data_b64,
+    }
+    if args.get("note"):
+        payload["note"] = str(args["note"]).strip()
+
+    created = CLIENT.add_attachment(ent_item["id"], payload)
+    return {
+        "status": "attached",
+        "attachmentId": created.get("id"),
+        "entityId": ent_item["id"],
+        "entityTitle": ent_item["title"],
+        "filename": created.get("filename", filename),
+        "mimeType": created.get("mimeType", mime_type),
+        "sizeBytes": created.get("sizeBytes", len(raw_bytes)),
+    }
+
+
 # ==================== MCP Tool Registry & JSON-RPC Loop ====================
 
 TOOLS: list[dict[str, Any]] = [
@@ -1068,6 +1319,90 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "seshat_create_type",
+        "description": "Legt einen neuen Typ/Trait in Seshat an (idempotent: gibt vorhandenen Typ zurück, falls bereits vorhanden).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Name des Typs, z. B. 'Zähler' oder 'Verkäufer'."},
+                "icon": {"type": "string", "description": "Optionales Emoji-Icon, z. B. '⚡'."},
+                "color": {"type": "string", "description": "Optionale Hex-Akzentfarbe, z. B. '#2563eb'."},
+            },
+            "required": ["title"],
+        },
+    },
+    {
+        "name": "seshat_create_predicate",
+        "description": (
+            "Legt eine neue Eigenschaft (Predicate) in Seshat an (idempotent: gibt vorhandene zurück, falls bereits vorhanden). "
+            "Unterstützt Zeitreihen (temporal_mode='timeseries'), Einheiten, Standard-Typen, Relationen und eigene Verlaufs-Tabs."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Name der Eigenschaft, z. B. 'Zählerstand'."},
+                "slug": {"type": "string", "description": "Optionaler Slug, z. B. 'zaehlerstand'."},
+                "icon": {"type": "string", "description": "Optionales Emoji-Icon, z. B. '⚡'."},
+                "value_type": {
+                    "type": "string",
+                    "enum": ["number", "text", "boolean", "entity_ref", "date"],
+                    "description": "Wertetyp (Standard: 'text').",
+                },
+                "temporal_mode": {
+                    "type": "string",
+                    "enum": ["snapshot", "fixed", "timeseries", "cumulative", "event"],
+                    "description": "Zeitmodus (Standard: 'snapshot'; für Messverläufe 'timeseries').",
+                },
+                "unit": {"type": "string", "description": "Optionale Einheit, z. B. 'kWh', 'kg', '€'."},
+                "default_for_types": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Typ-Namen, für die diese Eigenschaft Standard ist (z. B. ['Zähler']).",
+                },
+                "target_types": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Erlaubte Ziel-Typ-Namen bei value_type='entity_ref'.",
+                },
+                "formula": {"type": "string", "description": "Optionale Berechnungsformel (fx), z. B. 'year(datum)'."},
+                "show_as_tab": {"type": "boolean", "description": "Eigenschaft als eigenen Tab am Objekt einblenden."},
+                "hide_when_empty": {"type": "boolean", "description": "Eigenschaft ausblenden, solange sie leer ist."},
+            },
+            "required": ["title", "value_type"],
+        },
+    },
+    {
+        "name": "seshat_assign_type",
+        "description": "Weist einem bestehenden Seshat-Objekt einen Typ zu (assign=true, Standard) oder entfernt ihn (assign=false). Idempotent.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "entity_id": {"type": "string", "description": "UUID des Objekts (bevorzugt)."},
+                "title": {"type": "string", "description": "Titel des Objekts (falls entity_id unbekannt)."},
+                "type_name": {"type": "string", "description": "Name des zuzuweisenden Typs, z. B. 'Zähler'."},
+                "assign": {"type": "boolean", "description": "true = zuweisen (Standard), false = entfernen."},
+            },
+            "required": ["type_name"],
+        },
+    },
+    {
+        "name": "seshat_add_attachment",
+        "description": "Lädt eine lokale Datei (z. B. Foto oder PDF, max. 15 MB) als Anhang an ein Seshat-Objekt hoch.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "entity_id": {"type": "string", "description": "UUID des Ziel-Objekts (bevorzugt)."},
+                "title": {"type": "string", "description": "Titel des Ziel-Objekts (falls entity_id unbekannt)."},
+                "type_name": {"type": "string", "description": "Optionaler Typ-Filter bei Suche per Titel."},
+                "file_path": {"type": "string", "description": "Absoluter Pfad zur lokalen Datei."},
+                "filename": {"type": "string", "description": "Optionaler Ziel-Dateiname in Seshat."},
+                "mime_type": {"type": "string", "description": "Optionaler MIME-Type (wird sonst automatisch erkannt)."},
+                "note": {"type": "string", "description": "Optionale Notiz zum Anhang."},
+            },
+            "required": ["file_path"],
+        },
+    },
 ]
 
 TOOL_HANDLERS = {
@@ -1079,6 +1414,10 @@ TOOL_HANDLERS = {
     "seshat_write_markdown": tool_write_markdown,
     "seshat_record_fact": tool_record_fact,
     "seshat_today_journal": tool_today_journal,
+    "seshat_create_type": tool_create_type,
+    "seshat_create_predicate": tool_create_predicate,
+    "seshat_assign_type": tool_assign_type,
+    "seshat_add_attachment": tool_add_attachment,
 }
 
 

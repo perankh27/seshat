@@ -95,7 +95,76 @@ setxkbmap -option caps:escape
         names = [t["name"] for t in list_resp["result"]["tools"]]
         self.assertIn("seshat_write_markdown", names)
         self.assertIn("seshat_list_entities", names)
+        self.assertIn("seshat_create_type", names)
+        self.assertIn("seshat_create_predicate", names)
+        self.assertIn("seshat_assign_type", names)
+        self.assertIn("seshat_add_attachment", names)
         self.assertNotIn("seshat_delete_entity", names)
+
+    def test_create_type_predicate_assign_and_attachment_idempotency(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        fake_overview = {
+            "types": [{"id": "t-1", "title": "Zähler", "icon": "⚡", "color": "#2563eb"}],
+            "predicates": [
+                {
+                    "id": "p-1",
+                    "title": "Zählerstand",
+                    "slug": "zaehlerstand",
+                    "valueType": "number",
+                    "temporalMode": "timeseries",
+                    "unit": "kWh",
+                }
+            ],
+            "entities": [{"id": "e-1", "title": "Stromzähler", "icon": "⚡", "types": []}],
+        }
+
+        with mock.patch.object(m.CLIENT, "get_overview", return_value=fake_overview), \
+             mock.patch.object(m.CLIENT, "create_entity") as mock_create_ent, \
+             mock.patch.object(m.CLIENT, "create_predicate") as mock_create_pred, \
+             mock.patch.object(m.CLIENT, "get_entity_detail", return_value={"types": []}), \
+             mock.patch.object(
+                 m.CLIENT,
+                 "toggle_entity_type",
+                 return_value=[{"id": "t-1", "title": "Zähler"}],
+             ) as mock_toggle, \
+             mock.patch.object(
+                 m.CLIENT,
+                 "add_attachment",
+                 return_value={"id": "att-1", "filename": "meter.jpg", "mimeType": "image/jpeg", "sizeBytes": 4},
+             ) as mock_attach:
+            # Idempotent existing type
+            res_t = m.tool_create_type({"title": "Zähler", "icon": "⚡"})
+            self.assertEqual(res_t["status"], "already_exists")
+            mock_create_ent.assert_not_called()
+
+            # Idempotent existing predicate
+            res_p = m.tool_create_predicate(
+                {"title": "Zählerstand", "value_type": "number", "temporal_mode": "timeseries", "unit": "kWh"}
+            )
+            self.assertEqual(res_p["status"], "already_exists")
+            mock_create_pred.assert_not_called()
+
+            # Assign type
+            res_a = m.tool_assign_type({"entity_id": "e-1", "type_name": "Zähler"})
+            self.assertEqual(res_a["status"], "assigned")
+            mock_toggle.assert_called_once_with("e-1", "t-1")
+
+            # Add attachment from temporary file
+            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tf:
+                tf.write(b"\xff\xd8\xff\xe0")
+                tmp_path = tf.name
+            try:
+                res_att = m.tool_add_attachment(
+                    {"entity_id": "e-1", "file_path": tmp_path, "filename": "meter.jpg", "note": "6136 kWh"}
+                )
+                self.assertEqual(res_att["status"], "attached")
+                self.assertEqual(res_att["attachmentId"], "att-1")
+                mock_attach.assert_called_once()
+            finally:
+                Path(tmp_path).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
