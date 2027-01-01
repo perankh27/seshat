@@ -81,6 +81,7 @@ import { PropertyTable, type BirthdayCalendarControl } from "./PropertyTable";
 import { RichEditor } from "./RichEditor";
 import { ConflictResolveDialog } from "./ConflictResolveDialog";
 import { EntityContactSyncDialog } from "./EntityContactSyncDialog";
+import { JournalCommunicationTab } from "./JournalCommunicationTab";
 import { JournalPhotosStrip, useImmichDayPhotoMeta } from "./JournalPhotosStrip";
 import { JournalTasksPanel, useCarryoverTasksCount } from "./JournalTasksPanel";
 import {
@@ -2280,6 +2281,101 @@ export function EntityView({
         journalTabTypes.map((jt) => {
           const tabKey = `daytype:${jt.id}`;
           const items = dayRelated.filter((item) => item.typeIds.includes(jt.id));
+          const isCommTab =
+            jt.id === workspaceModel.communicationTypeId ||
+            /^(kommunikation|communication)$/i.test(jt.title.trim());
+
+          if (isCommTab) {
+            return (
+              <div
+                key={jt.id}
+                id={`entity-panel-${tabKey}`}
+                role="tabpanel"
+                aria-labelledby={`entity-tab-${tabKey}`}
+                className="entity-tab-panel"
+                hidden={activeTab !== tabKey}
+              >
+                <JournalCommunicationTab
+                  journalDayKey={journalDayKey}
+                  formattedDay={formatIsoDayLong(journalDayKey, locale)}
+                  typeBadge={jt}
+                  items={items}
+                  allEntities={allEntities}
+                  expandedDayEntityIds={expandedDayEntityIds}
+                  autoFocusDayEntityId={autoFocusDayEntityId}
+                  onToggleExpand={(eid) =>
+                    setExpandedDayEntityIds((prev) => ({
+                      ...prev,
+                      [eid]: !prev[eid],
+                    }))
+                  }
+                  onCollapseEntity={(eid) =>
+                    setExpandedDayEntityIds((prev) => ({
+                      ...prev,
+                      [eid]: false,
+                    }))
+                  }
+                  onSelectEntity={onSelectEntity}
+                  onWorkspaceMutated={onWorkspaceMutated}
+                  onNewCommunication={
+                    onNewObjectForType
+                      ? (opts) => {
+                          const initialPropValues: Record<string, string> = {};
+                          if (opts?.contactId) {
+                            const contactPred =
+                              allPredicates.find((p) => {
+                                if (p.valueType !== "entity_ref") return false;
+                                const s = p.slug.trim().toLowerCase();
+                                const t = p.title.trim().toLowerCase();
+                                return (
+                                  s === "kontakt" ||
+                                  s === "contact" ||
+                                  t === "kontakt" ||
+                                  t === "contact"
+                                );
+                              }) ??
+                              allPredicates.find((p) => {
+                                if (p.valueType !== "entity_ref") return false;
+                                const defs =
+                                  p.defaultForTypeIds && p.defaultForTypeIds.length > 0
+                                    ? p.defaultForTypeIds
+                                    : p.defaultForTypeId
+                                      ? [p.defaultForTypeId]
+                                      : [];
+                                return defs.includes(jt.id);
+                              });
+                            if (contactPred) initialPropValues[contactPred.id] = opts.contactId;
+                          }
+                          if (opts?.direction) {
+                            const dirPred = allPredicates.find((p) => {
+                              const s = p.slug.trim().toLowerCase();
+                              const t = p.title.trim().toLowerCase();
+                              return (
+                                s === "richtung" ||
+                                s === "direction" ||
+                                t === "richtung" ||
+                                t === "direction"
+                              );
+                            });
+                            if (dirPred) initialPropValues[dirPred.id] = opts.direction;
+                          }
+                          onNewObjectForType(jt.id, {
+                            initialDate: journalDayKey,
+                            initialPropValues:
+                              Object.keys(initialPropValues).length > 0
+                                ? initialPropValues
+                                : undefined,
+                            stayOnCurrent: true,
+                            compactCommunication: true,
+                          });
+                        }
+                      : undefined
+                  }
+                />
+              </div>
+            );
+          }
+
           return (
             <div
               key={jt.id}

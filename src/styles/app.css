@@ -13854,3 +13854,349 @@ dialog.help-dialog-wide {
   color: var(--success);
   font-weight: 600;
 }
+
+/* ==================== Journal Communication Tab (Grouped by Contact: Desktop Split / Mobile Tabs) ==================== */
+
+.jcomm-section-bar {
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.jcomm-bar-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.jcomm-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.jcomm-view-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.26rem 0.58rem;
+  border: none;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.jcomm-view-btn:hover {
+  color: var(--text);
+}
+
+.jcomm-view-btn[data-active="true"] {
+  background: var(--bg-elevated);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.jcomm-contact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.jcomm-contact-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.jcomm-contact-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.6rem 0.85rem;
+  border-block-end: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.jcomm-contact-title-btn,
+.jcomm-contact-title-plain {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  font-size: 0.94rem;
+  font-weight: 650;
+  color: var(--text);
+  min-inline-size: 0;
+}
+
+.jcomm-contact-title-btn {
+  border: none;
+  background: transparent;
+  padding: 0.1rem 0.25rem;
+  border-radius: var(--radius-xs, 4px);
+  font-family: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+
+.jcomm-contact-title-btn:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
+}
+
+.jcomm-contact-ext {
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.jcomm-contact-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.jcomm-dir-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.12rem 0.48rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+}
+
+.jcomm-dir-count[data-dir="von"] {
+  border-color: color-mix(in srgb, #0284c7 30%, var(--border));
+  background: color-mix(in srgb, #0284c7 8%, var(--bg-elevated));
+  color: #0369a1;
+}
+
+.jcomm-dir-count[data-dir="an"] {
+  border-color: color-mix(in srgb, #16a34a 30%, var(--border));
+  background: color-mix(in srgb, #16a34a 8%, var(--bg-elevated));
+  color: #15803d;
+}
+
+.jcomm-dir-count[data-empty="true"] {
+  opacity: 0.48;
+}
+
+/* Mobile-only 2-tab bar (hidden on Desktop > 760px) */
+.jcomm-mobile-tabs {
+  display: none;
+}
+
+/* Desktop: 2 side-by-side columns (von | an) */
+.jcomm-split-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+}
+
+.jcomm-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.7rem 0.8rem;
+  min-inline-size: 0;
+}
+
+.jcomm-col[data-dir="von"] {
+  border-inline-end: 1px solid var(--border);
+}
+
+.jcomm-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.jcomm-col-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+}
+
+.jcomm-col-label[data-dir="von"] {
+  color: #0369a1;
+}
+
+.jcomm-col-label[data-dir="an"] {
+  color: #15803d;
+}
+
+.jcomm-col-add-btn {
+  padding: 0.16rem 0.45rem;
+  font-size: 0.74rem;
+}
+
+.jcomm-col-items {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.jcomm-msg-card {
+  background: var(--bg-subtle);
+  padding: 0.55rem 0.65rem;
+}
+
+.jcomm-col-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 64px;
+}
+
+.jcomm-quick-create-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.38rem;
+  inline-size: 100%;
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong, var(--border));
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.jcomm-quick-create-slot:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+  color: var(--accent);
+}
+
+.jcomm-col-empty-text {
+  font-size: 0.8rem;
+  color: var(--text-faint);
+}
+
+.jcomm-other-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.65rem 0.8rem;
+  border-block-start: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-subtle) 45%, var(--bg-elevated));
+}
+
+.jcomm-other-head {
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: var(--text-muted);
+}
+
+/* Mobile / iPhone (<= 760px): switch from 2 columns to clean 2-tab switcher */
+@media (max-width: 760px) {
+  .jcomm-contact-badges {
+    display: none;
+  }
+
+  .jcomm-mobile-tabs {
+    display: flex;
+    border-block-end: 1px solid var(--border);
+    background: var(--bg-subtle);
+  }
+
+  .jcomm-mobile-tab {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.32rem;
+    padding: 0.52rem 0.5rem;
+    border: none;
+    border-block-end: 2px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.83rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .jcomm-mobile-tab[data-active="true"] {
+    background: var(--bg-elevated);
+    color: var(--accent);
+    border-block-end-color: var(--accent);
+  }
+
+  .jcomm-mobile-tab[data-dir="von"][data-active="true"] {
+    color: #0369a1;
+    border-block-end-color: #0284c7;
+  }
+
+  .jcomm-mobile-tab[data-dir="an"][data-active="true"] {
+    color: #15803d;
+    border-block-end-color: #16a34a;
+  }
+
+  .jcomm-mobile-tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 1.25rem;
+    padding: 0.04rem 0.36rem;
+    border-radius: 999px;
+    background: color-mix(in srgb, currentColor 12%, transparent);
+    font-size: 0.72rem;
+    font-weight: 700;
+  }
+
+  .jcomm-split-grid {
+    display: block;
+  }
+
+  .jcomm-col[data-dir="von"] {
+    border-inline-end: none;
+  }
+
+  .jcomm-col[data-mobile-active="false"],
+  .jcomm-other-strip[data-mobile-active="false"] {
+    display: none;
+  }
+
+  .jcomm-col-head {
+    justify-content: flex-end;
+  }
+
+  .jcomm-col-label {
+    display: none;
+  }
+
+  .jcomm-col-head:not(:has(.jcomm-col-add-btn)) {
+    display: none;
+  }
+
+  .jcomm-other-strip {
+    border-block-start: none;
+    background: var(--bg-elevated);
+  }
+}
