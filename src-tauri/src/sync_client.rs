@@ -1561,3 +1561,29 @@ pub async fn clip_web_page(
     }
     serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
 }
+
+pub async fn translate_text(
+    cfg: &SyncConfig,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let endpoint = resolve_endpoint(cfg).await?;
+    let token = cfg.token.trim();
+    if token.is_empty() {
+        return Err("Kein Sync-Token konfiguriert.".into());
+    }
+    let client = http_client(120)?;
+    let url = format!("{endpoint}/api/v1/web/translate");
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|e| format!("Seshat-Server nicht erreichbar: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(parse_server_err(status, &text));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("Ungültige Server-Antwort: {e}"))
+}

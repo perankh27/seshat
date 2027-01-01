@@ -1137,3 +1137,14 @@ pub async fn clip_web_page(
         .map_err(|e| e.to_string())?;
     sync_client::clip_web_page(&cfg, &payload).await
 }
+
+#[tauri::command]
+pub async fn translate_text(
+    state: State<'_, AppState>,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let cfg = lock_db(&state)?
+        .get_sync_config()
+        .map_err(|e| e.to_string())?;
+    sync_client::translate_text(&cfg, &payload).await
+}

@@ -21,7 +21,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use seshat_core::db::SeshatDb;
 use seshat_core::models::{
@@ -309,6 +309,7 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/v1/web/attachments/{id}/transcribe",
             post(web_transcribe_attachment_handler),
         )
+        .route("/api/v1/web/translate", post(web_translate_handler))
         .route("/api/v1/web/predicates", post(web_create_predicate_handler))
         .route(
             "/api/v1/web/predicates/{id}",
@@ -1511,6 +1512,111 @@ async fn web_ocr_attachment_handler(
             .into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TranslateTextRequest {
+    text: String,
+    #[serde(default)]
+    source_lang: Option<String>,
+    target_lang: String,
+    #[serde(default)]
+    entity_id: Option<String>,
+    #[serde(default)]
+    context_hint: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TranslateTextResponse {
+    translated_text: String,
+    target_lang: String,
+    source_lang: Option<String>,
+    provider: String,
+    model: String,
+    sensitive_mode: bool,
+}
+
+async fn web_translate_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<TranslateTextRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+
+    let trimmed = req.text.trim();
+    if trimmed.is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "Kein Text zum Übersetzen vorhanden.");
+    }
+    if trimmed.chars().count() > 80_000 {
+        return err_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Der Text ist für eine einzelne Übersetzung zu lang (max. 80.000 Zeichen).",
+        );
+    }
+    let target = req.target_lang.trim();
+    if target.is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "Zielsprache fehlt.");
+    }
+
+    let entity_is_sensitive = req
+        .entity_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|eid| {
+            state
+                .view
+                .lock()
+                .ok()
+                .and_then(|v| v.is_entity_sensitive(eid).ok())
+        })
+        .unwrap_or(false);
+
+    let cfg = if entity_is_sensitive {
+        let Some(scfg) = assistant::AssistantConfig::resolve_sensitive_from_state(&state) else {
+            return err_resp(
+                StatusCode::FORBIDDEN,
+                "Dieses Objekt ist als „Sensible Daten“ markiert. Cloud-Übersetzung ist gesperrt — bitte konfiguriere ein lokales Modell unter Einstellungen → KI-Assistent.",
+            );
+        };
+        scfg
+    } else {
+        let Some(cfg) = assistant::AssistantConfig::resolve_from_state(&state) else {
+            return err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "KI-Assistent ist nicht konfiguriert (Einstellungen → KI-Assistent). Bitte dort einen Provider (z. B. Gemini, OpenAI oder lokales Ollama) hinterlegen.",
+            );
+        };
+        cfg
+    };
+
+    match assistant::translate_text(
+        &cfg,
+        trimmed,
+        req.source_lang.as_deref(),
+        target,
+        req.context_hint.as_deref(),
+    )
+    .await
+    {
+        Ok(translated_text) => Json(TranslateTextResponse {
+            translated_text,
+            target_lang: target.to_string(),
+            source_lang: req
+                .source_lang
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            provider: cfg.provider_id,
+            model: cfg.model,
+            sensitive_mode: entity_is_sensitive,
+        })
+        .into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
     }
 }
 

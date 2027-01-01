@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { CalendarClock, CalendarDays, Clock, SlidersHorizontal, Star, Tags, Trash2 } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { CalendarClock, CalendarDays, Clock, Search, SlidersHorizontal, Star, Tags, Trash2, X } from "lucide-react";
 import { getIntlLocale, useI18n, type Locale } from "../i18n";
 import type { EntityListItem, EntityRefBadge } from "../types";
 import { ModalDialog } from "./ModalDialog";
@@ -62,6 +62,7 @@ export function HistoryDialog({
 }: HistoryDialogProps) {
   const { locale, tx } = useI18n();
   const [query, setQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const resolved = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -152,14 +153,32 @@ export function HistoryDialog({
     <ModalDialog open={open} onClose={onClose} title={tx("Verlauf — Zuletzt besucht", "History — Recently Visited")}>
       <div className="dialog-body">
         {entries.length > 5 && (
-          <input
-            className="input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={tx("Verlauf durchsuchen…", "Search history…")}
-            aria-label={tx("Verlauf durchsuchen", "Search history")}
-            autoFocus
-          />
+          <div className="recent-search-wrap">
+            <Search size={15} className="recent-search-icon" />
+            <input
+              ref={searchInputRef}
+              className="input recent-search-input"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={tx("Verlauf durchsuchen…", "Search history…")}
+              aria-label={tx("Verlauf durchsuchen", "Search history")}
+              autoFocus
+            />
+            {query && (
+              <button
+                type="button"
+                className="recent-search-clear"
+                onClick={() => {
+                  setQuery("");
+                  searchInputRef.current?.focus();
+                }}
+                title={tx("Suchkriterium löschen", "Clear search")}
+                aria-label={tx("Suchkriterium löschen", "Clear search")}
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
         )}
 
         {resolved.length === 0 ? (

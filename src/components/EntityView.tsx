@@ -21,6 +21,7 @@ import {
   FileText,
   History,
   Image as ImageIcon,
+  Languages,
   LayoutGrid,
   Link2,
   List,
@@ -61,6 +62,7 @@ import type {
   UpdatePredicateInput,
 } from "../types";
 import { downloadTextFile, formatDateTime, formatFactValue, toLocalDayKey } from "../utils/format";
+import { detectContactForeignLanguage, findLanguageByCode } from "../utils/languages";
 import { isBirthdayPredicate } from "../utils/predicatePickers";
 import {
   resolveWorkspaceModel,
@@ -68,6 +70,7 @@ import {
   WORKSPACE_MODEL_CHANGED_EVENT,
 } from "../utils/workspaceModel";
 import { AttachmentsSection } from "./AttachmentsSection";
+import { CommunicationTranslationTab, isTranslationPredicate } from "./CommunicationTranslationTab";
 import { EmbedObjectCard } from "./EmbedObjectCard";
 import { EntityPicker } from "./EntityPicker";
 import { FactEditInlineForm } from "./FactEditInlineForm";
@@ -308,6 +311,7 @@ export function EntityView({
     tick: number;
     docJson: Record<string, unknown>;
   } | null>(null);
+  const [commContactDetail, setCommContactDetail] = useState<EntityDetail | null>(null);
   const insertFactRef = useRef<((text: string) => void) | null>(null);
   const insertImageRef = useRef<((meta: AttachmentMeta, caption?: string) => void) | null>(null);
   const flushSaveRef = useRef<(() => Promise<void>) | null>(null);
@@ -835,9 +839,110 @@ export function EntityView({
     };
   }, [journalMenuOpen]);
 
+  const isCommunication = useMemo(
+    () =>
+      Boolean(
+        (workspaceModel.communicationTypeId &&
+          types.some((t) => t.id === workspaceModel.communicationTypeId)) ||
+          types.some((t) => /^(kommunikation|communication)$/i.test(t.title.trim())),
+      ),
+    [workspaceModel.communicationTypeId, types],
+  );
+
+  const savedTranslationProp = useMemo(
+    () => properties.find((p) => isTranslationPredicate(p.predicate)) ?? null,
+    [properties],
+  );
+
+  const showTranslationTab =
+    isCommunication || Boolean(savedTranslationProp?.latestFact?.valueText?.trim());
+
+  useEffect(() => {
+    if (activeTab === "translation" && !showTranslationTab) {
+      setActiveTab("notes");
+    }
+  }, [activeTab, showTranslationTab]);
+
+  const commContactRef = useMemo<{ id: string; badge: EntityRefBadge } | null>(() => {
+    if (!showTranslationTab) return null;
+    const contactProp =
+      properties.find((p) => {
+        if (p.predicate.valueType !== "entity_ref" || !p.latestFact?.valueEntityId) return false;
+        const s = p.predicate.slug.trim().toLowerCase();
+        const t = p.predicate.title.trim().toLowerCase();
+        return s === "kontakt" || s === "contact" || t === "kontakt" || t === "contact";
+      }) ??
+      properties.find((p) => p.predicate.valueType === "entity_ref" && Boolean(p.latestFact?.valueEntityId));
+    const cid = contactProp?.latestFact?.valueEntityId;
+    if (!cid) return null;
+    const found = allEntities.find((e) => e.id === cid);
+    return {
+      id: cid,
+      badge: found
+        ? { id: found.id, title: found.title, icon: found.icon, color: found.color }
+        : { id: cid, title: "Kontakt", icon: "👤", color: null },
+    };
+  }, [showTranslationTab, properties, allEntities]);
+
+  const commDirectionValue = useMemo<"von" | "an" | "">(() => {
+    if (!showTranslationTab) return "";
+    const dirProp = properties.find((p) => {
+      const s = p.predicate.slug.trim().toLowerCase();
+      const t = p.predicate.title.trim().toLowerCase();
+      return s === "richtung" || s === "direction" || t === "richtung" || t === "direction";
+    });
+    const raw = (dirProp?.latestFact?.valueText ?? "").trim().toLowerCase();
+    if (raw === "von" || raw === "from" || raw === "eingehend" || raw === "incoming") return "von";
+    if (raw === "an" || raw === "to" || raw === "ausgehend" || raw === "outgoing") return "an";
+    return "";
+  }, [showTranslationTab, properties]);
+
+  useEffect(() => {
+    const cid = commContactRef?.id ?? null;
+    if (!cid || !showTranslationTab) {
+      setCommContactDetail(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getEntityDetail(cid)
+      .then((d) => {
+        if (!cancelled) setCommContactDetail(d);
+      })
+      .catch(() => {
+        if (!cancelled) setCommContactDetail(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [commContactRef?.id, showTranslationTab]);
+
+  const detectedContactLang = useMemo(
+    () => detectContactForeignLanguage(commContactDetail),
+    [commContactDetail],
+  );
+
+  const translationTabBadge = useMemo(() => {
+    const savedText = savedTranslationProp?.latestFact?.valueText?.trim();
+    const meta = savedTranslationProp?.latestFact?.metaJson;
+    const savedTargetCode =
+      meta && typeof meta === "object" && typeof (meta as Record<string, unknown>).targetLang === "string"
+        ? ((meta as Record<string, unknown>).targetLang as string)
+        : null;
+    if (savedText) {
+      const opt = findLanguageByCode(savedTargetCode);
+      return opt ? opt.flag : "✓";
+    }
+    if (detectedContactLang) {
+      return detectedContactLang.lang.flag;
+    }
+    return null;
+  }, [savedTranslationProp, detectedContactLang]);
+
   const tabOrder: string[] = journalDayKey
     ? [
         "notes",
+        ...(showTranslationTab ? ["translation"] : []),
         ...journalTabTypes.map((t) => `daytype:${t.id}`),
         ...(immichMeta.configured ? ["photos"] : []),
         ...(weatherEnabled ? ["weather"] : []),
@@ -851,6 +956,7 @@ export function EntityView({
       ]
     : [
         "notes",
+        ...(showTranslationTab ? ["translation"] : []),
         ...objectRelationTabs.map((r) => r.key),
         ...objectPropertyTabs.map((p) => p.key),
         "media",
@@ -1745,6 +1851,38 @@ export function EntityView({
           <FileText size={15} />
           <span>{tx("Notizen", "Notes")}</span>
         </button>
+        {showTranslationTab && (
+          <button
+            ref={(el) => {
+              tabRefs.current.translation = el;
+            }}
+            type="button"
+            role="tab"
+            id="entity-tab-translation"
+            aria-selected={activeTab === "translation"}
+            tabIndex={activeTab === "translation" ? 0 : -1}
+            className="entity-tab"
+            data-active={activeTab === "translation"}
+            onClick={() => setActiveTab("translation")}
+            title={
+              detectedContactLang
+                ? tx(
+                    `Zweisprachige Ansicht & Übersetzung (${detectedContactLang.lang.nameDe} erkannt)`,
+                    `Bilingual view & translation (${detectedContactLang.lang.nameEn} detected)`,
+                  )
+                : tx(
+                    "Zweisprachige Ansicht & Übersetzung dieser Kommunikation",
+                    "Bilingual view & translation for this communication",
+                  )
+            }
+          >
+            <Languages size={15} />
+            <span>{tx("Übersetzung", "Translation")}</span>
+            {translationTabBadge && (
+              <span className="entity-tab-count">{translationTabBadge}</span>
+            )}
+          </button>
+        )}
         {journalDayKey &&
           journalTabTypes.map((jt) => {
             const tabKey = `daytype:${jt.id}`;
@@ -2022,6 +2160,39 @@ export function EntityView({
           </div>
         )}
       </div>
+
+      {/* Dedicated Communication Bilingual Translation Tab */}
+      {showTranslationTab && (
+        <div
+          id="entity-panel-translation"
+          role="tabpanel"
+          aria-labelledby="entity-tab-translation"
+          className="entity-tab-panel"
+          hidden={activeTab !== "translation"}
+        >
+          {activeTab === "translation" && (
+            <CommunicationTranslationTab
+              entity={entity}
+              properties={properties}
+              allPredicates={allPredicates}
+              contactBadge={commContactRef?.badge ?? null}
+              detectedContactLang={detectedContactLang}
+              directionValue={commDirectionValue}
+              onUpdateEntity={async (patch) => {
+                if (patch.docJson) {
+                  setDocOverride({ tick: Date.now(), docJson: patch.docJson });
+                }
+                await onUpdateEntity(patch);
+              }}
+              onRecordFact={onRecordFact}
+              onRetractFact={onRetractFact}
+              onOpenNotesTab={() => setActiveTab("notes")}
+              onSelectEntity={onSelectEntity}
+              onWorkspaceMutated={onWorkspaceMutated}
+            />
+          )}
+        </div>
+      )}
 
       {/* Dedicated On-Demand Immich Photos Tab (lazy-loads thumbnails only when opened) */}
       {journalDayKey && immichMeta.configured && (

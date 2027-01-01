@@ -20,6 +20,8 @@ import type {
   CarddavContactSummary,
   ClipPageRequest,
   ClipPageResponse,
+  TranslateTextRequest,
+  TranslateTextResponse,
   CreateEntityInput,
   CreatePredicateInput,
   BatchToggleNextcloudTasksResult,
@@ -1183,6 +1185,16 @@ export const api = {
       });
     }
     return invoke<ClipPageResponse>("clip_web_page", { payload });
+  },
+
+  translateText(payload: TranslateTextRequest): Promise<TranslateTextResponse> {
+    if (!isTauriRuntime()) {
+      return webFetch<TranslateTextResponse>("/api/v1/web/translate", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    }
+    return invoke<TranslateTextResponse>("translate_text", { payload });
   },
 };
 

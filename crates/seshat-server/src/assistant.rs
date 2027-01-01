@@ -3392,6 +3392,183 @@ pub async fn ocr_attachment_bytes(
     Ok(cleaned)
 }
 
+/// Translates a message or note faithfully into `target_lang` using the configured AI provider
+/// (Gemini, Anthropic, OpenAI-compatible, or local Ollama). Preserves tone, paragraphs, numbers,
+/// dates, names, and links, returning only the translated text.
+pub async fn translate_text(
+    cfg: &AssistantConfig,
+    text: &str,
+    source_lang: Option<&str>,
+    target_lang: &str,
+    context_hint: Option<&str>,
+) -> Result<String, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("Kein Text zum Übersetzen vorhanden.".into());
+    }
+    let target = target_lang.trim();
+    if target.is_empty() {
+        return Err("Zielsprache fehlt.".into());
+    }
+
+    let source_clause = match source_lang.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto")) {
+        Some(src) => format!("aus dem {src} "),
+        None => String::new(),
+    };
+    let context_clause = match context_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ctx) => format!(" Kontext: {ctx}."),
+        None => String::new(),
+    };
+
+    let system_prompt = format!(
+        "Du bist ein präziser, natürlicher Übersetzer für persönliche und geschäftliche Korrespondenz. \
+         Übersetze den folgenden Text {source_clause}ins {target}.{context_clause} \
+         Bewahre Tonfall, Höflichkeitsform (Du/Sie), Absätze, Zeilenumbrüche, Aufzählungen, Namen, Zahlen, Daten und Links exakt. \
+         Gib ausschließlich die fertige Übersetzung ohne Einleitung, Anführungszeichen oder Kommentare aus."
+    );
+
+    let timeout_secs = if matches!(cfg.provider_id.as_str(), "ollama" | "custom") {
+        120
+    } else {
+        60
+    };
+    let client = Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| format!("HTTP-Client-Fehler: {e}"))?;
+
+    let raw_text = match cfg.kind {
+        AiProviderKind::Gemini => {
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+                cfg.model
+            );
+            let body = json!({
+                "system_instruction": {
+                    "parts": [{ "text": system_prompt }]
+                },
+                "contents": [{
+                    "role": "user",
+                    "parts": [{ "text": trimmed }]
+                }],
+                "generationConfig": { "temperature": 0.15 }
+            });
+            let resp = client
+                .post(&url)
+                .header("x-goog-api-key", &cfg.api_key)
+                .header("Content-Type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .map_err(|e| format!("Gemini-Übersetzung fehlgeschlagen: {e}"))?;
+            let status = resp.status();
+            let resp_text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!(
+                    "Gemini-Übersetzung HTTP {status}: {}",
+                    resp_text.chars().take(240).collect::<String>()
+                ));
+            }
+            let parsed: JsonValue = serde_json::from_str(&resp_text)
+                .map_err(|e| format!("Gemini JSON-Fehler: {e}"))?;
+            parsed
+                .pointer("/candidates/0/content/parts")
+                .and_then(|v| v.as_array())
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default()
+        }
+        AiProviderKind::Anthropic => {
+            let url = format!("{}/v1/messages", cfg.base_url.trim_end_matches('/'));
+            let body = json!({
+                "model": cfg.model,
+                "max_tokens": 4096,
+                "temperature": 0.15,
+                "system": system_prompt,
+                "messages": [{ "role": "user", "content": trimmed }]
+            });
+            let resp = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("x-api-key", &cfg.api_key)
+                .header("anthropic-version", "2023-06-01")
+                .body(body.to_string())
+                .send()
+                .await
+                .map_err(|e| format!("Anthropic-Übersetzung fehlgeschlagen: {e}"))?;
+            let status = resp.status();
+            let resp_text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!(
+                    "Anthropic-Übersetzung HTTP {status}: {}",
+                    resp_text.chars().take(240).collect::<String>()
+                ));
+            }
+            let parsed: JsonValue = serde_json::from_str(&resp_text)
+                .map_err(|e| format!("Anthropic JSON-Fehler: {e}"))?;
+            parsed
+                .get("content")
+                .and_then(|v| v.as_array())
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default()
+        }
+        AiProviderKind::OpenAiCompatible => {
+            let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
+            let body = json!({
+                "model": cfg.model,
+                "temperature": 0.15,
+                "messages": [
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": trimmed }
+                ]
+            });
+            let mut req = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+            if !cfg.api_key.is_empty() {
+                req = req.bearer_auth(&cfg.api_key);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("KI-Übersetzung fehlgeschlagen: {e}"))?;
+            let status = resp.status();
+            let resp_text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!(
+                    "KI-Übersetzung HTTP {status}: {}",
+                    resp_text.chars().take(240).collect::<String>()
+                ));
+            }
+            let parsed: JsonValue = serde_json::from_str(&resp_text)
+                .map_err(|e| format!("KI JSON-Fehler: {e}"))?;
+            parsed
+                .pointer("/choices/0/message/content")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string()
+        }
+    };
+
+    let cleaned = raw_text.trim().to_string();
+    if cleaned.is_empty() {
+        return Err("Die KI hat keine Übersetzung zurückgegeben.".into());
+    }
+    Ok(cleaned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -155,6 +155,7 @@ pub fn run() {
             commands::unlink_entity_carddav_contact,
             commands::bulk_sync_carddav_contacts,
             commands::clip_web_page,
+            commands::translate_text,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Seshat");

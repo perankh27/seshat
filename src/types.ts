@@ -1292,3 +1292,20 @@ export interface ClipPageResponse {
   appendedTurns?: number;
   unchanged?: boolean;
 }
+
+export interface TranslateTextRequest {
+  text: string;
+  sourceLang?: string;
+  targetLang: string;
+  entityId?: string;
+  contextHint?: string;
+}
+
+export interface TranslateTextResponse {
+  translatedText: string;
+  targetLang: string;
+  sourceLang?: string | null;
+  provider: string;
+  model: string;
+  sensitiveMode: boolean;
+}
