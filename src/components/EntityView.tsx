@@ -1132,6 +1132,351 @@ export function EntityView({
   const isCompactJournal = Boolean(journalDayKey && onOpenJournalDay);
   const primaryJournalType = isCompactJournal ? types[0] ?? null : null;
 
+  const journalTabConfigControl = journalDayKey ? (
+    <div className="journal-day-tab-config-wrap">
+      <button
+        type="button"
+        className="icon-btn journal-tab-cfg-btn"
+        title={tx("Tagesjournal-Tabs konfigurieren (Relationen nach Datum)", "Configure daily journal tabs (relations by date)")}
+        aria-label={tx("Tagesjournal-Tabs konfigurieren", "Configure daily journal tabs")}
+        onClick={() => setDayTabConfigOpen((v) => !v)}
+      >
+        <Settings size={14} />
+      </button>
+      {dayTabConfigOpen && (
+        <div className="journal-day-tab-popover" role="dialog" aria-label={tx("Tages-Tabs wählen", "Choose day tabs")}>
+          <div className="journal-day-tab-popover-head">
+            <strong>{tx("Tagesjournal-Tabs (nach Datum)", "Daily journal tabs (by date)")}</strong>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setDayTabConfigOpen(false)}
+              aria-label={tx("Schließen", "Close")}
+            >
+              <X size={13} />
+            </button>
+          </div>
+          <p className="journal-day-tab-popover-hint">
+            {tx(
+              "Objekte der ausgewählten Typen mit passendem Datum erscheinen automatisch als eigener Tab.",
+              "Objects of selected types matching this date appear automatically as their own tab.",
+            )}
+          </p>
+          <div className="journal-day-tab-popover-list">
+            {allTypes
+              .filter((t) => t.id !== workspaceModel.journalTypeId)
+              .map((t) => {
+                const active = workspaceModel.journalTabTypeIds.includes(t.id);
+                return (
+                  <label key={t.id} className="type-db-col-check">
+                    <input
+                      type="checkbox"
+                      checked={active}
+                      onChange={() => toggleJournalTabType(t.id)}
+                    />
+                    <span>
+                      {t.icon} {t.title}
+                    </span>
+                  </label>
+                );
+              })}
+          </div>
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  const entityTabsBar = (
+    <div
+      className={isCompactJournal ? "entity-tabs journal-inline-tabs" : "entity-tabs"}
+      role="tablist"
+      aria-label={tx("Objekt-Bereiche", "Object sections")}
+      onKeyDown={handleTabKeyDown}
+      onWheel={
+        isCompactJournal
+          ? (e) => {
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.currentTarget.scrollWidth > e.currentTarget.clientWidth) {
+                e.currentTarget.scrollLeft += e.deltaY;
+              }
+            }
+          : undefined
+      }
+    >
+      <button
+        ref={(el) => {
+          tabRefs.current.notes = el;
+        }}
+        type="button"
+        role="tab"
+        id="entity-tab-notes"
+        aria-selected={activeTab === "notes"}
+        tabIndex={activeTab === "notes" ? 0 : -1}
+        className="entity-tab"
+        data-active={activeTab === "notes"}
+        onClick={() => setActiveTab("notes")}
+      >
+        <FileText size={15} />
+        <span>{tx("Notizen", "Notes")}</span>
+      </button>
+      {showTranslationTab && (
+        <button
+          ref={(el) => {
+            tabRefs.current.translation = el;
+          }}
+          type="button"
+          role="tab"
+          id="entity-tab-translation"
+          aria-selected={activeTab === "translation"}
+          tabIndex={activeTab === "translation" ? 0 : -1}
+          className="entity-tab"
+          data-active={activeTab === "translation"}
+          onClick={() => setActiveTab("translation")}
+          title={
+            detectedContactLang
+              ? tx(
+                  `Zweisprachige Ansicht & Übersetzung (${detectedContactLang.lang.nameDe} erkannt)`,
+                  `Bilingual view & translation (${detectedContactLang.lang.nameEn} detected)`,
+                )
+              : tx(
+                  "Zweisprachige Ansicht & Übersetzung dieser Kommunikation",
+                  "Bilingual view & translation for this communication",
+                )
+          }
+        >
+          <Languages size={15} />
+          <span>{tx("Übersetzung", "Translation")}</span>
+          {translationTabBadge && (
+            <span className="entity-tab-count">{translationTabBadge}</span>
+          )}
+        </button>
+      )}
+      {journalDayKey &&
+        journalTabTypes.map((jt) => {
+          const tabKey = `daytype:${jt.id}`;
+          const count = dayRelated.filter((item) => item.typeIds.includes(jt.id)).length;
+          return (
+            <button
+              key={jt.id}
+              ref={(el) => {
+                tabRefs.current[tabKey] = el;
+              }}
+              type="button"
+              role="tab"
+              id={`entity-tab-${tabKey}`}
+              aria-selected={activeTab === tabKey}
+              tabIndex={activeTab === tabKey ? 0 : -1}
+              className="entity-tab"
+              data-active={activeTab === tabKey}
+              onClick={() => setActiveTab(tabKey)}
+            >
+              <span>{jt.icon}</span>
+              <span>{jt.title}</span>
+              <span className="entity-tab-count">{count}</span>
+            </button>
+          );
+        })}
+      {journalDayKey && immichMeta.configured && (
+        <button
+          ref={(el) => {
+            tabRefs.current.photos = el;
+          }}
+          type="button"
+          role="tab"
+          id="entity-tab-photos"
+          aria-selected={activeTab === "photos"}
+          tabIndex={activeTab === "photos" ? 0 : -1}
+          className="entity-tab"
+          data-active={activeTab === "photos"}
+          onClick={() => setActiveTab("photos")}
+          title={tx("Immich-Fotos von diesem Tag anzeigen", "View Immich photos from this day")}
+        >
+          <Camera size={15} />
+          <span>{tx("Fotos", "Photos")}</span>
+          <span className="entity-tab-count">{immichMeta.count}</span>
+        </button>
+      )}
+      {journalDayKey && weatherEnabled && (
+        <button
+          ref={(el) => {
+            tabRefs.current.weather = el;
+          }}
+          type="button"
+          role="tab"
+          id="entity-tab-weather"
+          aria-selected={activeTab === "weather"}
+          tabIndex={activeTab === "weather" ? 0 : -1}
+          className="entity-tab"
+          data-active={activeTab === "weather"}
+          onClick={() => setActiveTab("weather")}
+          title={tx(
+            "Wettervorhersage, DWD-Regenradar & Prognose-Abgleich anzeigen",
+            "View weather forecast, DWD rain radar & forecast comparison",
+          )}
+        >
+          <CloudSun size={15} />
+          <span>{tx("Wetter", "Weather")}</span>
+          {(() => {
+            const s =
+              weatherMeta.data?.dayKind === "past"
+                ? weatherMeta.data?.actual
+                : weatherMeta.data?.liveForecast;
+            if (!s) return null;
+            const ic = describeWmo(s.weatherCode, locale).icon;
+            return (
+              <span className="entity-tab-count">
+                {ic} {s.tempMax !== null ? `${Math.round(s.tempMax)}°` : ""}
+              </span>
+            );
+          })()}
+        </button>
+      )}
+      {journalDayKey && onEnsureJournalDay && (
+        <button
+          ref={(el) => {
+            tabRefs.current.carryover = el;
+          }}
+          type="button"
+          role="tab"
+          id="entity-tab-carryover"
+          aria-selected={activeTab === "carryover"}
+          tabIndex={activeTab === "carryover" ? 0 : -1}
+          className="entity-tab"
+          data-active={activeTab === "carryover"}
+          data-has-open={carryoverCount > 0 ? "true" : undefined}
+          onClick={() => setActiveTab("carryover")}
+          title={tx(
+            "Offene Aufgaben aus vorherigen Tagen einblenden & übernehmen",
+            "Show & carry over open tasks from previous days",
+          )}
+        >
+          <ListChecks size={15} />
+          <span>{tx("Offen", "Open")}</span>
+          <span className="entity-tab-count">{carryoverCount}</span>
+        </button>
+      )}
+      {objectRelationTabs.map((relTab) => (
+        <button
+          key={relTab.key}
+          ref={(el) => {
+            tabRefs.current[relTab.key] = el;
+          }}
+          type="button"
+          role="tab"
+          id={`entity-tab-${relTab.key}`}
+          aria-selected={activeTab === relTab.key}
+          tabIndex={activeTab === relTab.key ? 0 : -1}
+          className="entity-tab"
+          data-active={activeTab === relTab.key}
+          onClick={() => setActiveTab(relTab.key)}
+          title={
+            relTab.direction === "out"
+              ? `${relTab.predicate.title} (${relTab.cardinalityLabel})`
+              : `${relTab.label} ← ${relTab.predicate.title} (${relTab.cardinalityLabel})`
+          }
+        >
+          <span>{relTab.icon}</span>
+          <span>{relTab.label}</span>
+          <span className="entity-tab-count">{relTab.items.length}</span>
+        </button>
+      ))}
+      {objectPropertyTabs.map(({ key: propKey, summary: propSum }) => (
+        <button
+          key={propKey}
+          ref={(el) => {
+            tabRefs.current[propKey] = el;
+          }}
+          type="button"
+          role="tab"
+          id={`entity-tab-${propKey}`}
+          aria-selected={activeTab === propKey}
+          tabIndex={activeTab === propKey ? 0 : -1}
+          className="entity-tab"
+          data-active={activeTab === propKey}
+          onClick={() => setActiveTab(propKey)}
+          title={tx(
+            `${propSum.predicate.title}-Verlauf & Schnelleingabe`,
+            `${propSum.predicate.title} history & quick entry`,
+          )}
+        >
+          <span>{propSum.predicate.icon}</span>
+          <span>{propSum.predicate.title}</span>
+          <span className="entity-tab-count">{propSum.totalCount}</span>
+        </button>
+      ))}
+      <button
+        ref={(el) => {
+          tabRefs.current.media = el;
+        }}
+        type="button"
+        role="tab"
+        id="entity-tab-media"
+        aria-selected={activeTab === "media"}
+        tabIndex={activeTab === "media" ? 0 : -1}
+        className="entity-tab"
+        data-active={activeTab === "media"}
+        onClick={() => setActiveTab("media")}
+      >
+        <ImageIcon size={15} />
+        <span>{tx("Bilder & Anhänge", "Media & Files")}</span>
+        <span className="entity-tab-count">{attachments.length}</span>
+      </button>
+      <button
+        ref={(el) => {
+          tabRefs.current.properties = el;
+        }}
+        type="button"
+        role="tab"
+        id="entity-tab-properties"
+        aria-selected={activeTab === "properties"}
+        tabIndex={activeTab === "properties" ? 0 : -1}
+        className="entity-tab"
+        data-active={activeTab === "properties"}
+        onClick={() => setActiveTab("properties")}
+      >
+        <SlidersHorizontal size={15} />
+        <span>{tx("Eigenschaften", "Properties")}</span>
+        <span className="entity-tab-count">{shownPropTotal}</span>
+      </button>
+      <button
+        ref={(el) => {
+          tabRefs.current.links = el;
+        }}
+        type="button"
+        role="tab"
+        id="entity-tab-links"
+        aria-selected={activeTab === "links"}
+        tabIndex={activeTab === "links" ? 0 : -1}
+        className="entity-tab"
+        data-active={activeTab === "links"}
+        onClick={() => setActiveTab("links")}
+      >
+        <Link2 size={15} />
+        <span>{tx("Verknüpfungen", "Links")}</span>
+        <span className="entity-tab-count">{totalLinksCount}</span>
+      </button>
+      {journalDayKey && (
+        <button
+          ref={(el) => {
+            tabRefs.current.daylog = el;
+          }}
+          type="button"
+          role="tab"
+          id="entity-tab-daylog"
+          aria-selected={activeTab === "daylog"}
+          tabIndex={activeTab === "daylog" ? 0 : -1}
+          className="entity-tab"
+          data-active={activeTab === "daylog"}
+          onClick={() => setActiveTab("daylog")}
+        >
+          <CalendarClock size={15} />
+          <span>{tx("Protokolliert", "Logged")}</span>
+          <span className="entity-tab-count">{dayFacts.length}</span>
+        </button>
+      )}
+      {!isCompactJournal && journalTabConfigControl}
+    </div>
+  );
+
   return (
     <div className="main-inner" data-journal={isCompactJournal ? "true" : undefined}>
       {entity.archived && (
@@ -1153,45 +1498,46 @@ export function EntityView({
         </div>
       )}
 
-      {/* Header: Ultra-compact 1-row sticky bar for Daily Journals; full header for regular objects */}
+      {/* Header: Ultra-compact 1-row sticky bar for Daily Journals (Date nav + inline Tabs + Actions); full header for regular objects */}
       {isCompactJournal && journalDayKey && onOpenJournalDay ? (
         <header className="entity-header entity-header-journal-sticky">
           <div className="journal-sticky-row">
-            {primaryJournalType && (
-              <button
-                type="button"
-                className="pill pill-type-link journal-sticky-type-pill"
-                onClick={(e) => {
-                  setTypeMenu(null);
-                  if ((e.ctrlKey || e.metaKey) && onOpenTypeInSplit) {
-                    onOpenTypeInSplit(primaryJournalType.id);
-                  } else if (onOpenType) {
-                    onOpenType(primaryJournalType.id);
-                  }
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setTypeMenuFilter("");
-                  setTypeMenu({
-                    type: primaryJournalType,
-                    x: Math.max(12, Math.min(e.clientX, window.innerWidth - 310)),
-                    y: Math.max(12, Math.min(e.clientY, window.innerHeight - 380)),
-                  });
-                }}
-                title={tx(
-                  `Alle ${typeCounts.get(primaryJournalType.id) ?? 0} Objekte vom Typ „${primaryJournalType.title}“ anzeigen · Rechtsklick für Schnellliste`,
-                  `Show all ${typeCounts.get(primaryJournalType.id) ?? 0} objects of type "${primaryJournalType.title}" · Right-click for quick list`,
-                )}
-              >
-                <span>{primaryJournalType.icon}</span>
-                <span>{primaryJournalType.title}</span>
-                {(typeCounts.get(primaryJournalType.id) ?? 0) > 0 && (
-                  <span className="pill-type-count">{typeCounts.get(primaryJournalType.id)}</span>
-                )}
-              </button>
-            )}
+            <div className="journal-sticky-left">
+              {primaryJournalType && (
+                <button
+                  type="button"
+                  className="pill pill-type-link journal-sticky-type-pill"
+                  onClick={(e) => {
+                    setTypeMenu(null);
+                    if ((e.ctrlKey || e.metaKey) && onOpenTypeInSplit) {
+                      onOpenTypeInSplit(primaryJournalType.id);
+                    } else if (onOpenType) {
+                      onOpenType(primaryJournalType.id);
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setTypeMenuFilter("");
+                    setTypeMenu({
+                      type: primaryJournalType,
+                      x: Math.max(12, Math.min(e.clientX, window.innerWidth - 310)),
+                      y: Math.max(12, Math.min(e.clientY, window.innerHeight - 380)),
+                    });
+                  }}
+                  title={tx(
+                    `Alle ${typeCounts.get(primaryJournalType.id) ?? 0} Objekte vom Typ „${primaryJournalType.title}“ anzeigen · Rechtsklick für Schnellliste`,
+                    `Show all ${typeCounts.get(primaryJournalType.id) ?? 0} objects of type "${primaryJournalType.title}" · Right-click for quick list`,
+                  )}
+                >
+                  <span>{primaryJournalType.icon}</span>
+                  <span className="journal-sticky-type-label">{primaryJournalType.title}</span>
+                  {(typeCounts.get(primaryJournalType.id) ?? 0) > 0 && (
+                    <span className="pill-type-count">{typeCounts.get(primaryJournalType.id)}</span>
+                  )}
+                </button>
+              )}
 
-            <div className="journal-sticky-nav-group">
+              <div className="journal-sticky-nav-group">
               <button
                 type="button"
                 className="icon-btn journal-nav-arrow-btn"
@@ -1259,8 +1605,12 @@ export function EntityView({
                 </button>
               )}
             </div>
+            </div>
+
+            {entityTabsBar}
 
             <div className="journal-sticky-right">
+              {journalTabConfigControl}
               {onToggleFavorite && (
                 <button
                   type="button"
@@ -1829,338 +2179,8 @@ export function EntityView({
       </header>
       )}
 
-      {/* Object View Tabs */}
-      <div
-        className="entity-tabs"
-        role="tablist"
-        aria-label={tx("Objekt-Bereiche", "Object sections")}
-        onKeyDown={handleTabKeyDown}
-      >
-        <button
-          ref={(el) => {
-            tabRefs.current.notes = el;
-          }}
-          type="button"
-          role="tab"
-          id="entity-tab-notes"
-          aria-selected={activeTab === "notes"}
-          tabIndex={activeTab === "notes" ? 0 : -1}
-          className="entity-tab"
-          data-active={activeTab === "notes"}
-          onClick={() => setActiveTab("notes")}
-        >
-          <FileText size={15} />
-          <span>{tx("Notizen", "Notes")}</span>
-        </button>
-        {showTranslationTab && (
-          <button
-            ref={(el) => {
-              tabRefs.current.translation = el;
-            }}
-            type="button"
-            role="tab"
-            id="entity-tab-translation"
-            aria-selected={activeTab === "translation"}
-            tabIndex={activeTab === "translation" ? 0 : -1}
-            className="entity-tab"
-            data-active={activeTab === "translation"}
-            onClick={() => setActiveTab("translation")}
-            title={
-              detectedContactLang
-                ? tx(
-                    `Zweisprachige Ansicht & Übersetzung (${detectedContactLang.lang.nameDe} erkannt)`,
-                    `Bilingual view & translation (${detectedContactLang.lang.nameEn} detected)`,
-                  )
-                : tx(
-                    "Zweisprachige Ansicht & Übersetzung dieser Kommunikation",
-                    "Bilingual view & translation for this communication",
-                  )
-            }
-          >
-            <Languages size={15} />
-            <span>{tx("Übersetzung", "Translation")}</span>
-            {translationTabBadge && (
-              <span className="entity-tab-count">{translationTabBadge}</span>
-            )}
-          </button>
-        )}
-        {journalDayKey &&
-          journalTabTypes.map((jt) => {
-            const tabKey = `daytype:${jt.id}`;
-            const count = dayRelated.filter((item) => item.typeIds.includes(jt.id)).length;
-            return (
-              <button
-                key={jt.id}
-                ref={(el) => {
-                  tabRefs.current[tabKey] = el;
-                }}
-                type="button"
-                role="tab"
-                id={`entity-tab-${tabKey}`}
-                aria-selected={activeTab === tabKey}
-                tabIndex={activeTab === tabKey ? 0 : -1}
-                className="entity-tab"
-                data-active={activeTab === tabKey}
-                onClick={() => setActiveTab(tabKey)}
-              >
-                <span>{jt.icon}</span>
-                <span>{jt.title}</span>
-                <span className="entity-tab-count">{count}</span>
-              </button>
-            );
-          })}
-        {journalDayKey && immichMeta.configured && (
-          <button
-            ref={(el) => {
-              tabRefs.current.photos = el;
-            }}
-            type="button"
-            role="tab"
-            id="entity-tab-photos"
-            aria-selected={activeTab === "photos"}
-            tabIndex={activeTab === "photos" ? 0 : -1}
-            className="entity-tab"
-            data-active={activeTab === "photos"}
-            onClick={() => setActiveTab("photos")}
-            title={tx("Immich-Fotos von diesem Tag anzeigen", "View Immich photos from this day")}
-          >
-            <Camera size={15} />
-            <span>{tx("Fotos", "Photos")}</span>
-            <span className="entity-tab-count">{immichMeta.count}</span>
-          </button>
-        )}
-        {journalDayKey && weatherEnabled && (
-          <button
-            ref={(el) => {
-              tabRefs.current.weather = el;
-            }}
-            type="button"
-            role="tab"
-            id="entity-tab-weather"
-            aria-selected={activeTab === "weather"}
-            tabIndex={activeTab === "weather" ? 0 : -1}
-            className="entity-tab"
-            data-active={activeTab === "weather"}
-            onClick={() => setActiveTab("weather")}
-            title={tx(
-              "Wettervorhersage, DWD-Regenradar & Prognose-Abgleich anzeigen",
-              "View weather forecast, DWD rain radar & forecast comparison",
-            )}
-          >
-            <CloudSun size={15} />
-            <span>{tx("Wetter", "Weather")}</span>
-            {(() => {
-              const s =
-                weatherMeta.data?.dayKind === "past"
-                  ? weatherMeta.data?.actual
-                  : weatherMeta.data?.liveForecast;
-              if (!s) return null;
-              const ic = describeWmo(s.weatherCode, locale).icon;
-              return (
-                <span className="entity-tab-count">
-                  {ic} {s.tempMax !== null ? `${Math.round(s.tempMax)}°` : ""}
-                </span>
-              );
-            })()}
-          </button>
-        )}
-        {journalDayKey && onEnsureJournalDay && (
-          <button
-            ref={(el) => {
-              tabRefs.current.carryover = el;
-            }}
-            type="button"
-            role="tab"
-            id="entity-tab-carryover"
-            aria-selected={activeTab === "carryover"}
-            tabIndex={activeTab === "carryover" ? 0 : -1}
-            className="entity-tab"
-            data-active={activeTab === "carryover"}
-            data-has-open={carryoverCount > 0 ? "true" : undefined}
-            onClick={() => setActiveTab("carryover")}
-            title={tx(
-              "Offene Aufgaben aus vorherigen Tagen einblenden & übernehmen",
-              "Show & carry over open tasks from previous days",
-            )}
-          >
-            <ListChecks size={15} />
-            <span>{tx("Offen", "Open")}</span>
-            <span className="entity-tab-count">{carryoverCount}</span>
-          </button>
-        )}
-        {objectRelationTabs.map((relTab) => (
-          <button
-            key={relTab.key}
-            ref={(el) => {
-              tabRefs.current[relTab.key] = el;
-            }}
-            type="button"
-            role="tab"
-            id={`entity-tab-${relTab.key}`}
-            aria-selected={activeTab === relTab.key}
-            tabIndex={activeTab === relTab.key ? 0 : -1}
-            className="entity-tab"
-            data-active={activeTab === relTab.key}
-            onClick={() => setActiveTab(relTab.key)}
-            title={
-              relTab.direction === "out"
-                ? `${relTab.predicate.title} (${relTab.cardinalityLabel})`
-                : `${relTab.label} ← ${relTab.predicate.title} (${relTab.cardinalityLabel})`
-            }
-          >
-            <span>{relTab.icon}</span>
-            <span>{relTab.label}</span>
-            <span className="entity-tab-count">{relTab.items.length}</span>
-          </button>
-        ))}
-        {objectPropertyTabs.map(({ key: propKey, summary: propSum }) => (
-          <button
-            key={propKey}
-            ref={(el) => {
-              tabRefs.current[propKey] = el;
-            }}
-            type="button"
-            role="tab"
-            id={`entity-tab-${propKey}`}
-            aria-selected={activeTab === propKey}
-            tabIndex={activeTab === propKey ? 0 : -1}
-            className="entity-tab"
-            data-active={activeTab === propKey}
-            onClick={() => setActiveTab(propKey)}
-            title={tx(
-              `${propSum.predicate.title}-Verlauf & Schnelleingabe`,
-              `${propSum.predicate.title} history & quick entry`,
-            )}
-          >
-            <span>{propSum.predicate.icon}</span>
-            <span>{propSum.predicate.title}</span>
-            <span className="entity-tab-count">{propSum.totalCount}</span>
-          </button>
-        ))}
-        <button
-          ref={(el) => {
-            tabRefs.current.media = el;
-          }}
-          type="button"
-          role="tab"
-          id="entity-tab-media"
-          aria-selected={activeTab === "media"}
-          tabIndex={activeTab === "media" ? 0 : -1}
-          className="entity-tab"
-          data-active={activeTab === "media"}
-          onClick={() => setActiveTab("media")}
-        >
-          <ImageIcon size={15} />
-          <span>{tx("Bilder & Anhänge", "Media & Files")}</span>
-          <span className="entity-tab-count">{attachments.length}</span>
-        </button>
-        <button
-          ref={(el) => {
-            tabRefs.current.properties = el;
-          }}
-          type="button"
-          role="tab"
-          id="entity-tab-properties"
-          aria-selected={activeTab === "properties"}
-          tabIndex={activeTab === "properties" ? 0 : -1}
-          className="entity-tab"
-          data-active={activeTab === "properties"}
-          onClick={() => setActiveTab("properties")}
-        >
-          <SlidersHorizontal size={15} />
-          <span>{tx("Eigenschaften", "Properties")}</span>
-          <span className="entity-tab-count">{shownPropTotal}</span>
-        </button>
-        <button
-          ref={(el) => {
-            tabRefs.current.links = el;
-          }}
-          type="button"
-          role="tab"
-          id="entity-tab-links"
-          aria-selected={activeTab === "links"}
-          tabIndex={activeTab === "links" ? 0 : -1}
-          className="entity-tab"
-          data-active={activeTab === "links"}
-          onClick={() => setActiveTab("links")}
-        >
-          <Link2 size={15} />
-          <span>{tx("Verknüpfungen", "Links")}</span>
-          <span className="entity-tab-count">{totalLinksCount}</span>
-        </button>
-        {journalDayKey && (
-          <button
-            ref={(el) => {
-              tabRefs.current.daylog = el;
-            }}
-            type="button"
-            role="tab"
-            id="entity-tab-daylog"
-            aria-selected={activeTab === "daylog"}
-            tabIndex={activeTab === "daylog" ? 0 : -1}
-            className="entity-tab"
-            data-active={activeTab === "daylog"}
-            onClick={() => setActiveTab("daylog")}
-          >
-            <CalendarClock size={15} />
-            <span>{tx("Protokolliert", "Logged")}</span>
-            <span className="entity-tab-count">{dayFacts.length}</span>
-          </button>
-        )}
-        {journalDayKey && (
-          <div className="journal-day-tab-config-wrap">
-            <button
-              type="button"
-              className="icon-btn"
-              title={tx("Tagesjournal-Tabs konfigurieren (Relationen nach Datum)", "Configure daily journal tabs (relations by date)")}
-              aria-label={tx("Tagesjournal-Tabs konfigurieren", "Configure daily journal tabs")}
-              onClick={() => setDayTabConfigOpen((v) => !v)}
-            >
-              <Settings size={14} />
-            </button>
-            {dayTabConfigOpen && (
-              <div className="journal-day-tab-popover" role="dialog" aria-label={tx("Tages-Tabs wählen", "Choose day tabs")}>
-                <div className="journal-day-tab-popover-head">
-                  <strong>{tx("Tagesjournal-Tabs (nach Datum)", "Daily journal tabs (by date)")}</strong>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => setDayTabConfigOpen(false)}
-                    aria-label={tx("Schließen", "Close")}
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-                <p className="journal-day-tab-popover-hint">
-                  {tx(
-                    "Objekte der ausgewählten Typen mit passendem Datum erscheinen automatisch als eigener Tab.",
-                    "Objects of selected types matching this date appear automatically as their own tab.",
-                  )}
-                </p>
-                <div className="journal-day-tab-popover-list">
-                  {allTypes
-                    .filter((t) => t.id !== workspaceModel.journalTypeId)
-                    .map((t) => {
-                      const active = workspaceModel.journalTabTypeIds.includes(t.id);
-                      return (
-                        <label key={t.id} className="type-db-col-check">
-                          <input
-                            type="checkbox"
-                            checked={active}
-                            onChange={() => toggleJournalTabType(t.id)}
-                          />
-                          <span>
-                            {t.icon} {t.title}
-                          </span>
-                        </label>
-                      );
-                    })}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      {/* Object View Tabs (for regular objects; Daily Journals render them inline in the sticky header) */}
+      {!isCompactJournal && entityTabsBar}
 
       {/* Dedicated Communication Bilingual Translation Tab */}
       {showTranslationTab && (
