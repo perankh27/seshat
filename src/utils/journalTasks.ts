@@ -20,8 +20,22 @@ export interface OpenJournalTask {
   subItemCount: number;
   /** Linked @mentions inside this taskItem */
   mentions: JournalTaskMention[];
+  /** True when the task carries the `!` priority marker (`! Task` or `Task !`) */
+  isPriority: boolean;
   /** Deep-cloned TipTap taskItem JSON node (preserves formatting, links, mentions, sub-lists) */
   nodeJson: Record<string, unknown>;
+}
+
+export function hasTaskPriorityMarker(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed === "!" || trimmed.startsWith("! ") || trimmed.endsWith(" !");
+}
+
+export function stripTaskPriorityMarker(text: string): string {
+  let s = text.trim();
+  while (s.startsWith("! ")) s = s.slice(2).trimStart();
+  while (s.endsWith(" !")) s = s.slice(0, -2).trimEnd();
+  return s === "!" ? "" : s;
 }
 
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -211,6 +225,7 @@ export function extractOpenJournalTasks(
                 text: text || mentions.map((m) => `@${m.label}`).join(" "),
                 subItemCount,
                 mentions,
+                isPriority: hasTaskPriorityMarker(text),
                 nodeJson: deepClone(child),
               });
             }
