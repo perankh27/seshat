@@ -806,6 +806,7 @@ pub struct CaldavTask {
     pub due_date: Option<String>,
     pub completed_at: Option<String>,
     pub anytype_id: String,
+    pub priority: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -818,6 +819,8 @@ pub struct NextcloudTaskItem {
     pub completed: bool,
     pub due_date: Option<String>,
     pub completed_at: Option<String>,
+    #[serde(default)]
+    pub priority: i32,
     pub linked_entity_id: Option<String>,
     pub linked_entity_title: Option<String>,
     pub linked_entity_icon: Option<String>,
@@ -988,6 +991,7 @@ pub fn parse_vtodo_ics(href: &str, ics: &str) -> Option<CaldavTask> {
     let mut due_date: Option<String> = None;
     let mut completed_at: Option<String> = None;
     let mut anytype_id = String::new();
+    let mut priority: i32 = 0;
 
     for raw_line in unfolded.lines() {
         let line = raw_line.trim_end_matches('\r');
@@ -1012,6 +1016,7 @@ pub fn parse_vtodo_ics(href: &str, ics: &str) -> Option<CaldavTask> {
                 "DUE" => due_date = parse_ics_date_ymd(val),
                 "COMPLETED" => completed_at = parse_ics_date_ymd(val),
                 "X-ANYTYPE-ID" => anytype_id = unescape_ics_text(val.trim()),
+                "PRIORITY" => priority = val.trim().parse::<i32>().unwrap_or(0),
                 _ => {}
             }
         }
@@ -1033,6 +1038,7 @@ pub fn parse_vtodo_ics(href: &str, ics: &str) -> Option<CaldavTask> {
         due_date,
         completed_at,
         anytype_id,
+        priority,
     })
 }
 
@@ -1193,6 +1199,47 @@ pub fn mark_vtodo_reopened_ics(ics_data: &str) -> String {
     out
 }
 
+pub fn set_vtodo_priority_ics(ics_data: &str, priority: i32) -> String {
+    let clamped = priority.clamp(0, 9);
+    let now_utc = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let mut out = String::with_capacity(ics_data.len() + 64);
+    let mut in_vtodo = false;
+    let mut priority_inserted = false;
+
+    for raw_line in ics_data.split('\n') {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() && raw_line.is_empty() {
+            continue;
+        }
+        if line == "BEGIN:VTODO" {
+            in_vtodo = true;
+            out.push_str(line);
+            out.push_str("\r\n");
+        } else if line == "END:VTODO" {
+            if !priority_inserted {
+                if clamped > 0 {
+                    out.push_str(&format!("PRIORITY:{clamped}\r\n"));
+                }
+                out.push_str("LAST-MODIFIED:");
+                out.push_str(&now_utc);
+                out.push_str("\r\n");
+                priority_inserted = true;
+            }
+            in_vtodo = false;
+            out.push_str(line);
+            out.push_str("\r\n");
+        } else if in_vtodo
+            && (line.starts_with("PRIORITY:") || line.starts_with("LAST-MODIFIED:"))
+        {
+            continue;
+        } else {
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+    }
+    out
+}
+
 pub fn set_vtodo_due_ics(ics_data: &str, due_ymd: Option<&str>) -> String {
     let target_compact = due_ymd.map(|d| d.replace('-', ""));
     let now_utc = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
@@ -1319,6 +1366,7 @@ async fn create_vtodo_from_journal(
     summary: &str,
     cal_dav_due: &str,
     seshat_url: &str,
+    priority: i32,
 ) -> Option<CaldavTask> {
     let uid = Uuid::new_v4().to_string();
     let now_utc = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
@@ -1333,6 +1381,9 @@ async fn create_vtodo_from_journal(
     ics.push_str(&format!("SUMMARY:{}\r\n", escape_ics_text(summary)));
     if !cal_dav_due.trim().is_empty() {
         ics.push_str(&format!("DUE;VALUE=DATE:{}\r\n", cal_dav_due.trim()));
+    }
+    if priority > 0 {
+        ics.push_str(&format!("PRIORITY:{}\r\n", priority.clamp(1, 9)));
     }
     if !seshat_url.trim().is_empty() {
         ics.push_str(&format!("X-ANYTYPE-ID:{}\r\n", seshat_url.trim()));
@@ -1467,6 +1518,8 @@ pub async fn run_bidirectional_journal_tasks_sync(
         };
 
         // Match existing Nextcloud task: 1) by Seshat UUID in X-ANYTYPE-ID, 2) by exact summary
+        let clean_target_name = journal_sync::strip_priority_marker(target_name);
+        let clean_mention_label = journal_sync::strip_priority_marker(mention_label);
         let matched_idx = nc_tasks
             .iter()
             .position(|t| {
@@ -1475,9 +1528,10 @@ pub async fn run_bidirectional_journal_tasks_sync(
             })
             .or_else(|| {
                 nc_tasks.iter().position(|t| {
-                    let s = t.summary.trim();
-                    s.eq_ignore_ascii_case(target_name)
-                        || (!mention_label.is_empty() && s.eq_ignore_ascii_case(mention_label))
+                    let s = journal_sync::strip_priority_marker(&t.summary);
+                    s.eq_ignore_ascii_case(clean_target_name)
+                        || (!clean_mention_label.is_empty()
+                            && s.eq_ignore_ascii_case(clean_mention_label))
                 })
             });
 
@@ -1487,16 +1541,17 @@ pub async fn run_bidirectional_journal_tasks_sync(
                     if let Some(created) = create_vtodo_from_journal(
                         &client,
                         cfg,
-                        target_name,
+                        clean_target_name,
                         cal_dav_date,
                         &seshat_url,
+                        item.priority,
                     )
                     .await
                     {
                         nc_tasks.push(created);
                         created_in_nextcloud += 1;
                         results.push(JournalTaskSyncAction {
-                            summary: target_name.to_string(),
+                            summary: clean_target_name.to_string(),
                             due: if cal_dav_date.is_empty() {
                                 None
                             } else {
@@ -1511,6 +1566,25 @@ pub async fn run_bidirectional_journal_tasks_sync(
                 let href = nc_tasks[idx].href.clone();
                 let nc_completed = nc_tasks[idx].status.eq_ignore_ascii_case("COMPLETED");
                 let existing_clean_id = extract_clean_object_id(&nc_tasks[idx].anytype_id);
+
+                if item.priority > 0
+                    && (nc_tasks[idx].priority == 0 || nc_tasks[idx].priority >= 5)
+                    && !href.is_empty()
+                {
+                    let target_prio = item.priority;
+                    if update_vtodo_ics(&client, cfg, &href, |ics| {
+                        set_vtodo_priority_ics(ics, target_prio)
+                    })
+                    .await
+                    {
+                        nc_tasks[idx].priority = target_prio;
+                        results.push(JournalTaskSyncAction {
+                            summary: clean_target_name.to_string(),
+                            due: None,
+                            action: "prioritized_in_nextcloud".to_string(),
+                        });
+                    }
+                }
 
                 if existing_clean_id != object_id && !href.is_empty() {
                     if update_vtodo_ics(&client, cfg, &href, |ics| {
@@ -1712,6 +1786,7 @@ pub async fn list_nextcloud_tasks_overview(
                 completed,
                 due_date: t.due_date,
                 completed_at: t.completed_at,
+                priority: t.priority,
                 linked_entity_id,
                 linked_entity_title,
                 linked_entity_icon,
@@ -2088,5 +2163,13 @@ END:VCALENDAR</cal:calendar-data>
 
         let cleared_due = set_vtodo_due_ics(&shifted_timed, None);
         assert!(!cleared_due.contains("DUE"));
+
+        // Priority tests: set PRIORITY:1, parse it back, and clear it
+        let prio_ics = set_vtodo_priority_ics(sample_ics, 1);
+        assert!(prio_ics.contains("PRIORITY:1\r\n"));
+        let parsed = parse_vtodo_ics("/c/t1.ics", &prio_ics).unwrap();
+        assert_eq!(parsed.priority, 1);
+        let cleared_prio = set_vtodo_priority_ics(&prio_ics, 0);
+        assert!(!cleared_prio.contains("PRIORITY:"));
     }
 }

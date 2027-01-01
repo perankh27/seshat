@@ -27,6 +27,31 @@ pub struct JournalCheckboxEntry {
     pub mention_label: String,
     /// YYYYMMDD (CalDAV DATE format)
     pub cal_dav_date: String,
+    /// RFC 5545 priority (1 = high/important via `!` marker, 0 = none)
+    #[serde(default)]
+    pub priority: i32,
+}
+
+/// Recognizes a standalone `!` priority marker at the start (`! Task`) or end (`Task !`).
+pub fn has_priority_marker(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed == "!" || trimmed.starts_with("! ") || trimmed.ends_with(" !")
+}
+
+/// Strips a leading `! ` or trailing ` !` priority marker for clean Nextcloud SUMMARY matching.
+pub fn strip_priority_marker(text: &str) -> &str {
+    let mut s = text.trim();
+    while let Some(rest) = s.strip_prefix("! ") {
+        s = rest.trim_start();
+    }
+    while let Some(rest) = s.strip_suffix(" !") {
+        s = rest.trim_end();
+    }
+    if s == "!" {
+        ""
+    } else {
+        s
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -325,6 +350,8 @@ fn walk_doc_nodes(
         // Extract mentions directly inside this taskItem (excluding nested sub-taskLists)
         let mut mentions: Vec<(String, String)> = Vec::new();
         collect_own_mentions(node, id_by_title_lower, &mut mentions);
+        let own_text = own_text_of(node);
+        let priority = if has_priority_marker(&own_text) { 1 } else { 0 };
 
         for (obj_id, label) in mentions {
             let canonical_title = title_by_id
@@ -340,6 +367,7 @@ fn walk_doc_nodes(
                 object_title: canonical_title,
                 mention_label: label,
                 cal_dav_date: current_date.clone(),
+                priority,
             });
         }
 
@@ -379,6 +407,36 @@ fn walk_doc_nodes(
             );
         }
     }
+}
+
+fn own_text_of(node: &JsonValue) -> String {
+    let mut out = String::new();
+    fn walk(n: &JsonValue, buf: &mut String) {
+        let nt = n.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if nt == "taskList" {
+            return;
+        }
+        if nt == "text" {
+            if let Some(t) = n.get("text").and_then(|v| v.as_str()) {
+                buf.push_str(t);
+            }
+            return;
+        }
+        if nt == "seshatMention" {
+            if let Some(l) = n.pointer("/attrs/label").and_then(|v| v.as_str()) {
+                buf.push('@');
+                buf.push_str(l);
+            }
+            return;
+        }
+        if let Some(children) = n.get("content").and_then(|c| c.as_array()) {
+            for c in children {
+                walk(c, buf);
+            }
+        }
+    }
+    walk(node, &mut out);
+    out
 }
 
 fn collect_own_mentions(
@@ -691,5 +749,18 @@ mod tests {
         let after = scan_journal_checkboxes(&db, 2026, 12).unwrap();
         assert_eq!(after.checkboxes.len(), 1);
         assert!(after.checkboxes[0].checked);
+    }
+
+    #[test]
+    fn priority_marker_detection_and_stripping() {
+        assert!(has_priority_marker("! Steuererklärung prüfen"));
+        assert!(has_priority_marker("Steuererklärung prüfen !"));
+        assert!(has_priority_marker("!"));
+        assert!(!has_priority_marker("Alles Gute!"));
+        assert!(!has_priority_marker("Normale Aufgabe"));
+
+        assert_eq!(strip_priority_marker("! Zahnarzt anrufen"), "Zahnarzt anrufen");
+        assert_eq!(strip_priority_marker("Zahnarzt anrufen !"), "Zahnarzt anrufen");
+        assert_eq!(strip_priority_marker("Normale Aufgabe"), "Normale Aufgabe");
     }
 }
