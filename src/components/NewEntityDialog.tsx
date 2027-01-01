@@ -45,6 +45,7 @@ interface NewEntityDialogProps {
   submitLabel?: string;
   onClose: () => void;
   onCreate: (input: CreateEntityInput, initialFacts?: InitialFactDraft[]) => Promise<void>;
+  onInlineEntityCreated?: () => void;
 }
 
 const QUICK_TYPE_LIMIT = 5;
@@ -83,6 +84,7 @@ export function NewEntityDialog({
   submitLabel,
   onClose,
   onCreate,
+  onInlineEntityCreated,
 }: NewEntityDialogProps) {
   const { locale, tx } = useI18n();
   const monthNames = useMemo(() => getMonthOptions(locale), [locale]);
@@ -93,6 +95,7 @@ export function NewEntityDialog({
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const [selectedTypes, setSelectedTypes] = useState<string[]>(initialTypeIds);
   const [allTypesOpen, setAllTypesOpen] = useState(false);
+  const [inlineCreatedEntities, setInlineCreatedEntities] = useState<EntityListItem[]>([]);
   const [typeQuery, setTypeQuery] = useState("");
   const [typeHighlightIdx, setTypeHighlightIdx] = useState(0);
   const [extraPredIds, setExtraPredIds] = useState<string[]>([]);
@@ -166,6 +169,7 @@ export function NewEntityDialog({
     setShowAllFields(false);
     setApplyTypeTemplate(true);
     setTemplateCache({});
+    setInlineCreatedEntities([]);
     if (kind === "object" && initialTypeIds.length > 0) {
       const matched = types.find((t) => t.id === initialTypeIds[0]);
       setIcon(matched?.icon || "📄");
@@ -912,9 +916,18 @@ export function NewEntityDialog({
                       targetTypes.length > 0
                         ? { title: targetTypes.map((t) => t.title).join(" / ") }
                         : null;
+                    const mergedEntities =
+                      inlineCreatedEntities.length > 0
+                        ? [
+                            ...inlineCreatedEntities.filter(
+                              (ic) => !entities.some((e) => e.id === ic.id),
+                            ),
+                            ...entities,
+                          ]
+                        : entities;
                     const selectableEntities =
                       p.valueType === "entity_ref"
-                        ? entities.filter((ent) =>
+                        ? mergedEntities.filter((ent) =>
                             ent.id === val ||
                             (effectiveTargetTypeIds.length > 0
                               ? ent.types.some((t) => effectiveTargetTypeIds.includes(t.id))
@@ -1025,6 +1038,38 @@ export function NewEntityDialog({
                             entities={selectableEntities}
                             value={val}
                             onChange={(next) => setDraftValue(p.id, next)}
+                            createTypes={targetTypes}
+                            createActionLabel={tx("direkt anlegen", "create directly")}
+                            onCreateNew={async (newTitle, chosenTypeId) => {
+                              const pickedType =
+                                (chosenTypeId
+                                  ? types.find((t) => t.id === chosenTypeId)
+                                  : targetTypes[0]) ?? null;
+                              try {
+                                const created = await api.createEntity({
+                                  kind: "object",
+                                  title: newTitle,
+                                  icon: pickedType?.icon || "📄",
+                                  typeIds: pickedType ? [pickedType.id] : [],
+                                });
+                                const asListItem: EntityListItem = {
+                                  id: created.id,
+                                  kind: created.kind,
+                                  title: created.title,
+                                  icon: created.icon,
+                                  color: created.color,
+                                  updatedAt: created.updatedAt,
+                                  types: pickedType ? [pickedType] : [],
+                                  factCount: 0,
+                                  hasConflict: false,
+                                };
+                                setInlineCreatedEntities((prev) => [asListItem, ...prev]);
+                                setDraftValue(p.id, created.id);
+                                onInlineEntityCreated?.();
+                              } catch (err) {
+                                console.error("Inline entity create failed:", err);
+                              }
+                            }}
                             placeholder={
                               targetType
                                 ? tx(`— ${targetType.title} wählen —`, `— Choose ${targetType.title} —`)

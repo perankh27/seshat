@@ -2465,6 +2465,38 @@ export function EntityView({
         const draftTargetId = relLinkDrafts[relTab.key] ?? "";
         const busy = relBusyKey === relTab.key;
         const isOutSingle = relTab.direction === "out" && relTab.predicate.cardinality !== "many";
+        const relCreateTypes = relTab.createTypeIds
+          .map((id) => allTypes.find((t) => t.id === id))
+          .filter((t): t is EntityRefBadge => Boolean(t));
+
+        const handleCreateAndLink = async (initialTitle: string, chosenTypeId?: string) => {
+          if (busy) return;
+          const created = await onQuickCreateEntity(initialTitle, {
+            typeIds: chosenTypeId ? [chosenTypeId] : relTab.createTypeIds,
+            initialDate: relTab.direction === "in" ? todayKey : undefined,
+            initialPropValues:
+              relTab.direction === "in"
+                ? { [relTab.predicate.id]: entity.id }
+                : undefined,
+          });
+          if (!created) return;
+          if (relTab.direction === "out") {
+            setRelBusyKey(relTab.key);
+            try {
+              const prevFactId =
+                isOutSingle && relTab.items[0]?.factId ? relTab.items[0].factId : undefined;
+              await onRecordFact({
+                subjectId: entity.id,
+                predicateId: relTab.predicate.id,
+                valueEntityId: created.id,
+                supersedesFactId: prevFactId,
+              });
+              setRelLinkDrafts((prev) => ({ ...prev, [relTab.key]: "" }));
+            } finally {
+              setRelBusyKey(null);
+            }
+          }
+        };
 
         return (
           <div
@@ -2492,6 +2524,11 @@ export function EntityView({
                     value={draftTargetId}
                     onChange={(nextId) =>
                       setRelLinkDrafts((prev) => ({ ...prev, [relTab.key]: nextId }))
+                    }
+                    createTypes={relCreateTypes}
+                    createActionLabel={tx("anlegen & verknüpfen", "create & link")}
+                    onCreateNew={(title, chosenTypeId) =>
+                      handleCreateAndLink(title, chosenTypeId)
                     }
                     placeholder={
                       isOutSingle && relTab.items.length > 0
@@ -2542,32 +2579,8 @@ export function EntityView({
                   type="button"
                   className="btn btn-sm"
                   disabled={busy}
-                  onClick={async () => {
-                    if (busy) return;
-                    const created = await onQuickCreateEntity("", {
-                      typeIds: relTab.createTypeIds,
-                      initialDate: relTab.direction === "in" ? todayKey : undefined,
-                      initialPropValues:
-                        relTab.direction === "in"
-                          ? { [relTab.predicate.id]: entity.id }
-                          : undefined,
-                    });
-                    if (!created) return;
-                    if (relTab.direction === "out") {
-                      setRelBusyKey(relTab.key);
-                      try {
-                        const prevFactId =
-                          isOutSingle && relTab.items[0]?.factId ? relTab.items[0].factId : undefined;
-                        await onRecordFact({
-                          subjectId: entity.id,
-                          predicateId: relTab.predicate.id,
-                          valueEntityId: created.id,
-                          supersedesFactId: prevFactId,
-                        });
-                      } finally {
-                        setRelBusyKey(null);
-                      }
-                    }
+                  onClick={() => {
+                    void handleCreateAndLink("");
                   }}
                   title={
                     relTab.createTypeLabel

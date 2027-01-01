@@ -7261,6 +7261,41 @@ dialog::backdrop {
   color: var(--text-muted);
 }
 
+.entity-picker-create-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  padding: 0.25rem;
+}
+
+.entity-picker-create-group[data-has-items="true"] {
+  margin-block-start: 0.25rem;
+  padding-block-start: 0.4rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.entity-picker-create-heading {
+  padding: 0.18rem 0.45rem 0.22rem;
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.entity-picker-create-item {
+  color: var(--accent);
+  font-weight: 550;
+}
+
+.entity-picker-create-plus {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.entity-picker-create-as {
+  font-weight: 450;
+  color: var(--text-muted);
+}
+
 .entity-picker-footer {
   padding: 0.32rem 0.6rem;
   border-block-start: 1px solid var(--border);

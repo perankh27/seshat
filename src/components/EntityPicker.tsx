@@ -8,9 +8,9 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { Check, ChevronDown, Search, X } from "lucide-react";
+import { Check, ChevronDown, Plus, Search, X } from "lucide-react";
 import { useI18n } from "../i18n";
-import type { EntityListItem } from "../types";
+import type { EntityListItem, EntityRefBadge } from "../types";
 
 const MAX_VISIBLE = 50;
 
@@ -28,6 +28,9 @@ export interface EntityPickerProps {
   compact?: boolean;
   className?: string;
   disabled?: boolean;
+  createTypes?: EntityRefBadge[];
+  onCreateNew?: (initialTitle: string, chosenTypeId?: string) => void | Promise<void>;
+  createActionLabel?: string;
 }
 
 interface FloatingStyle {
@@ -52,6 +55,9 @@ export function EntityPicker({
   compact = false,
   className,
   disabled = false,
+  createTypes,
+  onCreateNew,
+  createActionLabel,
 }: EntityPickerProps) {
   const { tx, locale } = useI18n();
   const [open, setOpen] = useState(false);
@@ -95,7 +101,31 @@ export function EntityPicker({
 
   const visibleItems = useMemo(() => filtered.slice(0, MAX_VISIBLE), [filtered]);
   const showClearRow = allowClear && Boolean(value) && query.trim().length === 0;
-  const totalSelectable = visibleItems.length + (showClearRow ? 1 : 0);
+  const trimmedQuery = query.trim();
+  const hasExactMatch = useMemo(() => {
+    if (!trimmedQuery) return false;
+    const norm = trimmedQuery.toLowerCase();
+    return entities.some((e) => e.title.trim().toLowerCase() === norm);
+  }, [entities, trimmedQuery]);
+
+  const createOptions = useMemo<
+    Array<{ key: string; typeId?: string; icon?: string; typeTitle?: string }>
+  >(() => {
+    if (!onCreateNew || !trimmedQuery || hasExactMatch) return [];
+    if (createTypes && createTypes.length > 0) {
+      return createTypes.slice(0, 6).map((t) => ({
+        key: t.id,
+        typeId: t.id,
+        icon: t.icon,
+        typeTitle: t.title,
+      }));
+    }
+    return [{ key: "__generic__" }];
+  }, [onCreateNew, trimmedQuery, hasExactMatch, createTypes]);
+
+  const clearOffset = showClearRow ? 1 : 0;
+  const createStartIdx = clearOffset + visibleItems.length;
+  const totalSelectable = clearOffset + visibleItems.length + createOptions.length;
 
   const defaultPlaceholder =
     placeholder ??
@@ -245,6 +275,13 @@ export function EntityPicker({
     closePicker(true);
   };
 
+  const triggerCreateOption = (chosenTypeId?: string) => {
+    if (!onCreateNew || !trimmedQuery) return;
+    const titleToCreate = trimmedQuery;
+    closePicker(false);
+    void onCreateNew(titleToCreate, chosenTypeId);
+  };
+
   const handleTriggerKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -285,17 +322,17 @@ export function EntityPicker({
       e.preventDefault();
       e.stopPropagation();
       if (totalSelectable === 0) return;
-      if (showClearRow) {
-        if (activeIndex === 0) {
-          selectValue("");
-          return;
-        }
-        const ent = visibleItems[activeIndex - 1];
-        if (ent) selectValue(ent.id);
-      } else {
-        const ent = visibleItems[activeIndex];
-        if (ent) selectValue(ent.id);
+      if (showClearRow && activeIndex === 0) {
+        selectValue("");
+        return;
       }
+      if (activeIndex >= createStartIdx) {
+        const opt = createOptions[activeIndex - createStartIdx];
+        if (opt) triggerCreateOption(opt.typeId);
+        return;
+      }
+      const ent = visibleItems[activeIndex - clearOffset];
+      if (ent) selectValue(ent.id);
     }
   };
 
@@ -437,7 +474,7 @@ export function EntityPicker({
               </button>
             )}
 
-            {visibleItems.length === 0 ? (
+            {visibleItems.length === 0 && createOptions.length === 0 ? (
               <div className="entity-picker-empty">
                 {entities.length === 0
                   ? emptyLabel ?? tx("Keine Objekte vorhanden", "No objects available")
@@ -445,7 +482,7 @@ export function EntityPicker({
               </div>
             ) : (
               visibleItems.map((ent, idx) => {
-                const optionIdx = showClearRow ? idx + 1 : idx;
+                const optionIdx = clearOffset + idx;
                 const isSelected = ent.id === value;
                 const primaryType = ent.types[0];
                 return (
@@ -474,6 +511,52 @@ export function EntityPicker({
                   </button>
                 );
               })
+            )}
+
+            {createOptions.length > 0 && (
+              <div
+                className="entity-picker-create-group"
+                data-has-items={visibleItems.length > 0 ? "true" : undefined}
+              >
+                <div className="entity-picker-create-heading">
+                  {visibleItems.length === 0
+                    ? tx("Kein Treffer — direkt anlegen:", "No match — create directly:")
+                    : createActionLabel ?? tx("Neu anlegen:", "Create new:")}
+                </div>
+                {createOptions.map((opt, idx) => {
+                  const optionIdx = createStartIdx + idx;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      role="option"
+                      aria-selected={false}
+                      data-idx={optionIdx}
+                      data-active={activeIndex === optionIdx}
+                      className="entity-picker-item entity-picker-create-item"
+                      onMouseEnter={() => setActiveIndex(optionIdx)}
+                      onClick={() => triggerCreateOption(opt.typeId)}
+                    >
+                      <Plus size={13} className="entity-picker-create-plus" aria-hidden="true" />
+                      <span className="entity-picker-item-title">
+                        „{trimmedQuery}“
+                        {opt.typeTitle ? (
+                          <span className="entity-picker-create-as">
+                            {" "}
+                            {tx("als", "as")} {opt.icon ? `${opt.icon} ` : ""}
+                            {opt.typeTitle}
+                          </span>
+                        ) : (
+                          <span className="entity-picker-create-as">
+                            {" "}
+                            {createActionLabel ?? tx("neu anlegen", "create new")}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
 

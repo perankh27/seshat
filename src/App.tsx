@@ -3067,6 +3067,11 @@ export function App() {
           prioritizedTypeIds={newDialogPrioritizedTypeIds}
           compactCommunication={newDialogCompactComm}
           submitLabel={newDialogSubmitLabel}
+          onInlineEntityCreated={() => {
+            loadWorkspace(false).catch(() => {});
+            loadSyncStatus().catch(() => {});
+            scheduleAutoSync();
+          }}
           onClose={() => {
             setNewDialogKind(null);
             setNewDialogTypeIds([]);
