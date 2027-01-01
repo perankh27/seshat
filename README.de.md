@@ -30,9 +30,13 @@ Nutze Seshat komplett offline auf **Desktop (Linux, Windows, macOS)** und **Andr
 
 ![Seshat Desktop Workspace](docs/screenshots/desktop-workspace.png)
 
-| Zeitreihen & Verlauf | Quick-Capture (`Strg+K`) | Mobil / iPhone-PWA |
+| Zeitreihen & bitemporaler Verlauf | Interaktives ERD-Schema |
+| :---: | :---: |
+| ![Zeitreihen-Chart](docs/screenshots/timeseries-chart.png) | ![Interaktives ERD-Schema](docs/screenshots/erd-schema.png) |
+
+| Typ-Kanban-Board | Quick-Capture (`Strg+K`) | Mobil / iPhone-PWA |
 | :---: | :---: | :---: |
-| ![Zeitreihen-Chart](docs/screenshots/timeseries-chart.png) | ![Quick-Capture](docs/screenshots/quick-capture.png) | ![Mobile PWA](docs/screenshots/mobile-pwa.png) |
+| ![Kanban-Board](docs/screenshots/kanban-board.png) | ![Quick-Capture](docs/screenshots/quick-capture.png) | ![Mobile PWA](docs/screenshots/mobile-pwa.png) |
 
 ---
 
