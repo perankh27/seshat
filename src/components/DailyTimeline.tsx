@@ -43,6 +43,7 @@ import { EntityPicker } from "./EntityPicker";
 import { FactEditInlineForm } from "./FactEditInlineForm";
 import { JournalTasksPanel } from "./JournalTasksPanel";
 import { NextcloudTasksTab } from "./NextcloudTasksTab";
+import { SearchableSelect } from "./SearchableSelect";
 import {
   extractDocPlainText,
   hasMeaningfulNoteContent,
@@ -561,9 +562,25 @@ export function DailyTimeline({
                 className="input filter-search-input"
                 value={filter.query ?? ""}
                 onChange={(e) => onChangeFilter({ ...filter, query: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && filter.query) {
+                    e.preventDefault();
+                    onChangeFilter({ ...filter, query: "" });
+                  }
+                }}
                 placeholder={tx("Text / Notiz filtern…", "Filter text / note…")}
                 aria-label={tx("Text filtern", "Filter text")}
               />
+              {filter.query && (
+                <button
+                  type="button"
+                  className="search-clear-btn"
+                  aria-label={tx("Textfilter leeren", "Clear text filter")}
+                  onClick={() => onChangeFilter({ ...filter, query: "" })}
+                >
+                  <X size={13} />
+                </button>
+              )}
             </div>
 
             <EntityPicker
@@ -578,21 +595,24 @@ export function DailyTimeline({
               ariaLabel={tx("Nach Objekt filtern", "Filter by object")}
             />
 
-            <select
-              className="select"
+            <SearchableSelect
+              className="timeline-predicate-picker"
+              options={predicates.map((p) => ({
+                value: p.id,
+                label: p.title,
+                icon: p.icon,
+                keywords: p.slug,
+              }))}
               value={filter.predicateId ?? ""}
-              onChange={(e) =>
-                onChangeFilter({ ...filter, predicateId: e.target.value || undefined })
+              onChange={(next) =>
+                onChangeFilter({ ...filter, predicateId: next || undefined })
               }
-              aria-label={tx("Nach Eigenschaft filtern", "Filter by property")}
-            >
-              <option value="">{tx("Alle Eigenschaften", "All properties")}</option>
-              {predicates.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.icon} {p.title}
-                </option>
-              ))}
-            </select>
+              allowClear
+              placeholder={tx("Alle Eigenschaften", "All properties")}
+              searchPlaceholder={tx("Eigenschaft filtern…", "Filter property…")}
+              clearLabel={tx("Alle Eigenschaften", "All properties")}
+              ariaLabel={tx("Nach Eigenschaft filtern", "Filter by property")}
+            />
 
             <input
               type="date"

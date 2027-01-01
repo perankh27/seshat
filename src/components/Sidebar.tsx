@@ -465,6 +465,12 @@ export function Sidebar({
                 setObjectQuery(e.target.value);
                 setVisibleLimit(PAGE_SIZE);
               }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && objectQuery) {
+                  e.preventDefault();
+                  setObjectQuery("");
+                }
+              }}
               placeholder={tx("Objekte filtern…", "Filter objects…")}
               aria-label={tx("Objekte filtern", "Filter objects")}
             />

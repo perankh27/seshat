@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { X } from "lucide-react";
 import { useI18n } from "../i18n";
 
 interface EmojiOption {
@@ -84,15 +85,34 @@ export function EmojiPicker({
           style={{ inlineSize: "54px", textAlign: "center", fontSize: "1.1rem" }}
           aria-label={tx("Eigenes Icon eingeben", "Enter custom icon")}
         />
-        <input
-          className="input"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          placeholder={tx("Icon filtern (z. B. hund, kalender, einkauf)…", "Filter icons (e.g. dog, calendar, cart)…")}
-          style={{ flex: 1, minInlineSize: "150px" }}
-          aria-label={tx("Icons filtern", "Filter icons")}
-          autoFocus={autoFocusFilter}
-        />
+        <div className="filter-search" style={{ flex: 1, minInlineSize: "150px" }}>
+          <input
+            className="input"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && filter) {
+                e.preventDefault();
+                e.stopPropagation();
+                setFilter("");
+              }
+            }}
+            placeholder={tx("Icon filtern (z. B. hund, kalender, einkauf)…", "Filter icons (e.g. dog, calendar, cart)…")}
+            style={{ inlineSize: "100%", paddingInlineEnd: filter ? "2rem" : undefined }}
+            aria-label={tx("Icons filtern", "Filter icons")}
+            autoFocus={autoFocusFilter}
+          />
+          {filter && (
+            <button
+              type="button"
+              className="search-clear-btn"
+              aria-label={tx("Icon-Filter leeren", "Clear icon filter")}
+              onClick={() => setFilter("")}
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
       </div>
       <div className="emoji-picker-grid">
         {visible.length === 0 ? (

@@ -1048,7 +1048,7 @@ export function RichEditor({
     const ed = editorRef.current;
     if (!ed) return;
     ed.chain().focus("start").run();
-    const pane = wrapRef.current?.closest(".main-pane");
+    const pane = wrapRef.current?.closest(".main-pane, .split-pane-body");
     if (pane instanceof HTMLElement) {
       pane.scrollTo({ top: 0, behavior: "smooth" });
     } else {
@@ -1066,7 +1066,7 @@ export function RichEditor({
     }
     const endEl = editorEndRef.current;
     if (!endEl) return;
-    const pane = endEl.closest(".main-pane");
+    const pane = endEl.closest(".main-pane, .split-pane-body");
     if (pane instanceof HTMLElement) {
       const endRect = endEl.getBoundingClientRect();
       const paneRect = pane.getBoundingClientRect();

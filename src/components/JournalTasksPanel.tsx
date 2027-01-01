@@ -337,14 +337,16 @@ export function JournalTasksPanel({
 
   const filteredTasks = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return tasks.filter((t) => {
-      if (variant === "page" && onlyOverdue && t.dayKey >= todayKey) return false;
-      if (q) {
-        const hay = `${t.text} ${t.dayKey} ${t.mentions.map((m) => m.label).join(" ")}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
+    return tasks
+      .filter((t) => {
+        if (variant === "page" && onlyOverdue && t.dayKey >= todayKey) return false;
+        if (q) {
+          const hay = `${t.text} ${t.dayKey} ${t.mentions.map((m) => m.label).join(" ")}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => Number(b.isPriority) - Number(a.isPriority));
   }, [tasks, query, variant, onlyOverdue, todayKey]);
 
   const dayGroups = useMemo(() => {
@@ -1032,7 +1034,23 @@ export function JournalTasksPanel({
           </button>
 
           <div className="nc-task-main">
-            <span className="nc-task-summary">{task.text}</span>
+            <span className="nc-task-summary">
+              {task.isPriority && (
+                <span
+                  className="nc-task-journal-tag"
+                  style={{
+                    marginRight: 6,
+                    color: "#dc2626",
+                    fontWeight: 700,
+                    background: "rgba(220, 38, 38, 0.12)",
+                  }}
+                  title={tx("Priorisiert (!)", "Prioritized (!)")}
+                >
+                  !
+                </span>
+              )}
+              {task.text}
+            </span>
             {(task.mentions.length > 0 || task.subItemCount > 0) && (
               <div className="nc-task-meta">
                 {task.mentions.map((m) => (
@@ -1343,9 +1361,25 @@ export function JournalTasksPanel({
                       className="input filter-search-input"
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && query) {
+                          e.preventDefault();
+                          setQuery("");
+                        }
+                      }}
                       placeholder={tx("Offene Aufgaben filtern…", "Filter open tasks…")}
                       aria-label={tx("Offene Aufgaben filtern", "Filter open tasks")}
                     />
+                    {query && (
+                      <button
+                        type="button"
+                        className="search-clear-btn"
+                        aria-label={tx("Filter leeren", "Clear filter")}
+                        onClick={() => setQuery("")}
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -1397,9 +1431,25 @@ export function JournalTasksPanel({
               className="input filter-search-input"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && query) {
+                  e.preventDefault();
+                  setQuery("");
+                }
+              }}
               placeholder={tx("Journal-Aufgaben filtern…", "Filter journal tasks…")}
               aria-label={tx("Journal-Aufgaben filtern", "Filter journal tasks")}
             />
+            {query && (
+              <button
+                type="button"
+                className="search-clear-btn"
+                aria-label={tx("Filter leeren", "Clear filter")}
+                onClick={() => setQuery("")}
+              >
+                <X size={13} />
+              </button>
+            )}
           </div>
 
           <div className="jt-range-wrap">

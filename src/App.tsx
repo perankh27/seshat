@@ -32,6 +32,7 @@ import { PredicatesView } from "./components/PredicatesView";
 import { QuickCaptureDialog } from "./components/QuickCaptureDialog";
 import { QuickSwitchOverlay, resolveMruItems } from "./components/QuickSwitchOverlay";
 import { RecentModifiedView } from "./components/RecentModifiedView";
+import { SearchableSelect, type SearchableOption } from "./components/SearchableSelect";
 import { SearchDialog } from "./components/SearchDialog";
 import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
@@ -485,6 +486,11 @@ export function App() {
   const [findInNoteTick, setFindInNoteTick] = useState(0);
   const [splitFindInNoteTick, setSplitFindInNoteTick] = useState(0);
   const activeSplitPaneRef = useRef<"left" | "right">("left");
+  const [activeSplitPane, setActiveSplitPane] = useState<"left" | "right">("left");
+  const setFocusedSplitPane = useCallback((pane: "left" | "right") => {
+    activeSplitPaneRef.current = pane;
+    setActiveSplitPane((prev) => (prev === pane ? prev : pane));
+  }, []);
   const [pwaUpdateVersion, setPwaUpdateVersion] = useState<string | null>(null);
   const [pwaBannerDismissed, setPwaBannerDismissed] = useState(false);
   const [pwaChecking, setPwaChecking] = useState(false);
@@ -2441,12 +2447,9 @@ export function App() {
         <main
           className="main-pane"
           data-split-pane="left"
-          onFocusCapture={() => {
-            activeSplitPaneRef.current = "left";
-          }}
-          onPointerDownCapture={() => {
-            activeSplitPaneRef.current = "left";
-          }}
+          data-split-active={splitNav && activeSplitPane === "left" ? "true" : undefined}
+          onFocusCapture={() => setFocusedSplitPane("left")}
+          onPointerDownCapture={() => setFocusedSplitPane("left")}
         >
         {isDesktop && overview && overview.entities.length === 0 && overview.archivedEntities.length === 0 && (
           <div className="main-inner">
@@ -2685,21 +2688,49 @@ export function App() {
             <aside
               className="split-pane"
               data-split-pane="right"
+              data-split-active={activeSplitPane === "right" ? "true" : undefined}
               aria-label={tx("Zweite Ansicht (Split-View)", "Secondary Split-View pane")}
-              onFocusCapture={() => {
-                activeSplitPaneRef.current = "right";
-              }}
-              onPointerDownCapture={() => {
-                activeSplitPaneRef.current = "right";
-              }}
+              onFocusCapture={() => setFocusedSplitPane("right")}
+              onPointerDownCapture={() => setFocusedSplitPane("right")}
             >
               <div className="split-pane-head">
-                <select
-                  className="select split-pane-select"
+                <SearchableSelect
+                  className="split-pane-select"
+                  compact
                   value={getTabId(splitNav)}
-                  aria-label={tx("Ansicht rechts wählen", "Choose right pane view")}
-                  onChange={(e) => {
-                    const val = e.target.value;
+                  ariaLabel={tx("Ansicht rechts wählen", "Choose right pane view")}
+                  searchPlaceholder={tx("Ansicht, Typ oder Objekt suchen…", "Search view, type, or object…")}
+                  options={(() => {
+                    const opts: SearchableOption[] = [
+                      { value: "journal", icon: "📓", label: tx("Fließ-Journal (fortlaufend)", "Journal stream (continuous)"), group: tx("Ansichten", "Views") },
+                      { value: "timeline", icon: "📅", label: tx("Tagesprotokoll & Aufgaben", "Daily log & Tasks"), group: tx("Ansichten", "Views") },
+                      { value: "recent", icon: "🕒", label: tx("Zuletzt geändert", "Recently modified"), group: tx("Ansichten", "Views") },
+                      { value: "types", icon: "🏷️", label: tx("Typen / Datenbanken", "Types / Databases"), group: tx("Ansichten", "Views") },
+                      { value: "predicates", icon: "⚙️", label: tx("Eigenschaften", "Properties"), group: tx("Ansichten", "Views") },
+                    ];
+                    if (overview) {
+                      for (const t of overview.types) {
+                        opts.push({
+                          value: `type:${t.id}`,
+                          icon: t.icon,
+                          label: t.title,
+                          group: tx("Typ-Listen", "Type lists"),
+                        });
+                      }
+                      for (const ent of overview.entities) {
+                        opts.push({
+                          value: `entity:${ent.id}`,
+                          icon: ent.icon,
+                          label: ent.title,
+                          meta: ent.types[0]?.title,
+                          keywords: ent.types.map((t) => t.title).join(" "),
+                          group: tx("Objekte", "Objects"),
+                        });
+                      }
+                    }
+                    return opts;
+                  })()}
+                  onChange={(val) => {
                     if (val === "journal") setSplitNav({ view: "journal" });
                     else if (val === "timeline") setSplitNav({ view: "timeline" });
                     else if (val === "recent") setSplitNav({ view: "recent" });
@@ -2711,33 +2742,7 @@ export function App() {
                       setSplitNav({ view: "entity", entityId: val.slice("entity:".length) });
                     }
                   }}
-                >
-                  <optgroup label={tx("Ansichten", "Views")}>
-                    <option value="journal">📓 {tx("Fließ-Journal (fortlaufend)", "Journal stream (continuous)")}</option>
-                    <option value="timeline">📅 {tx("Tagesprotokoll & Aufgaben", "Daily log & Tasks")}</option>
-                    <option value="recent">🕒 {tx("Zuletzt geändert", "Recently modified")}</option>
-                    <option value="types">🏷️ {tx("Typen / Datenbanken", "Types / Databases")}</option>
-                    <option value="predicates">⚙️ {tx("Eigenschaften", "Properties")}</option>
-                  </optgroup>
-                  {overview && overview.types.length > 0 && (
-                    <optgroup label={tx("Typ-Listen", "Type lists")}>
-                      {overview.types.map((t) => (
-                        <option key={t.id} value={`type:${t.id}`}>
-                          {t.icon} {t.title}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {overview && overview.entities.length > 0 && (
-                    <optgroup label={tx("Objekte", "Objects")}>
-                      {overview.entities.slice(0, 80).map((ent) => (
-                        <option key={ent.id} value={`entity:${ent.id}`}>
-                          {ent.icon} {ent.title}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
+                />
                 <div className="split-pane-actions">
                   <button
                     type="button"

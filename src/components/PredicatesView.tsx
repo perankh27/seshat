@@ -21,6 +21,7 @@ import type {
 } from "../types";
 import { temporalModeLabel } from "../utils/format";
 import { PredicateDialog } from "./PredicateDialog";
+import { TypeFilterSelect } from "./TypeFilterSelect";
 
 interface PredicatesViewProps {
   predicates: PredicateDef[];
@@ -236,6 +237,12 @@ export function PredicatesView({
               className="input pred-search-input"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && query) {
+                  e.preventDefault();
+                  setQuery("");
+                }
+              }}
               placeholder={tx(
                 "Eigenschaft, .slug, Typ oder Formel suchen…",
                 "Search property, .slug, type, or formula…",
@@ -254,19 +261,16 @@ export function PredicatesView({
             )}
           </div>
 
-          <select
-            className="select pred-type-select"
+          <TypeFilterSelect
+            types={sortedTypes}
             value={typeFilterId}
-            onChange={(e) => setTypeFilterId(e.target.value)}
-            aria-label={tx("Nach Typ filtern", "Filter by type")}
-          >
-            <option value="">{tx("Alle Typen", "All types")}</option>
-            {sortedTypes.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.icon} {t.title}
-              </option>
-            ))}
-          </select>
+            onChange={(nextId) => setTypeFilterId(nextId)}
+            allowAll
+            allLabel={tx("Alle Typen", "All types")}
+            compact
+            className="pred-type-select"
+            ariaLabel={tx("Nach Typ filtern", "Filter by type")}
+          />
 
           <div className="prop-view-toggle" role="group" aria-label={tx("Ansicht wechseln", "Switch layout")}>
             <button

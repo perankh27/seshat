@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useI18n } from "../i18n";
 
@@ -23,11 +23,15 @@ export function ModalDialog({
 }: ModalDialogProps) {
   const { tx } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+  const generatedTitleId = useId();
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     if (open && !el.open) {
+      prevFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
       el.showModal();
       // React's `autoFocus` does not emit the HTML `autofocus` attribute, so showModal() in
       // WebKitGTK/Safari focuses the header close button instead of the primary input.
@@ -76,7 +80,7 @@ export function ModalDialog({
     };
   }, []);
 
-  const titleId = title ? "modal-dialog-title" : undefined;
+  const titleId = title ? generatedTitleId : undefined;
 
   return (
     <dialog
@@ -88,6 +92,11 @@ export function ModalDialog({
       onClose={(e) => {
         e.currentTarget.returnValue = "";
         onClose();
+        const prev = prevFocusRef.current;
+        prevFocusRef.current = null;
+        if (prev && prev.isConnected) {
+          requestAnimationFrame(() => prev.focus({ preventScroll: true }));
+        }
       }}
     >
       {!hideHeader && title && (

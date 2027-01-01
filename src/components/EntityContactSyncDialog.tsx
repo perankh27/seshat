@@ -10,6 +10,7 @@ import {
   Search,
   Unlink,
   UserPlus,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
@@ -368,24 +369,31 @@ export function EntityContactSyncDialog({
               </div>
             )}
 
-            <div style={{ position: "relative" }}>
-              <Search
-                size={14}
-                style={{
-                  position: "absolute",
-                  insetInlineStart: "0.65rem",
-                  insetBlockStart: "50%",
-                  transform: "translateY(-50%)",
-                  color: "var(--text-muted)",
-                }}
-              />
+            <div className="filter-search">
+              <Search size={14} className="filter-search-icon" />
               <input
-                className="input"
-                style={{ paddingInlineStart: "2rem", inlineSize: "100%" }}
+                className="input filter-search-input"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && searchQuery) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSearchQuery("");
+                  }
+                }}
                 placeholder={tx("Alle Nextcloud-Kontakte durchsuchen (Name, E-Mail, Gruppe)…", "Search all Nextcloud contacts (name, email, group)…")}
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="search-clear-btn"
+                  aria-label={tx("Suche leeren", "Clear search")}
+                  onClick={() => setSearchQuery("")}
+                >
+                  <X size={13} />
+                </button>
+              )}
             </div>
 
             <div

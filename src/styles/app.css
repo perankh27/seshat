@@ -1578,7 +1578,12 @@ textarea {
 }
 
 @media (hover: none) {
-  .prop-table-actions {
+  .prop-table-actions,
+  .nav-fav-unpin,
+  .editor-block-inline-del,
+  .embed-card-mini-toolbar,
+  .type-kanban-col-btn,
+  .nav-inline-add {
     opacity: 1;
   }
 }
@@ -3602,7 +3607,7 @@ dialog::backdrop {
 
 .filter-bar {
   display: grid;
-  grid-template-columns: minmax(160px, 1.4fr) repeat(2, minmax(130px, 1fr)) repeat(2, minmax(125px, 0.85fr)) auto;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 0.5rem;
   align-items: center;
   padding: 0.75rem;
@@ -4075,7 +4080,9 @@ dialog::backdrop {
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-sm);
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
 }
 
 .type-obj-table {
@@ -14557,5 +14564,190 @@ dialog.help-dialog-wide {
   .jcomm-other-strip {
     border-block-start: none;
     background: var(--bg-elevated);
+  }
+}
+
+/* ==================== Global Desktop + Mobile Ergonomics Polish ==================== */
+
+/* Eliminate duplicate native clear '×' icon in Safari/WebKitGTK alongside custom clear buttons */
+input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.filter-search .input {
+  inline-size: 100%;
+  padding-inline-end: 2rem;
+}
+
+/* SearchableSelect group headers & SearchDialog #type inline bar */
+.searchable-select-group-label {
+  padding: 0.35rem 0.6rem 0.16rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+  background: var(--bg-subtle);
+  border-block: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.search-hash-type-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--bg-subtle));
+}
+
+.search-hash-type-hint {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.search-hash-type-empty {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.search-type-select,
+.pred-type-select {
+  min-inline-size: 175px;
+  max-inline-size: 240px;
+}
+
+.split-pane-head .split-pane-select {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 380px;
+  padding: 0;
+}
+
+/* Split-View active pane indicator (shows clearly where Ctrl+F & keyboard shortcuts target) */
+.workspace-split-active > .main-pane[data-split-active="true"] {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+
+.workspace-split-active > .split-pane[data-split-active="true"] > .split-pane-head {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 38%, var(--bg-subtle));
+}
+
+/* Sticky filter/search bars across list views for Desktop & Mobile */
+.pred-filter-bar,
+.recent-filters,
+.type-list-controls {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: color-mix(in srgb, var(--bg) 93%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  padding-block: 0.45rem;
+  border-block-end: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+.sidebar .sidebar-filter-wrap {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: var(--bg-elevated);
+  padding-block: 0.25rem;
+}
+
+/* iPhone / Android Touch Ergonomics & Safari Auto-Zoom Prevention */
+@media (max-width: 820px), (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not(.object-sticky-icon-input):not(.entity-icon-input),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  .icon-btn {
+    min-inline-size: 36px;
+    min-block-size: 36px;
+  }
+
+  .btn-sm {
+    min-block-size: 36px;
+  }
+
+  .toolbar-btn {
+    min-inline-size: 36px;
+    min-block-size: 36px;
+  }
+
+  .search-clear-btn,
+  .recent-search-clear,
+  .pred-search-clear,
+  .sidebar-filter-clear,
+  .entity-picker-search-clear {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+  }
+
+  .entity-picker-clear {
+    min-inline-size: 28px;
+    min-block-size: 28px;
+  }
+
+  .workspace-tab-close {
+    min-inline-size: 28px;
+    min-block-size: 28px;
+  }
+
+  .tiptap ul[data-type="taskList"] input[type="checkbox"] {
+    inline-size: 21px;
+    block-size: 21px;
+  }
+}
+
+/* Phone-specific compact layout & safe-area ergonomics */
+@media (max-width: 760px) {
+  .settings-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .settings-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .settings-tabs .entity-tab {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  dialog {
+    inline-size: min(96vw, 560px);
+    max-inline-size: 96vw;
+  }
+
+  .dialog-header,
+  .dialog-body {
+    padding-inline: 0.9rem;
+  }
+
+  .dialog-footer {
+    padding-inline: 0.9rem;
+    padding-block-end: calc(0.85rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .mobile-topbar {
+    padding-inline: calc(0.65rem + env(safe-area-inset-left, 0px)) calc(0.65rem + env(safe-area-inset-right, 0px));
+  }
+
+  .mobile-bottombar {
+    padding-inline: calc(0.35rem + env(safe-area-inset-left, 0px)) calc(0.35rem + env(safe-area-inset-right, 0px));
+  }
+
+  .page-subtitle {
+    display: none;
   }
 }

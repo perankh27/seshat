@@ -213,7 +213,7 @@ export function TabBar({
       </div>
       <span className="workspace-tabbar-sep" aria-hidden="true" />
       <div className="workspace-tabbar-scroll">
-        {tabs.map((tab) => {
+        {tabs.map((tab, idx) => {
           const active = tab.id === activeTabId;
           const { icon, label } = resolveTabVisual(tab);
           return (
@@ -222,6 +222,7 @@ export function TabBar({
               ref={active ? activeElRef : null}
               className="workspace-tab"
               data-active={active}
+              data-tab-idx={idx}
               role="tab"
               aria-selected={active}
               tabIndex={active ? 0 : -1}
@@ -242,6 +243,34 @@ export function TabBar({
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   onSelectTab(tab);
+                  return;
+                }
+                if (
+                  e.key === "ArrowRight" ||
+                  e.key === "ArrowLeft" ||
+                  e.key === "Home" ||
+                  e.key === "End"
+                ) {
+                  e.preventDefault();
+                  const nextIdx =
+                    e.key === "ArrowRight"
+                      ? (idx + 1) % tabs.length
+                      : e.key === "ArrowLeft"
+                        ? (idx - 1 + tabs.length) % tabs.length
+                        : e.key === "Home"
+                          ? 0
+                          : tabs.length - 1;
+                  const nextTab = tabs[nextIdx];
+                  if (nextTab) {
+                    onSelectTab(nextTab);
+                    const targetEl = e.currentTarget.parentElement?.querySelector<HTMLElement>(
+                      `[data-tab-idx="${nextIdx}"]`,
+                    );
+                    targetEl?.focus();
+                  }
+                } else if ((e.key === "Delete" || e.key === "Backspace") && tabs.length > 1) {
+                  e.preventDefault();
+                  onCloseTab(tab.id);
                 }
               }}
               onAuxClick={(e) => {

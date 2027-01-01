@@ -5,6 +5,7 @@ import { useI18n } from "../i18n";
 import type { EntityListItem, EntityRefBadge, SearchHit } from "../types";
 import { formatDateTime } from "../utils/format";
 import { ModalDialog } from "./ModalDialog";
+import { TypeFilterSelect } from "./TypeFilterSelect";
 
 interface SearchDialogProps {
   open: boolean;
@@ -85,7 +86,8 @@ export function SearchDialog({
       .filter((e) => !seen.has(e.id))
       .filter((e) => !selectedTypeId || e.types.some((t) => t.id === selectedTypeId))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return [...fromHistory, ...fallback].slice(0, 8);
+    const maxItems = selectedTypeId ? 12 : 8;
+    return [...fromHistory, ...fallback].slice(0, maxItems);
   }, [recentEntityIds, entityById, entities, quickFavorites, selectedTypeId]);
 
   const rankedTypes = useMemo(() => {
@@ -115,6 +117,34 @@ export function SearchDialog({
     () => [...types].sort((a, b) => a.title.localeCompare(b.title, "de")),
     [types],
   );
+
+  // Inline `#type` shortcut inside the search input (e.g. `#verk` -> filter to Verkäufer)
+  const hashTypeToken = useMemo(() => {
+    const m = /^#([^\s]*)$/.exec(query.trim());
+    return m ? m[1].toLowerCase() : null;
+  }, [query]);
+
+  const hashTypeMatches = useMemo(() => {
+    if (hashTypeToken === null) return [];
+    return sortedAllTypes
+      .filter((t) => !hashTypeToken || t.title.toLowerCase().includes(hashTypeToken))
+      .sort((a, b) => {
+        if (hashTypeToken) {
+          const ap = a.title.toLowerCase().startsWith(hashTypeToken) ? 0 : 1;
+          const bp = b.title.toLowerCase().startsWith(hashTypeToken) ? 0 : 1;
+          if (ap !== bp) return ap - bp;
+        }
+        return (typeCounts.get(b.id) ?? 0) - (typeCounts.get(a.id) ?? 0);
+      })
+      .slice(0, 8);
+  }, [hashTypeToken, sortedAllTypes, typeCounts]);
+
+  const applyHashType = (typeId: string) => {
+    setSelectedTypeId(typeId);
+    setQuery("");
+    setSelectedIdx(0);
+    inputRef.current?.focus();
+  };
 
   const entityHits = useMemo(() => hits.filter((h) => h.kind === "entity"), [hits]);
   const factHits = useMemo(() => hits.filter((h) => h.kind === "fact"), [hits]);
@@ -154,7 +184,7 @@ export function SearchDialog({
     if (!open) return;
     setSelectedIdx(0);
     const trimmed = query.trim();
-    if (!trimmed) {
+    if (!trimmed || hashTypeToken !== null) {
       setHits([]);
       setActiveTab("entities");
       return;
@@ -190,7 +220,7 @@ export function SearchDialog({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, query, selectedTypeId]);
+  }, [open, query, selectedTypeId, hashTypeToken]);
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -236,10 +266,30 @@ export function SearchDialog({
             placeholder={
               selectedType
                 ? tx(`In „${selectedType.title}“ suchen…`, `Search in "${selectedType.title}"…`)
-                : tx("Objekt, Notiz, Fact oder Dateiname suchen…", "Search objects, notes, facts, or filenames…")
+                : tx("Objekt, Notiz, Fact suchen oder #Typ tippen…", "Search objects, notes, facts, or type #type…")
             }
             autoFocus
             onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                if (query) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setQuery("");
+                  return;
+                }
+                if (selectedTypeId) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSelectedTypeId("");
+                  return;
+                }
+                return;
+              }
+              if (hashTypeToken !== null && hashTypeMatches.length > 0 && (e.key === "Enter" || e.key === "Tab")) {
+                e.preventDefault();
+                applyHashType(hashTypeMatches[0].id);
+                return;
+              }
               if (e.altKey && e.key === "1") {
                 e.preventDefault();
                 switchTab("entities");
@@ -285,6 +335,34 @@ export function SearchDialog({
           )}
         </div>
 
+        {hashTypeToken !== null && (
+          <div className="search-hash-type-bar" role="listbox" aria-label={tx("Typ-Schnellauswahl", "Quick type selection")}>
+            <span className="search-hash-type-hint">
+              {tx("Typ wählen (↵ / Tab):", "Choose type (↵ / Tab):")}
+            </span>
+            {hashTypeMatches.length === 0 ? (
+              <span className="search-hash-type-empty">
+                {tx("Kein passender Typ", "No matching type")}
+              </span>
+            ) : (
+              hashTypeMatches.map((t, idx) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === 0}
+                  className={idx === 0 ? "pill pill-active" : "pill pill-toggle"}
+                  onClick={() => applyHashType(t.id)}
+                >
+                  <span>{t.icon}</span>
+                  <span>{t.title}</span>
+                  <span className="pill-type-count">{typeCounts.get(t.id) ?? 0}</span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
+
         {rankedTypes.length > 0 && (
           <div className="search-type-bar" role="group" aria-label={tx("Nach Typ filtern", "Filter by type")}>
             <div className="search-type-strip">
@@ -316,23 +394,21 @@ export function SearchDialog({
             </div>
 
             {sortedAllTypes.length > QUICK_SEARCH_TYPES && (
-              <select
-                className="select search-type-select"
-                aria-label={tx("Alle Typen als Suchfilter", "All types search filter")}
+              <TypeFilterSelect
+                types={sortedAllTypes}
                 value={selectedTypeId}
-                onChange={(e) => {
-                  setSelectedTypeId(e.target.value);
+                onChange={(nextId) => {
+                  setSelectedTypeId(nextId);
                   setSelectedIdx(0);
-                  inputRef.current?.focus();
                 }}
-              >
-                <option value="">{tx(`Alle Typen (${sortedAllTypes.length})…`, `All types (${sortedAllTypes.length})…`)}</option>
-                {sortedAllTypes.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.icon} {t.title} ({typeCounts.get(t.id) ?? 0})
-                  </option>
-                ))}
-              </select>
+                onSelectDone={() => inputRef.current?.focus()}
+                allowAll
+                allLabel={tx(`Alle Typen (${sortedAllTypes.length})…`, `All types (${sortedAllTypes.length})…`)}
+                counts={typeCounts}
+                compact
+                className="search-type-select"
+                ariaLabel={tx("Alle Typen als Suchfilter", "All types search filter")}
+              />
             )}
           </div>
         )}
@@ -378,7 +454,7 @@ export function SearchDialog({
           </div>
         )}
 
-        {!query.trim() ? (
+        {!query.trim() || hashTypeToken !== null ? (
           quickFavorites.length > 0 || quickRecents.length > 0 ? (
             <div className="search-quick-wrap">
               {quickFavorites.length > 0 && (
@@ -410,7 +486,11 @@ export function SearchDialog({
                 <div className="search-quick-section">
                   <div className="search-quick-heading">
                     <Clock size={12} />
-                    <span>{tx("Zuletzt geöffnet / geändert", "Recent")}</span>
+                    <span>
+                      {selectedType
+                        ? `${selectedType.icon} ${selectedType.title} (${typeCounts.get(selectedType.id) ?? quickRecents.length})`
+                        : tx("Zuletzt geöffnet / geändert", "Recent")}
+                    </span>
                   </div>
                   <div className="search-quick-grid">
                     {quickRecents.map((ent) => (

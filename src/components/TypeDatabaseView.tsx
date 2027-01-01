@@ -29,6 +29,7 @@ import type {
   TypeTablePropertyValue,
 } from "../types";
 import { formatDateTime } from "../utils/format";
+import { SearchableSelect } from "./SearchableSelect";
 
 interface TypeDatabasePanelProps {
   activeType: EntityRefBadge;
@@ -203,6 +204,25 @@ export function TypeDatabasePanel({
   // Column visibility
   const [visiblePredIds, setVisiblePredIds] = useState<string[]>([]);
   const [colsOpen, setColsOpen] = useState(false);
+  const colsWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!colsOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (colsWrapRef.current && !colsWrapRef.current.contains(e.target as Node)) {
+        setColsOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setColsOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onEsc);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onEsc);
+    };
+  }, [colsOpen]);
 
   // Property filter
   const [filterPredId, setFilterPredId] = useState<string>("");
@@ -682,43 +702,48 @@ export function TypeDatabasePanel({
         {predicates.length > 0 && (
           <div className="type-db-prop-filter">
             <Filter size={13} className="type-db-filter-icon" />
-            <select
-              className="select type-db-select"
+            <SearchableSelect
+              className="type-db-select"
+              compact
+              allowClear
+              options={predicates.map((p) => ({
+                value: p.id,
+                label: p.title,
+                icon: p.icon,
+                keywords: p.slug,
+              }))}
               value={filterPredId}
-              onChange={(e) => {
-                setFilterPredId(e.target.value);
+              onChange={(next) => {
+                setFilterPredId(next);
                 setFilterVal("");
                 setVisibleCount(PAGE_STEP);
               }}
-              aria-label={tx("Nach Eigenschaft filtern", "Filter by property")}
-            >
-              <option value="">{tx("Eigenschaft filtern…", "Filter property…")}</option>
-              {predicates.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.icon} {p.title}
-                </option>
-              ))}
-            </select>
+              placeholder={tx("Eigenschaft filtern…", "Filter property…")}
+              searchPlaceholder={tx("Eigenschaft suchen…", "Search property…")}
+              clearLabel={tx("Alle Eigenschaften", "All properties")}
+              ariaLabel={tx("Nach Eigenschaft filtern", "Filter by property")}
+            />
             {filterPred && (
               <>
                 {filterDistinctValues.length > 0 && filterDistinctValues.length <= 40 ? (
-                  <select
-                    className="select type-db-select"
+                  <SearchableSelect
+                    className="type-db-select"
+                    compact
+                    allowClear
+                    options={[
+                      { value: EMPTY_GROUP_KEY, label: tx("Ohne Wert", "Empty") },
+                      ...filterDistinctValues.map((v) => ({ value: v, label: v })),
+                    ]}
                     value={filterVal}
-                    onChange={(e) => {
-                      setFilterVal(e.target.value);
+                    onChange={(next) => {
+                      setFilterVal(next);
                       setVisibleCount(PAGE_STEP);
                     }}
-                    aria-label={tx("Filterwert", "Filter value")}
-                  >
-                    <option value="">{tx("Alle Werte", "All values")}</option>
-                    <option value={EMPTY_GROUP_KEY}>{tx("Ohne Wert", "Empty")}</option>
-                    {filterDistinctValues.map((v) => (
-                      <option key={v} value={v}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
+                    placeholder={tx("Alle Werte", "All values")}
+                    searchPlaceholder={tx("Wert suchen…", "Search value…")}
+                    clearLabel={tx("Alle Werte", "All values")}
+                    ariaLabel={tx("Filterwert", "Filter value")}
+                  />
                 ) : (
                   <input
                     className="input type-db-filter-input"
@@ -726,6 +751,12 @@ export function TypeDatabasePanel({
                     onChange={(e) => {
                       setFilterVal(e.target.value);
                       setVisibleCount(PAGE_STEP);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && filterVal) {
+                        e.preventDefault();
+                        setFilterVal("");
+                      }
                     }}
                     placeholder={tx("Wert enthält…", "Value contains…")}
                   />
@@ -750,26 +781,26 @@ export function TypeDatabasePanel({
         {viewMode === "kanban" && predicates.length > 0 ? (
           <div className="type-db-kanban-group">
             <span className="type-db-kanban-label">{tx("Spalten nach:", "Group by:")}</span>
-            <select
-              className="select type-db-select"
-              value={kanbanPredId}
-              onChange={(e) => {
-                setKanbanPredId(e.target.value);
-              }}
-              aria-label={tx("Kanban-Spalten-Eigenschaft", "Kanban group property")}
-            >
-              {predicates
+            <SearchableSelect
+              className="type-db-select"
+              compact
+              options={predicates
                 .filter((p) => p.valueType !== "number" && !p.formula?.trim())
-                .map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.icon} {p.title}
-                  </option>
-                ))}
-            </select>
+                .map((p) => ({
+                  value: p.id,
+                  label: p.title,
+                  icon: p.icon,
+                  keywords: p.slug,
+                }))}
+              value={kanbanPredId}
+              onChange={(next) => setKanbanPredId(next)}
+              searchPlaceholder={tx("Spalten-Eigenschaft…", "Group property…")}
+              ariaLabel={tx("Kanban-Spalten-Eigenschaft", "Kanban group property")}
+            />
           </div>
         ) : (
           predicates.length > 0 && (
-            <div className="type-db-cols-wrap">
+            <div className="type-db-cols-wrap" ref={colsWrapRef}>
               <button
                 type="button"
                 className="btn btn-sm"

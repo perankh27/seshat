@@ -156,6 +156,12 @@ export function RecentModifiedView({
             className="input recent-search-input"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && query) {
+                e.preventDefault();
+                setQuery("");
+              }
+            }}
             placeholder={tx("Zuletzt geänderte Objekte filtern…", "Filter recently modified objects…")}
             aria-label={tx("Zuletzt geänderte Objekte filtern", "Filter recently modified objects")}
           />

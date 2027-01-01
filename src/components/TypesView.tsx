@@ -1228,6 +1228,12 @@ export function TypesView({
               value={typeFilterQuery}
               spellCheck={false}
               onChange={(e) => setTypeFilterQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && typeFilterQuery) {
+                  e.preventDefault();
+                  setTypeFilterQuery("");
+                }
+              }}
               placeholder={tx(`Typen durchsuchen (${types.length})…`, `Search types (${types.length})…`)}
               aria-label={tx("Typen durchsuchen", "Search types")}
             />

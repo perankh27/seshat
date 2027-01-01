@@ -21,6 +21,7 @@ import { EmojiPicker } from "./EmojiPicker";
 import { EntityPicker } from "./EntityPicker";
 import { ModalDialog } from "./ModalDialog";
 import { extractDocPlainText, hasMeaningfulNoteContent } from "./ReadOnlyDocView";
+import { SearchableSelect } from "./SearchableSelect";
 
 export interface InitialFactDraft {
   predicateId: string;
@@ -1106,23 +1107,23 @@ export function NewEntityDialog({
               {!isCompactComm && addablePredicates.length > 0 && (
                 <div className="new-ent-prop-add">
                   <Plus size={13} className="new-ent-prop-add-icon" />
-                  <select
-                    className="select new-ent-prop-add-select"
+                  <SearchableSelect
+                    className="new-ent-prop-add-select"
+                    compact
                     value=""
-                    aria-label={tx("Weitere Eigenschaft hinzufügen", "Add another property")}
-                    onChange={(e) => {
-                      const pid = e.target.value;
+                    ariaLabel={tx("Weitere Eigenschaft hinzufügen", "Add another property")}
+                    placeholder={tx("Weitere Eigenschaft hinzufügen…", "Add another property…")}
+                    searchPlaceholder={tx("Eigenschaft suchen…", "Search property…")}
+                    options={addablePredicates.map((p) => ({
+                      value: p.id,
+                      label: p.unit ? `${p.title} (${p.unit})` : p.title,
+                      icon: p.icon,
+                      keywords: p.slug,
+                    }))}
+                    onChange={(pid) => {
                       if (pid) setExtraPredIds((prev) => [...prev, pid]);
                     }}
-                  >
-                    <option value="">{tx("Weitere Eigenschaft hinzufügen…", "Add another property…")}</option>
-                    {addablePredicates.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.icon} {p.title}
-                        {p.unit ? ` (${p.unit})` : ""}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
               )}
 

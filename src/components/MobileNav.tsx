@@ -20,6 +20,7 @@ import {
   Sparkles,
   Star,
   Tags,
+  X,
   Zap,
 } from "lucide-react";
 import { isTauriRuntime } from "../api";
@@ -540,28 +541,68 @@ export function MobileNav({
           )}
 
           {entities.length > 6 && (
-            <input
-              className="input"
-              value={objectQuery}
-              onChange={(e) => {
-                setObjectQuery(e.target.value);
-                setVisibleLimit(60);
-              }}
-              placeholder={tx("Objekte filtern…", "Filter objects…")}
-              aria-label={tx("Objekte filtern", "Filter objects")}
-            />
+            <div className="filter-search">
+              <Search size={14} className="filter-search-icon" />
+              <input
+                className="input filter-search-input"
+                value={objectQuery}
+                onChange={(e) => {
+                  setObjectQuery(e.target.value);
+                  setVisibleLimit(60);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && objectQuery) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setObjectQuery("");
+                  }
+                }}
+                placeholder={tx("Objekte filtern…", "Filter objects…")}
+                aria-label={tx("Objekte filtern", "Filter objects")}
+              />
+              {objectQuery && (
+                <button
+                  type="button"
+                  className="search-clear-btn"
+                  aria-label={tx("Objekt-Filter leeren", "Clear object filter")}
+                  onClick={() => setObjectQuery("")}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
           )}
 
           {types.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
               {types.length > 8 && (
-                <input
-                  className="input"
-                  value={typeQuery}
-                  onChange={(e) => setTypeQuery(e.target.value)}
-                  placeholder={tx("Typ filtern…", "Filter types…")}
-                  aria-label={tx("Typ filtern", "Filter types")}
-                />
+                <div className="filter-search">
+                  <Search size={14} className="filter-search-icon" />
+                  <input
+                    className="input filter-search-input"
+                    value={typeQuery}
+                    onChange={(e) => setTypeQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && typeQuery) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setTypeQuery("");
+                      }
+                    }}
+                    placeholder={tx("Typ filtern…", "Filter types…")}
+                    aria-label={tx("Typ filtern", "Filter types")}
+                  />
+                  {typeQuery && (
+                    <button
+                      type="button"
+                      className="search-clear-btn"
+                      aria-label={tx("Typ-Filter leeren", "Clear type filter")}
+                      onClick={() => setTypeQuery("")}
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
               )}
               <div className="type-pills" style={{ maxBlockSize: "120px", overflowY: "auto" }}>
                 <button
