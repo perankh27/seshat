@@ -2219,11 +2219,11 @@ textarea {
   }
 
   .tiptap-wrap {
-    padding: 0.85rem 0.9rem 1.25rem 2.2rem;
+    padding: 0.85rem 0.9rem 1.25rem 2.85rem;
   }
 
   .editor-gutter-controls {
-    inset-inline-start: 0.2rem;
+    inset-inline-start: 0.6rem;
   }
 
   .editor-block-add {
@@ -10573,8 +10573,63 @@ button.assistant-action-chip:hover {
 .tiptap-wrap[data-multiselect="true"] .ProseMirror {
   user-select: none;
   -webkit-user-select: none;
-  padding-inline-start: 2.15rem;
+  padding-inline-start: 0;
   cursor: pointer;
+}
+
+.editor-multiselect-gutter {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 3.1rem;
+  pointer-events: none;
+  z-index: 16;
+}
+
+.editor-multiselect-marker {
+  position: absolute;
+  inset-inline-start: 0.8rem;
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  pointer-events: auto;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.editor-multiselect-box {
+  inline-size: 1.18rem;
+  block-size: 1.18rem;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-elevated);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  transition: background 110ms ease, border-color 110ms ease, transform 110ms ease;
+}
+
+.editor-multiselect-marker:hover .editor-multiselect-box {
+  border-color: var(--accent);
+}
+
+.editor-multiselect-marker:active .editor-multiselect-box {
+  transform: scale(0.92);
+}
+
+.editor-multiselect-marker[data-selected="true"] .editor-multiselect-box {
+  border-color: var(--accent);
+  background: var(--accent);
 }
 
 .tiptap-wrap[data-multiselect="true"] .editor-unit-selectable {
@@ -10590,65 +10645,26 @@ button.assistant-action-chip:hover {
   background: color-mix(in srgb, var(--accent-soft) 36%, transparent);
 }
 
-.tiptap-wrap[data-multiselect="true"] .editor-unit-selectable::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: -1.85rem;
-  inset-block-start: 0.22rem;
-  inline-size: 1.15rem;
-  block-size: 1.15rem;
-  border-radius: 5px;
-  border: 1.5px solid var(--border-strong);
-  background: var(--bg-elevated);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 0.72rem;
-  font-weight: 700;
-  line-height: 1;
-  color: #fff;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
-  transition: background 110ms ease, border-color 110ms ease, transform 110ms ease;
-}
-
 .tiptap-wrap[data-multiselect="true"] .editor-unit-selected {
   background: color-mix(in srgb, var(--accent-soft) 72%, transparent);
   outline-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
-.tiptap-wrap[data-multiselect="true"] .editor-unit-selected::before {
-  content: "✓";
-  border-color: var(--accent);
-  background: var(--accent);
-}
-
-/* Keep checkbox gutter aligned for list items & task items */
-.tiptap-wrap[data-multiselect="true"] li.editor-unit-selectable::before {
-  inset-inline-start: -2.95rem;
-}
-
-.tiptap-wrap[data-multiselect="true"] ul[data-type="taskList"] li.editor-unit-selectable::before {
-  inset-inline-start: -1.85rem;
-}
-
-@media (max-width: 720px) {
-  .tiptap-wrap[data-multiselect="true"] .ProseMirror {
-    padding-inline-start: 2.35rem;
+@media (max-width: 820px) {
+  .tiptap-wrap[data-multiselect="true"] {
+    padding-inline-start: 3.1rem;
   }
 
-  .tiptap-wrap[data-multiselect="true"] .editor-unit-selectable::before {
-    inset-inline-start: -2.05rem;
+  .editor-multiselect-marker {
+    inset-inline-start: 0.65rem;
+    inline-size: 32px;
+    block-size: 32px;
+  }
+
+  .editor-multiselect-box {
     inline-size: 1.35rem;
     block-size: 1.35rem;
-    font-size: 0.8rem;
-  }
-
-  .tiptap-wrap[data-multiselect="true"] li.editor-unit-selectable::before {
-    inset-inline-start: -3.15rem;
-  }
-
-  .tiptap-wrap[data-multiselect="true"] ul[data-type="taskList"] li.editor-unit-selectable::before {
-    inset-inline-start: -2.05rem;
+    font-size: 0.82rem;
   }
 }
 

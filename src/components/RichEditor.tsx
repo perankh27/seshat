@@ -396,6 +396,9 @@ export function RichEditor({
   const [multiSelectLockedHint, setMultiSelectLockedHint] = useState(false);
   const multiSelectHintTimerRef = useRef<number | null>(null);
   const [selectedUnits, setSelectedUnits] = useState<number[]>([]);
+  const [multiSelectMarkers, setMultiSelectMarkers] = useState<
+    Array<{ idx: number; top: number; label: string }>
+  >([]);
   const lastSelectedUnitRef = useRef<number | null>(null);
   const [movingBlocksBusy, setMovingBlocksBusy] = useState(false);
   const movingBlocksBusyRef = useRef(false);
@@ -1350,6 +1353,69 @@ export function RichEditor({
       if (!editor.isDestroyed && !multiSelectMode) {
         updateMultiSelectState(editor, false, []);
       }
+    };
+  }, [editor, multiSelectMode, selectedUnits]);
+
+  // Measure every block unit for the dedicated multi-select gutter overlay so markers
+  // stay aligned in one column with a safe left margin and are NEVER clipped by
+  // overflow:hidden/auto (tables, code blocks, toggles, mermaid) or <hr> void elements.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || !multiSelectMode) {
+      setMultiSelectMarkers([]);
+      return;
+    }
+
+    let rafId = 0;
+    const measure = () => {
+      if (!wrapRef.current || !editor || editor.isDestroyed) return;
+      const wrapRect = wrapRef.current.getBoundingClientRect();
+      const units = getMeasuredUnits(editor);
+      const isNarrow = window.innerWidth <= 820;
+      const markerH = isNarrow ? 32 : 28;
+      const next = units.map((u) => {
+        const offset = u.rect.height < markerH ? (u.rect.height - markerH) / 2 : -1;
+        const top = Math.max(2, Math.round(u.rect.top - wrapRect.top + offset));
+        return { idx: u.idx, top, label: u.label };
+      });
+      setMultiSelectMarkers((prev) => {
+        if (
+          prev.length === next.length &&
+          prev.every(
+            (p, i) =>
+              p.idx === next[i].idx &&
+              Math.abs(p.top - next[i].top) <= 1 &&
+              p.label === next[i].label,
+          )
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
+
+    const scheduleMeasure = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(measure);
+    };
+
+    scheduleMeasure();
+    editor.on("update", scheduleMeasure);
+    editor.on("transaction", scheduleMeasure);
+    window.addEventListener("resize", scheduleMeasure);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && wrapRef.current) {
+      ro = new ResizeObserver(scheduleMeasure);
+      ro.observe(wrapRef.current);
+      if (editor.view?.dom) ro.observe(editor.view.dom);
+    }
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      editor.off("update", scheduleMeasure);
+      editor.off("transaction", scheduleMeasure);
+      window.removeEventListener("resize", scheduleMeasure);
+      ro?.disconnect();
     };
   }, [editor, multiSelectMode, selectedUnits]);
 
@@ -4040,6 +4106,30 @@ export function RichEditor({
           }
         }}
       >
+        {/* Multi-Select Left Gutter Markers (dedicated overlay, unclipped & aligned on all block types) */}
+        {multiSelectMode && multiSelectMarkers.length > 0 && (
+          <div className="editor-multiselect-gutter">
+            {multiSelectMarkers.map((m) => {
+              const isSel = selectedUnits.includes(m.idx);
+              return (
+                <button
+                  key={m.idx}
+                  type="button"
+                  className="editor-multiselect-marker"
+                  data-select-unit-idx={m.idx}
+                  data-selected={isSel ? "true" : "false"}
+                  style={{ top: m.top }}
+                  aria-pressed={isSel}
+                  aria-label={tx(`Block „${m.label}“ auswählen`, `Select block "${m.label}"`)}
+                  title={m.label}
+                >
+                  <span className="editor-multiselect-box">{isSel ? "✓" : ""}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Anytype-Style Left Gutter: + Insert Block & Drag Handle */}
         {!multiSelectMode && hoveredHandle && (
           <div className="editor-gutter-controls" style={{ top: hoveredHandle.top }}>

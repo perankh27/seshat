@@ -200,10 +200,15 @@ function resolveUnitDom(editor: Editor, pos: number): HTMLElement | null {
           tag === "H2" ||
           tag === "H3" ||
           tag === "H4" ||
+          tag === "H5" ||
+          tag === "H6" ||
           tag === "BLOCKQUOTE" ||
           tag === "PRE" ||
           tag === "HR" ||
           tag === "FIGURE" ||
+          tag === "TABLE" ||
+          cur.classList.contains("tableWrapper") ||
+          cur.classList.contains("react-renderer") ||
           cur.hasAttribute("data-node-view-wrapper")
         ) {
           return cur;
