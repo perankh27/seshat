@@ -21,7 +21,14 @@ import {
   toLocalDateTimeInputValue,
   toLocalDayKey,
 } from "../utils/format";
+import {
+  htmlInputTypeForValueType,
+  nowLocalDateTimeValue,
+  nowTimeHHMM,
+  valueTypePlaceholder,
+} from "../utils/valueTypes";
 import { FactEditInlineForm } from "./FactEditInlineForm";
+import { RatingStarsInput } from "./RatingStarsInput";
 import { Sparkline } from "./Sparkline";
 
 interface PropertyHistoryTabProps {
@@ -50,9 +57,11 @@ export function PropertyHistoryTab({
   const { tx } = useI18n();
   const { predicate, recentFacts, sparkline, todaySum } = summary;
   const isNumeric = predicate.valueType === "number";
+  const isRating = predicate.valueType === "rating";
   const isText = predicate.valueType === "text";
   const isBoolean = predicate.valueType === "boolean";
-  const isDate = predicate.valueType === "date";
+  const isTime = predicate.valueType === "time";
+  const isDatetime = predicate.valueType === "datetime";
   const isCumulative = predicate.temporalMode === "cumulative";
   const isSeries = predicate.temporalMode === "timeseries" || isCumulative;
 
@@ -85,6 +94,16 @@ export function PropertyHistoryTab({
           valueNumber: parsed.valueNumber,
           observedAt: observedIso,
           note: parsed.note,
+        });
+      } else if (isRating) {
+        const n = Math.max(1, Math.min(5, Math.round(Number(valueInput) || 0)));
+        if (n <= 0) return;
+        await onRecordFact({
+          subjectId,
+          predicateId: predicate.id,
+          valueNumber: n,
+          observedAt: observedIso,
+          note: noteInput.trim() || undefined,
         });
       } else if (isBoolean) {
         await onRecordFact({
@@ -349,27 +368,45 @@ export function PropertyHistoryTab({
                   "Enter observation / free text… (Ctrl+Enter to save)",
                 )}
               />
-            ) : (
-              <input
-                id={`prop-tab-val-${predicate.id}`}
-                className="input"
-                type={isDate ? "date" : "text"}
-                inputMode="text"
-                value={valueInput}
-                onChange={(e) => setValueInput(e.target.value)}
-                placeholder={
-                  isNumeric
-                    ? tx(
-                        predicate.unit
-                          ? `z. B. 100 ${predicate.unit} oder leer für reine Textnotiz`
-                          : "z. B. 100 oder leer für reine Textnotiz",
-                        predicate.unit
-                          ? `e.g. 100 ${predicate.unit} or empty for note-only`
-                          : "e.g. 100 or empty for note-only",
-                      )
-                    : tx("Eingeben…", "Enter…")
-                }
+            ) : isRating ? (
+              <RatingStarsInput
+                value={valueInput ? Number(valueInput) : null}
+                onChange={(n) => setValueInput(String(n))}
+                ariaLabel={predicate.title}
               />
+            ) : (
+              <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
+                <input
+                  id={`prop-tab-val-${predicate.id}`}
+                  className="input"
+                  type={htmlInputTypeForValueType(predicate.valueType)}
+                  inputMode="text"
+                  value={valueInput}
+                  onChange={(e) => setValueInput(e.target.value)}
+                  placeholder={
+                    isNumeric
+                      ? tx(
+                          predicate.unit
+                            ? `z. B. 100 ${predicate.unit} oder leer für reine Textnotiz`
+                            : "z. B. 100 oder leer für reine Textnotiz",
+                          predicate.unit
+                            ? `e.g. 100 ${predicate.unit} or empty for note-only`
+                            : "e.g. 100 or empty for note-only",
+                        )
+                      : valueTypePlaceholder(predicate.valueType, tx, predicate.unit)
+                  }
+                />
+                {(isTime || isDatetime) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setValueInput(isTime ? nowTimeHHMM() : nowLocalDateTimeValue())}
+                    title={tx("Aktuelle Uhrzeit einsetzen", "Insert current time")}
+                  >
+                    {tx("Jetzt", "Now")}
+                  </button>
+                )}
+              </div>
             )}
           </div>
 

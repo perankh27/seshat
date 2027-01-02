@@ -136,14 +136,19 @@ export function PredicateDialog({
   );
 
   const datePredicates = useMemo(
-    () => manualPredicates.filter((p) => p.valueType === "date"),
+    () => manualPredicates.filter((p) => p.valueType === "date" || p.valueType === "datetime"),
     [manualPredicates],
   );
 
   const formulaRefPredicates = useMemo(
     () =>
       allPredicates.filter(
-        (p) => p.id !== editing?.id && (p.valueType === "number" || p.valueType === "date"),
+        (p) =>
+          p.id !== editing?.id &&
+          (p.valueType === "number" ||
+            p.valueType === "rating" ||
+            p.valueType === "date" ||
+            p.valueType === "datetime"),
       ),
     [allPredicates, editing],
   );
@@ -603,8 +608,14 @@ export function PredicateDialog({
               >
                 <option value="number">{tx("Zahl (z. B. 41, 11.4)", "Number (e.g. 41, 11.4)")}</option>
                 <option value="text">{tx("Text", "Text")}</option>
-                {!isComputed && <option value="date">{tx("Datum", "Date")}</option>}
+                {!isComputed && <option value="date">{tx("Datum (JJJJ-MM-TT)", "Date (YYYY-MM-DD)")}</option>}
+                {!isComputed && <option value="time">{tx("Uhrzeit (HH:MM)", "Time (HH:MM)")}</option>}
+                {!isComputed && <option value="datetime">{tx("Datum & Uhrzeit", "Date & Time")}</option>}
                 <option value="boolean">{tx("Ja / Nein", "Yes / No")}</option>
+                {!isComputed && <option value="url">{tx("Link / URL", "Link / URL")}</option>}
+                {!isComputed && <option value="email">{tx("E-Mail", "Email")}</option>}
+                {!isComputed && <option value="phone">{tx("Telefon", "Phone")}</option>}
+                {!isComputed && <option value="rating">{tx("Bewertung (1–5 ★)", "Rating (1–5 ★)")}</option>}
                 {!isComputed && <option value="entity_ref">{tx("Objekt-Verweis (Relation)", "Object reference (Relation)")}</option>}
               </select>
             </div>

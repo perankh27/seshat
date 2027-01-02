@@ -2190,6 +2190,14 @@ pub fn execute_db_tool(
                         _ => num.to_string(),
                     };
                 }
+                ValueType::Rating => {
+                    let num = parse_number_value(&raw_val).ok_or_else(|| {
+                        format!("Ungültige Bewertung „{raw_val}“ (1–5) für Eigenschaft „{}“.", pred.title)
+                    })?;
+                    let clamped = num.round().clamp(1.0, 5.0);
+                    value_number = Some(clamped);
+                    display_value = format!("{}/5 ★", clamped as i64);
+                }
                 ValueType::Boolean => {
                     let low = raw_val.trim().to_lowercase();
                     let b = matches!(low.as_str(), "true" | "1" | "ja" | "yes" | "y");
@@ -2221,7 +2229,12 @@ pub fn execute_db_tool(
                     value_text = Some(normalized.clone());
                     display_value = normalized;
                 }
-                ValueType::Text => {
+                ValueType::Time
+                | ValueType::Datetime
+                | ValueType::Url
+                | ValueType::Email
+                | ValueType::Phone
+                | ValueType::Text => {
                     let trimmed = raw_val.trim().to_string();
                     value_text = Some(trimmed.clone());
                     display_value = trimmed;

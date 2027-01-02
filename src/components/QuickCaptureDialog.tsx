@@ -64,6 +64,24 @@ function formatQuickCaptureHint(
     }
     return `'${valueTokens[0]}' is not a valid number for ${preview.predicate.title}`;
   }
+  if (preview.predicate.valueType === "rating") {
+    return "Enter rating (1–5)";
+  }
+  if (preview.predicate.valueType === "time") {
+    return "Enter time (e.g. 14:30)";
+  }
+  if (preview.predicate.valueType === "datetime") {
+    return "Enter date & time (e.g. 2027-01-02 14:30)";
+  }
+  if (preview.predicate.valueType === "url") {
+    return "Enter URL (e.g. https://example.com)";
+  }
+  if (preview.predicate.valueType === "email") {
+    return "Enter email (e.g. name@example.com)";
+  }
+  if (preview.predicate.valueType === "phone") {
+    return "Enter phone number (e.g. +49 941 12345)";
+  }
   if (preview.predicate.valueType === "boolean") {
     return "Enter yes / no";
   }

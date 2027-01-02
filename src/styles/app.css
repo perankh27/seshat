@@ -13386,6 +13386,55 @@ dialog.help-dialog-wide {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
+/* ==================== Rating Stars Input ==================== */
+
+.rating-stars-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  flex-wrap: wrap;
+}
+
+.rating-star-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 30px;
+  min-block-size: 30px;
+  padding: 0.15rem 0.25rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 100ms ease, color 100ms ease, background 100ms ease;
+}
+
+.rating-stars-compact .rating-star-btn {
+  min-inline-size: 26px;
+  min-block-size: 26px;
+  font-size: 1.1rem;
+}
+
+.rating-star-btn:hover {
+  background: var(--bg-subtle);
+  color: #f59e0b;
+  transform: scale(1.1);
+}
+
+.rating-star-btn.is-active {
+  color: #f59e0b;
+}
+
+.rating-star-num {
+  margin-inline-start: 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
 .seshat-math-block .seshat-mermaid-head {
   display: flex;
   align-items: center;

@@ -1,5 +1,6 @@
 import { getIntlLocale, getLocale, tx, type Locale } from "../i18n";
 import type { Fact, PredicateDef } from "../types";
+import { formatDateTimeValue, formatRatingStars } from "./valueTypes";
 
 const numFmtCache: Record<Locale, Intl.NumberFormat> = {
   de: new Intl.NumberFormat("de-DE", { maximumFractionDigits: 2 }),
@@ -82,6 +83,9 @@ export function formatFactValue(
   locale: Locale = getLocale(),
 ): string {
   if (fact.valueNumber !== null && fact.valueNumber !== undefined) {
+    if (predicate.valueType === "rating") {
+      return `${formatRatingStars(fact.valueNumber)} (${Math.round(fact.valueNumber)}/5)`;
+    }
     const formatted = formatPredicateNumber(fact.valueNumber, predicate, locale);
     return predicate.unit ? `${formatted} ${predicate.unit}` : formatted;
   }
@@ -89,6 +93,9 @@ export function formatFactValue(
     return fact.valueBool ? tx("Ja", "Yes", locale) : tx("Nein", "No", locale);
   }
   if (fact.valueText) {
+    if (predicate.valueType === "datetime") {
+      return formatDateTimeValue(fact.valueText, locale);
+    }
     return fact.valueText;
   }
   if (fact.note) {

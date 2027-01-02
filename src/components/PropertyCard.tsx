@@ -11,7 +11,14 @@ import {
   temporalModeLabel,
   toLocalDayKey,
 } from "../utils/format";
+import {
+  htmlInputTypeForValueType,
+  nowLocalDateTimeValue,
+  nowTimeHHMM,
+  valueTypePlaceholder,
+} from "../utils/valueTypes";
 import { EntityPicker } from "./EntityPicker";
+import { RatingStarsInput } from "./RatingStarsInput";
 import { Sparkline } from "./Sparkline";
 
 interface PropertyCardProps {
@@ -44,10 +51,13 @@ export function PropertyCard({
   const [saving, setSaving] = useState(false);
 
   const isNumeric = predicate.valueType === "number";
+  const isRating = predicate.valueType === "rating";
   const isText = predicate.valueType === "text";
   const isEntityRef = predicate.valueType === "entity_ref";
   const isMultiEntityRef = isEntityRef && predicate.cardinality === "many";
   const isBoolean = predicate.valueType === "boolean";
+  const isTime = predicate.valueType === "time";
+  const isDatetime = predicate.valueType === "datetime";
   const isComputed = Boolean(predicate.formula?.trim());
   const isFixed = predicate.temporalMode === "fixed";
 
@@ -97,6 +107,8 @@ export function PropertyCard({
     if (latestFact) {
       if (isNumeric && latestFact.valueNumber !== null) {
         setDraft(String(latestFact.valueNumber).replace(".", ","));
+      } else if (isRating && latestFact.valueNumber !== null) {
+        setDraft(String(Math.round(latestFact.valueNumber)));
       } else if (isEntityRef && latestFact.valueEntityId) {
         setDraft(latestFact.valueEntityId);
       } else if (isBoolean && latestFact.valueBool !== null) {
@@ -124,6 +136,14 @@ export function PropertyCard({
           predicateId: predicate.id,
           valueNumber: parsed.valueNumber,
           note: parsed.note,
+        });
+      } else if (isRating) {
+        const n = Math.max(1, Math.min(5, Math.round(Number(draft) || 0)));
+        if (n <= 0) return;
+        await onRecordFact({
+          subjectId,
+          predicateId: predicate.id,
+          valueNumber: n,
         });
       } else if (isEntityRef) {
         await onRecordFact({
@@ -417,33 +437,50 @@ export function PropertyCard({
                 }
                 aria-label={tx(`${predicate.title} erfassen`, `Record ${predicate.title}`)}
               />
-            ) : (
-              <input
-                className="quick-add-input"
-                type={predicate.valueType === "date" ? "date" : "text"}
-                inputMode="text"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder={
-                  isFixed
-                    ? isNumeric
-                      ? tx(
-                          `${predicate.unit ? `Wert (${predicate.unit})` : "Wert"} festlegen…`,
-                          `Set ${predicate.unit ? `value (${predicate.unit})` : "value"}…`,
-                        )
-                      : tx("Wert festlegen…", "Set value…")
-                    : isNumeric
-                      ? tx(
-                          `+ ${predicate.unit ? `Wert (${predicate.unit}) oder Notiz…` : "Wert oder Notiz…"}`,
-                          `+ ${predicate.unit ? `Value (${predicate.unit}) or note…` : "Value or note…"}`,
-                        )
-                      : predicate.temporalMode === "snapshot"
-                        ? tx("Aktualisieren…", "Update…")
-                        : tx("+ Neuer Eintrag…", "+ New entry…")
-                }
-                aria-label={tx(`${predicate.title} erfassen`, `Record ${predicate.title}`)}
-                autoFocus={editingFixed}
+            ) : isRating ? (
+              <RatingStarsInput
+                compact
+                value={draft ? Number(draft) : null}
+                onChange={(n) => setDraft(String(n))}
+                ariaLabel={predicate.title}
               />
+            ) : (
+              <>
+                <input
+                  className="quick-add-input"
+                  type={htmlInputTypeForValueType(predicate.valueType)}
+                  inputMode="text"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  placeholder={
+                    isFixed
+                      ? isNumeric
+                        ? tx(
+                            `${predicate.unit ? `Wert (${predicate.unit})` : "Wert"} festlegen…`,
+                            `Set ${predicate.unit ? `value (${predicate.unit})` : "value"}…`,
+                          )
+                        : valueTypePlaceholder(predicate.valueType, tx, predicate.unit)
+                      : isNumeric
+                        ? tx(
+                            `+ ${predicate.unit ? `Wert (${predicate.unit}) oder Notiz…` : "Wert oder Notiz…"}`,
+                            `+ ${predicate.unit ? `Value (${predicate.unit}) or note…` : "Value or note…"}`,
+                          )
+                        : valueTypePlaceholder(predicate.valueType, tx, predicate.unit)
+                  }
+                  aria-label={tx(`${predicate.title} erfassen`, `Record ${predicate.title}`)}
+                  autoFocus={editingFixed}
+                />
+                {(isTime || isDatetime) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setDraft(isTime ? nowTimeHHMM() : nowLocalDateTimeValue())}
+                    title={tx("Aktuelle Uhrzeit einsetzen", "Insert current time")}
+                  >
+                    {tx("Jetzt", "Now")}
+                  </button>
+                )}
+              </>
             )}
             <button
               type="submit"

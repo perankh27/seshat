@@ -21,9 +21,16 @@ import {
   toLocalDateTimeInputValue,
   toLocalDayKey,
 } from "../utils/format";
+import {
+  htmlInputTypeForValueType,
+  nowLocalDateTimeValue,
+  nowTimeHHMM,
+  valueTypePlaceholder,
+} from "../utils/valueTypes";
 import { EntityPicker } from "./EntityPicker";
 import { FactEditInlineForm } from "./FactEditInlineForm";
 import { ModalDialog } from "./ModalDialog";
+import { RatingStarsInput } from "./RatingStarsInput";
 
 interface TimeSeriesDialogProps {
   open: boolean;
@@ -77,9 +84,12 @@ export function TimeSeriesDialog({
   if (!summary) return null;
   const { predicate, sparkline, recentFacts } = summary;
   const isNumeric = predicate.valueType === "number";
+  const isRating = predicate.valueType === "rating";
   const isText = predicate.valueType === "text";
   const isEntityRef = predicate.valueType === "entity_ref";
   const isBoolean = predicate.valueType === "boolean";
+  const isTime = predicate.valueType === "time";
+  const isDatetime = predicate.valueType === "datetime";
   const isComputed = Boolean(predicate.formula?.trim());
   const isFixed = predicate.temporalMode === "fixed";
   const accent = predicate.color || "var(--accent)";
@@ -158,6 +168,16 @@ export function TimeSeriesDialog({
           valueNumber: parsed.valueNumber,
           observedAt: observedIso,
           note: parsed.note,
+        });
+      } else if (isRating) {
+        const n = Math.max(1, Math.min(5, Math.round(Number(valueInput) || 0)));
+        if (n <= 0) return;
+        await onRecordFact({
+          subjectId,
+          predicateId: predicate.id,
+          valueNumber: n,
+          observedAt: observedIso,
+          note: noteInput.trim() || undefined,
         });
       } else if (isBoolean) {
         await onRecordFact({
@@ -347,21 +367,39 @@ export function TimeSeriesDialog({
                   placeholder={tx("Freitext / Beobachtung eingeben…", "Enter free text / observation…")}
                   autoFocus
                 />
-              ) : (
-                <input
-                  id="fact-val"
-                  className="input"
-                  type={predicate.valueType === "date" ? "date" : "text"}
-                  inputMode="text"
-                  value={valueInput}
-                  onChange={(e) => setValueInput(e.target.value)}
-                  placeholder={
-                    isNumeric
-                      ? tx("z. B. 11,45 (oder leer lassen für reine Textnotiz)", "e.g. 11.45 (or leave empty for note-only)")
-                      : tx("Text / Beschreibung", "Text / description")
-                  }
-                  autoFocus
+              ) : isRating ? (
+                <RatingStarsInput
+                  value={valueInput ? Number(valueInput) : null}
+                  onChange={(n) => setValueInput(String(n))}
+                  ariaLabel={predicate.title}
                 />
+              ) : (
+                <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
+                  <input
+                    id="fact-val"
+                    className="input"
+                    type={htmlInputTypeForValueType(predicate.valueType)}
+                    inputMode="text"
+                    value={valueInput}
+                    onChange={(e) => setValueInput(e.target.value)}
+                    placeholder={
+                      isNumeric
+                        ? tx("z. B. 11,45 (oder leer lassen für reine Textnotiz)", "e.g. 11.45 (or leave empty for note-only)")
+                        : valueTypePlaceholder(predicate.valueType, tx, predicate.unit)
+                    }
+                    autoFocus
+                  />
+                  {(isTime || isDatetime) && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setValueInput(isTime ? nowTimeHHMM() : nowLocalDateTimeValue())}
+                      title={tx("Aktuelle Uhrzeit einsetzen", "Insert current time")}
+                    >
+                      {tx("Jetzt", "Now")}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
             <div className="field">

@@ -111,6 +111,12 @@ pub fn parse_quick_capture(
     if value_tokens.is_empty() {
         let example = match predicate.value_type {
             ValueType::Number => format!("Wert eingeben (z. B. 18,4 {})", predicate.unit.as_deref().unwrap_or("")),
+            ValueType::Rating => "Bewertung eingeben (1–5)".to_string(),
+            ValueType::Time => "Uhrzeit eingeben (z. B. 14:30)".to_string(),
+            ValueType::Datetime => "Datum & Uhrzeit eingeben (z. B. 2027-01-02 14:30)".to_string(),
+            ValueType::Url => "URL eingeben (z. B. https://example.com)".to_string(),
+            ValueType::Email => "E-Mail eingeben (z. B. name@example.com)".to_string(),
+            ValueType::Phone => "Telefonnummer eingeben (z. B. +49 941 12345)".to_string(),
             _ => "Text oder Beschreibung eingeben".to_string(),
         };
         return QuickCapturePreview {
@@ -138,7 +144,8 @@ pub fn parse_quick_capture(
     }
 
     match predicate.value_type {
-        ValueType::Number => {
+        ValueType::Number | ValueType::Rating => {
+            let is_rating = predicate.value_type == ValueType::Rating;
             if remaining.is_empty() {
                 return QuickCapturePreview {
                     raw: raw.to_string(),
@@ -149,11 +156,20 @@ pub fn parse_quick_capture(
                     observed_at,
                     note: None,
                     ready: false,
-                    hint: "Zahlenwert fehlt (z. B. 18,4)".to_string(),
+                    hint: if is_rating {
+                        "Bewertung fehlt (1–5)".to_string()
+                    } else {
+                        "Zahlenwert fehlt (z. B. 18,4)".to_string()
+                    },
                 };
             }
             let first = &remaining[0];
             if let Some(num) = parse_number_with_optional_unit(first, predicate.unit.as_deref()) {
+                let num = if is_rating {
+                    num.round().clamp(1.0, 5.0)
+                } else {
+                    num
+                };
                 // Skip standalone unit token right after number (e.g. "18.4 kg")
                 let mut note_start = 1usize;
                 if let (Some(unit), Some(next_tok)) = (predicate.unit.as_deref(), remaining.get(1)) {
@@ -163,16 +179,25 @@ pub fn parse_quick_capture(
                 }
                 let note_str = remaining[note_start..].join(" ").trim().to_string();
                 let note = if note_str.is_empty() { None } else { Some(note_str) };
-                let unit_disp = predicate.unit.as_deref().unwrap_or("");
-                let hint = format!(
-                    "Speichert: {} · {} = {} {}",
-                    subject.title,
-                    predicate.title,
-                    num,
-                    unit_disp
-                )
-                .trim()
-                .to_string();
+                let hint = if predicate.value_type == ValueType::Rating {
+                    format!(
+                        "Speichert: {} · {} = {}/5 ★",
+                        subject.title,
+                        predicate.title,
+                        num as i64
+                    )
+                } else {
+                    let unit_disp = predicate.unit.as_deref().unwrap_or("");
+                    format!(
+                        "Speichert: {} · {} = {} {}",
+                        subject.title,
+                        predicate.title,
+                        num,
+                        unit_disp
+                    )
+                    .trim()
+                    .to_string()
+                };
 
                 QuickCapturePreview {
                     raw: raw.to_string(),

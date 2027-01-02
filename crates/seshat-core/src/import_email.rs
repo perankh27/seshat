@@ -824,7 +824,7 @@ impl SeshatDb {
             &["uhrzeit", "time"],
             "Uhrzeit",
             "🕒",
-            ValueType::Text,
+            ValueType::Time,
             TemporalMode::Snapshot,
             &comm_type_id,
         )?;

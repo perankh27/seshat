@@ -37,6 +37,12 @@ pub enum ValueType {
     Boolean,
     EntityRef,
     Date,
+    Time,
+    Datetime,
+    Url,
+    Email,
+    Phone,
+    Rating,
 }
 
 impl ValueType {
@@ -47,6 +53,12 @@ impl ValueType {
             Self::Boolean => "boolean",
             Self::EntityRef => "entity_ref",
             Self::Date => "date",
+            Self::Time => "time",
+            Self::Datetime => "datetime",
+            Self::Url => "url",
+            Self::Email => "email",
+            Self::Phone => "phone",
+            Self::Rating => "rating",
         }
     }
 
@@ -56,8 +68,18 @@ impl ValueType {
             "boolean" => Self::Boolean,
             "entity_ref" => Self::EntityRef,
             "date" => Self::Date,
+            "time" => Self::Time,
+            "datetime" => Self::Datetime,
+            "url" => Self::Url,
+            "email" => Self::Email,
+            "phone" => Self::Phone,
+            "rating" => Self::Rating,
             _ => Self::Text,
         }
+    }
+
+    pub fn is_numeric(&self) -> bool {
+        matches!(self, Self::Number | Self::Rating)
     }
 }
 

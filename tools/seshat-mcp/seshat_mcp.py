@@ -855,7 +855,7 @@ def tool_record_fact(args: dict[str, Any]) -> dict[str, Any]:
         "predicateId": pred["id"],
     }
     vtype = pred["valueType"]
-    if vtype == "number":
+    if vtype in ("number", "rating"):
         payload["valueNumber"] = float(str(raw_val).replace(",", "."))
     elif vtype == "boolean":
         if isinstance(raw_val, bool):
@@ -1030,8 +1030,9 @@ def tool_create_predicate(args: dict[str, Any]) -> dict[str, Any]:
     if not title:
         raise ValueError("'title' darf nicht leer sein.")
     value_type = str(args.get("value_type") or "text").strip().lower()
-    if value_type not in ("number", "text", "boolean", "entity_ref", "date"):
-        raise ValueError(f"Ungültiger value_type '{value_type}'. Erlaubt: number, text, boolean, entity_ref, date.")
+    allowed_vtypes = ("number", "text", "boolean", "entity_ref", "date", "time", "datetime", "url", "email", "phone", "rating")
+    if value_type not in allowed_vtypes:
+        raise ValueError(f"Ungültiger value_type '{value_type}'. Erlaubt: {', '.join(allowed_vtypes)}.")
     temporal_mode = str(args.get("temporal_mode") or "snapshot").strip().lower()
     if temporal_mode not in ("snapshot", "fixed", "timeseries", "cumulative", "event"):
         raise ValueError(
@@ -1346,7 +1347,7 @@ TOOLS: list[dict[str, Any]] = [
                 "icon": {"type": "string", "description": "Optionales Emoji-Icon, z. B. '⚡'."},
                 "value_type": {
                     "type": "string",
-                    "enum": ["number", "text", "boolean", "entity_ref", "date"],
+                    "enum": ["number", "text", "boolean", "entity_ref", "date", "time", "datetime", "url", "email", "phone", "rating"],
                     "description": "Wertetyp (Standard: 'text').",
                 },
                 "temporal_mode": {

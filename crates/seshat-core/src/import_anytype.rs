@@ -1332,7 +1332,7 @@ impl SeshatDb {
                     let rel_fmt = meta.rels_by_key.get(rk).map(|r| r.format).unwrap_or(0);
 
                     match vtype {
-                        ValueType::Number => {
+                        ValueType::Number | ValueType::Rating => {
                             if let Some(num) = json_to_f64(val) {
                                 if self
                                     .record_fact(RecordFactInput {
@@ -1431,7 +1431,12 @@ impl SeshatDb {
                                 }
                             }
                         }
-                        ValueType::Text => {
+                        ValueType::Text
+                        | ValueType::Time
+                        | ValueType::Datetime
+                        | ValueType::Url
+                        | ValueType::Email
+                        | ValueType::Phone => {
                             let resolved_text = if rel_fmt == 3 || rel_fmt == 11 {
                                 let labels: Vec<String> = extract_string_list(val)
                                     .into_iter()

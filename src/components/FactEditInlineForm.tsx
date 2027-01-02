@@ -12,7 +12,14 @@ import {
   parseNumericFactInput,
   toLocalDateTimeInputValue,
 } from "../utils/format";
+import {
+  htmlInputTypeForValueType,
+  nowLocalDateTimeValue,
+  nowTimeHHMM,
+  valueTypePlaceholder,
+} from "../utils/valueTypes";
 import { EntityPicker } from "./EntityPicker";
+import { RatingStarsInput } from "./RatingStarsInput";
 
 interface FactEditInlineFormProps {
   fact: Fact;
@@ -35,15 +42,22 @@ export function FactEditInlineForm({
 }: FactEditInlineFormProps) {
   const { tx } = useI18n();
   const isNumeric = predicate.valueType === "number";
+  const isRating = predicate.valueType === "rating";
   const isEntityRef = predicate.valueType === "entity_ref";
   const isBoolean = predicate.valueType === "boolean";
-  const isDate = predicate.valueType === "date";
+  const isTime = predicate.valueType === "time";
+  const isDatetime = predicate.valueType === "datetime";
   const isText = predicate.valueType === "text";
 
   const [valueInput, setValueInput] = useState<string>(() => {
     if (isNumeric) {
       return fact.valueNumber !== null && fact.valueNumber !== undefined
         ? String(fact.valueNumber).replace(".", ",")
+        : "";
+    }
+    if (isRating) {
+      return fact.valueNumber !== null && fact.valueNumber !== undefined
+        ? String(Math.round(fact.valueNumber))
         : "";
     }
     if (isEntityRef) return fact.valueEntityId ?? "";
@@ -90,6 +104,14 @@ export function FactEditInlineForm({
           factId: fact.id,
           valueNumber: parsed.valueNumber ?? null,
           note: parsed.note ?? null,
+          observedAt: observedIso,
+        });
+      } else if (isRating) {
+        const n = Math.max(1, Math.min(5, Math.round(Number(valueInput) || 0)));
+        await onSave({
+          factId: fact.id,
+          valueNumber: n > 0 ? n : null,
+          note: noteInput.trim() || null,
           observedAt: observedIso,
         });
       } else if (isBoolean) {
@@ -156,6 +178,12 @@ export function FactEditInlineForm({
               }
               ariaLabel={predicate.title}
             />
+          ) : isRating ? (
+            <RatingStarsInput
+              value={valueInput ? Number(valueInput) : null}
+              onChange={(n) => setValueInput(String(n))}
+              ariaLabel={predicate.title}
+            />
           ) : isText ? (
             <textarea
               className="textarea fact-edit-textarea"
@@ -166,18 +194,30 @@ export function FactEditInlineForm({
               autoFocus
             />
           ) : (
-            <input
-              className="input"
-              type={isDate ? "date" : "text"}
-              value={valueInput}
-              onChange={(e) => setValueInput(e.target.value)}
-              placeholder={
-                isNumeric
-                  ? tx("z. B. 150 oder leer für reine Notiz", "e.g. 150 or empty for note-only")
-                  : tx("Wert…", "Value…")
-              }
-              autoFocus
-            />
+            <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
+              <input
+                className="input"
+                type={htmlInputTypeForValueType(predicate.valueType)}
+                value={valueInput}
+                onChange={(e) => setValueInput(e.target.value)}
+                placeholder={
+                  isNumeric
+                    ? tx("z. B. 150 oder leer für reine Notiz", "e.g. 150 or empty for note-only")
+                    : valueTypePlaceholder(predicate.valueType, tx, predicate.unit)
+                }
+                autoFocus
+              />
+              {(isTime || isDatetime) && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setValueInput(isTime ? nowTimeHHMM() : nowLocalDateTimeValue())}
+                  title={tx("Aktuelle Uhrzeit einsetzen", "Insert current time")}
+                >
+                  {tx("Jetzt", "Now")}
+                </button>
+              )}
+            </div>
           )}
         </div>
 

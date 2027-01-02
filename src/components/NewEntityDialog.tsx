@@ -17,9 +17,16 @@ import {
   getYearOptions,
   isBirthdayPredicate,
 } from "../utils/predicatePickers";
+import {
+  htmlInputTypeForValueType,
+  nowLocalDateTimeValue,
+  nowTimeHHMM,
+  valueTypePlaceholder,
+} from "../utils/valueTypes";
 import { EmojiPicker } from "./EmojiPicker";
 import { EntityPicker } from "./EntityPicker";
 import { ModalDialog } from "./ModalDialog";
+import { RatingStarsInput } from "./RatingStarsInput";
 import { extractDocPlainText, hasMeaningfulNoteContent } from "./ReadOnlyDocView";
 import { SearchableSelect } from "./SearchableSelect";
 
@@ -340,6 +347,12 @@ export function NewEntityDialog({
       } else if (p.valueType === "date" && !isBirthdayPredicate(p)) {
         additions[p.id] = todayIso;
         autoPrefilledPredIdsRef.current.add(p.id);
+      } else if (p.valueType === "time") {
+        additions[p.id] = nowTimeHHMM(now);
+        autoPrefilledPredIdsRef.current.add(p.id);
+      } else if (p.valueType === "datetime") {
+        additions[p.id] = nowLocalDateTimeValue(now);
+        autoPrefilledPredIdsRef.current.add(p.id);
       }
     }
     if (Object.keys(additions).length === 0) return;
@@ -363,7 +376,9 @@ export function NewEntityDialog({
       return (
         picker === "year" ||
         picker === "month" ||
-        (p.valueType === "date" && !isBirthdayPredicate(p))
+        (p.valueType === "date" && !isBirthdayPredicate(p)) ||
+        p.valueType === "time" ||
+        p.valueType === "datetime"
       );
     });
   }, [activePredicates, propDrafts]);
@@ -382,6 +397,10 @@ export function NewEntityDialog({
             p.valueType === "number" ? String(currentMonthIdx + 1) : monthNames[currentMonthIdx];
         } else if (p.valueType === "date" && !isBirthdayPredicate(p)) {
           next[p.id] = todayIso;
+        } else if (p.valueType === "time") {
+          next[p.id] = nowTimeHHMM();
+        } else if (p.valueType === "datetime") {
+          next[p.id] = nowLocalDateTimeValue();
         }
       }
       return next;
@@ -511,6 +530,11 @@ export function NewEntityDialog({
           if (p.valueType === "number") {
             const num = parseLocalizedNumber(raw);
             if (num !== null) {
+              initialFacts.push({ predicateId: p.id, valueNumber: num });
+            }
+          } else if (p.valueType === "rating") {
+            const num = Math.max(1, Math.min(5, Math.round(Number(raw) || 0)));
+            if (num > 0) {
               initialFacts.push({ predicateId: p.id, valueNumber: num });
             }
           } else if (p.valueType === "boolean") {
@@ -1083,20 +1107,59 @@ export function NewEntityDialog({
                             }
                             ariaLabel={tx(`${p.title} auswählen`, `Select ${p.title}`)}
                           />
-                        ) : (
-                          <input
-                            id={`new-ent-prop-${p.id}`}
-                            className="input new-ent-prop-input"
-                            type={p.valueType === "date" ? "date" : "text"}
-                            inputMode={p.valueType === "number" ? "decimal" : "text"}
-                            value={val}
-                            onChange={(e) => setDraftValue(p.id, e.target.value)}
-                            placeholder={
-                              p.valueType === "number" && p.unit
-                                ? tx(`z. B. 12,5 ${p.unit}`, `e.g. 12.5 ${p.unit}`)
-                                : "Optional…"
-                            }
+                        ) : p.valueType === "rating" ? (
+                          <RatingStarsInput
+                            compact
+                            value={val ? Number(val) : null}
+                            onChange={(n) => setDraftValue(p.id, String(n))}
+                            ariaLabel={p.title}
                           />
+                        ) : (
+                          <div style={{ display: "flex", gap: "0.3rem", alignItems: "center", width: "100%" }}>
+                            <input
+                              id={`new-ent-prop-${p.id}`}
+                              className="input new-ent-prop-input"
+                              type={htmlInputTypeForValueType(p.valueType)}
+                              inputMode={
+                                p.valueType === "number"
+                                  ? "decimal"
+                                  : p.valueType === "phone"
+                                    ? "tel"
+                                    : p.valueType === "email"
+                                      ? "email"
+                                      : p.valueType === "url"
+                                        ? "url"
+                                        : "text"
+                              }
+                              value={val}
+                              onChange={(e) => setDraftValue(p.id, e.target.value)}
+                              placeholder={
+                                p.valueType === "number" && p.unit
+                                  ? tx(`z. B. 12,5 ${p.unit}`, `e.g. 12.5 ${p.unit}`)
+                                  : p.valueType === "url" ||
+                                      p.valueType === "email" ||
+                                      p.valueType === "phone" ||
+                                      p.valueType === "time"
+                                    ? valueTypePlaceholder(p.valueType, tx, p.unit)
+                                    : "Optional…"
+                              }
+                            />
+                            {(p.valueType === "time" || p.valueType === "datetime") && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() =>
+                                  setDraftValue(
+                                    p.id,
+                                    p.valueType === "time" ? nowTimeHHMM() : nowLocalDateTimeValue(),
+                                  )
+                                }
+                                title={tx("Aktuelle Uhrzeit einsetzen", "Insert current time")}
+                              >
+                                {tx("Jetzt", "Now")}
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     );

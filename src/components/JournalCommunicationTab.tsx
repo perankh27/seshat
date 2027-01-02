@@ -45,6 +45,29 @@ function isDirectionChip(chip: DayEntityPropChip): boolean {
   return t === "richtung" || t === "direction";
 }
 
+const TIME_HM_RE = /\b(\d{1,2}):(\d{2})\b/;
+
+function extractTimeSortKey(item: DayRelatedEntity): string {
+  const timeChip = item.properties.find((c) => {
+    const t = c.title.trim().toLowerCase();
+    return t === "uhrzeit" || t === "time" || TIME_HM_RE.test(c.displayValue);
+  });
+  if (timeChip) {
+    const m = timeChip.displayValue.match(TIME_HM_RE);
+    if (m) {
+      return `${m[1].padStart(2, "0")}:${m[2]}`;
+    }
+  }
+  return "99:99";
+}
+
+function compareByCommTime(a: DayRelatedEntity, b: DayRelatedEntity): number {
+  const ta = extractTimeSortKey(a);
+  const tb = extractTimeSortKey(b);
+  if (ta !== tb) return ta.localeCompare(tb);
+  return a.title.localeCompare(b.title, "de");
+}
+
 function extractContactFromItem(
   item: DayRelatedEntity,
   entityById: Map<string, EntityListItem>,
@@ -166,6 +189,11 @@ export function JournalCommunicationTab({
     }
 
     const list = Array.from(map.values());
+    for (const grp of list) {
+      grp.incoming.sort((a, b) => compareByCommTime(a.item, b.item));
+      grp.outgoing.sort((a, b) => compareByCommTime(a.item, b.item));
+      grp.other.sort((a, b) => compareByCommTime(a.item, b.item));
+    }
     list.sort((a, b) => {
       if (a.key === NO_CONTACT_KEY) return 1;
       if (b.key === NO_CONTACT_KEY) return -1;
@@ -173,6 +201,11 @@ export function JournalCommunicationTab({
     });
     return list;
   }, [items, entityById]);
+
+  const sortedChronologicalItems = useMemo(
+    () => [...items].sort(compareByCommTime),
+    [items],
+  );
 
   // If a new communication was just created and auto-focused, ensure its mobile tab is active
   useEffect(() => {
@@ -388,7 +421,7 @@ export function JournalCommunicationTab({
         </div>
       ) : viewMode === "chronological" ? (
         <div className="day-rel-list">
-          {items.map((item) => renderMessageCard(item))}
+          {sortedChronologicalItems.map((item) => renderMessageCard(item))}
         </div>
       ) : (
         <div className="jcomm-contact-list">

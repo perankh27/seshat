@@ -34,6 +34,7 @@ import { api, isTauriRuntime } from "../api";
 import { useI18n } from "../i18n";
 import type { AttachmentMeta, EntityListItem, OcrAttachmentResult, PredicateDef } from "../types";
 import { formatNumber, parseNumericFactInput, toLocalDayKey } from "../utils/format";
+import { formatRatingStars, htmlInputTypeForValueType } from "../utils/valueTypes";
 import { EmbedObjectCard } from "./EmbedObjectCard";
 import { MathFormula } from "./MathFormula";
 import { MermaidDiagram } from "./MermaidDiagram";
@@ -1044,6 +1045,16 @@ function FactInputNodeView({
       note = parsed.note;
       displayValue = valueNumber !== undefined ? formatNumber(valueNumber) : "";
       displayNote = note ?? "";
+    } else if (valueType === "rating") {
+      const n = Math.max(1, Math.min(5, Math.round(Number(draft) || 0)));
+      if (n <= 0) {
+        setErr(tx("Bitte 1–5 eingeben", "Please enter 1–5"));
+        return;
+      }
+      valueNumber = n;
+      displayValue = `${formatRatingStars(n)} (${n}/5)`;
+      note = noteDraft.trim() || undefined;
+      displayNote = note ?? "";
     } else if (valueType === "boolean") {
       const trimmed = draft.trim();
       if (trimmed !== "true" && trimmed !== "false") return;
@@ -1313,16 +1324,22 @@ function FactInputNodeView({
               ref={(el) => {
                 inputRef.current = el;
               }}
-              type={valueType === "date" ? "date" : "text"}
-              inputMode={isNumber ? "text" : "text"}
+              type={htmlInputTypeForValueType(valueType)}
+              inputMode={isNumber || valueType === "rating" ? "decimal" : "text"}
               className="editor-fact-chip-input"
-              data-wide={valueType === "date" ? "true" : undefined}
+              data-wide={
+                valueType === "date" || valueType === "time" || valueType === "datetime"
+                  ? "true"
+                  : undefined
+              }
               value={draft}
               disabled={saving}
               placeholder={
-                isNumber
-                  ? tx("Wert…", "Value…")
-                  : tx("Eingeben…", "Enter…")
+                valueType === "rating"
+                  ? "1–5"
+                  : isNumber
+                    ? tx("Wert…", "Value…")
+                    : tx("Eingeben…", "Enter…")
               }
               aria-label={`${predicateTitle} (${entityTitle})`}
               onMouseDown={(e) => e.stopPropagation()}

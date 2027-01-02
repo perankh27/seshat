@@ -1,5 +1,16 @@
 export type EntityKind = "object" | "type" | "predicate";
-export type ValueType = "number" | "text" | "boolean" | "entity_ref" | "date";
+export type ValueType =
+  | "number"
+  | "text"
+  | "boolean"
+  | "entity_ref"
+  | "date"
+  | "time"
+  | "datetime"
+  | "url"
+  | "email"
+  | "phone"
+  | "rating";
 export type TemporalMode = "snapshot" | "fixed" | "timeseries" | "cumulative" | "event";
 
 export interface Entity {

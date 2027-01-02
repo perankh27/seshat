@@ -702,9 +702,15 @@ impl SeshatDb {
                     };
 
                     let (vnum, vbool, vtxt) = match pred_vt {
-                        ValueType::Number => (val_num, None, None),
+                        ValueType::Number | ValueType::Rating => (val_num, None, None),
                         ValueType::Boolean => (None, val_bool, None),
-                        ValueType::Date | ValueType::Text => (None, None, val_text.or(Some(scalar_str))),
+                        ValueType::Date
+                        | ValueType::Time
+                        | ValueType::Datetime
+                        | ValueType::Url
+                        | ValueType::Email
+                        | ValueType::Phone
+                        | ValueType::Text => (None, None, val_text.or(Some(scalar_str))),
                         ValueType::EntityRef => (None, None, None),
                     };
                     if vnum.is_some() || vbool.is_some() || vtxt.is_some() {

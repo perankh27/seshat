@@ -21,6 +21,7 @@ import {
 import { api } from "../api";
 import { getLocale, useI18n } from "../i18n";
 import { formatPredicateNumber } from "../utils/format";
+import { formatDateTimeValue, formatRatingStars } from "../utils/valueTypes";
 import type {
   EntityRefBadge,
   PredicateDef,
@@ -127,11 +128,17 @@ function formatPropValue(
     return `${val.valueEntityIcon ?? "📄"} ${val.valueEntityTitle}`;
   }
   if (val.valueNumber !== null && val.valueNumber !== undefined) {
+    if (pred.valueType === "rating") {
+      return `${formatRatingStars(val.valueNumber)} (${Math.round(val.valueNumber)}/5)`;
+    }
     const formatted = formatPredicateNumber(val.valueNumber, pred, getLocale());
     return pred.unit ? `${formatted} ${pred.unit}` : formatted;
   }
   if (val.valueBool !== null && val.valueBool !== undefined) {
     return val.valueBool ? tx("Ja", "Yes") : tx("Nein", "No");
+  }
+  if (val.valueText && pred.valueType === "datetime") {
+    return formatDateTimeValue(val.valueText, getLocale());
   }
   return val.valueText ?? "";
 }
@@ -398,7 +405,7 @@ export function TypeDatabasePanel({
       if (!va) return 1; // always keep empty values at the bottom
       if (!vb) return -1;
 
-      if (pred.valueType === "number") {
+      if (pred.valueType === "number" || pred.valueType === "rating") {
         const na = va.valueNumber ?? Number.NEGATIVE_INFINITY;
         const nb = vb.valueNumber ?? Number.NEGATIVE_INFINITY;
         return (na - nb) * dir;

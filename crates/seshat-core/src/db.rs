@@ -880,9 +880,10 @@ impl SeshatDb {
                 let Some(pred) = pred_by_id.get(f.predicate_id.as_str()) else {
                     continue;
                 };
-                let is_date_pred = pred.value_type == ValueType::Date
-                    || pred.slug.to_lowercase().contains("datum")
-                    || pred.slug.to_lowercase().contains("date");
+                let is_date_pred =
+                    matches!(pred.value_type, ValueType::Date | ValueType::Datetime)
+                        || pred.slug.to_lowercase().contains("datum")
+                        || pred.slug.to_lowercase().contains("date");
                 if !is_date_pred {
                     continue;
                 }
@@ -929,16 +930,21 @@ impl SeshatDb {
                         continue;
                     }
                 } else if let Some(n) = f.value_number {
-                    let num_str = if (n - n.round()).abs() < 1e-9 {
-                        format!("{}", n.round() as i64)
+                    if pred.value_type == ValueType::Rating {
+                        let stars = (n.round() as i64).clamp(0, 5) as usize;
+                        (format!("{}{}", "★".repeat(stars), "☆".repeat(5 - stars)), None)
                     } else {
-                        format!("{n:.2}")
-                    };
-                    let val = match pred.unit.as_deref().filter(|u| !u.is_empty()) {
-                        Some(u) => format!("{num_str} {u}"),
-                        None => num_str,
-                    };
-                    (val, None)
+                        let num_str = if (n - n.round()).abs() < 1e-9 {
+                            format!("{}", n.round() as i64)
+                        } else {
+                            format!("{n:.2}")
+                        };
+                        let val = match pred.unit.as_deref().filter(|u| !u.is_empty()) {
+                            Some(u) => format!("{num_str} {u}"),
+                            None => num_str,
+                        };
+                        (val, None)
+                    }
                 } else if let Some(b) = f.value_bool {
                     (if b { "Ja".into() } else { "Nein".into() }, None)
                 } else if let Some(ref txt) = f.value_text {
@@ -946,7 +952,14 @@ impl SeshatDb {
                     if t.is_empty() {
                         continue;
                     }
-                    let short: String = t.chars().take(48).collect();
+                    let short: String = if pred.value_type == ValueType::Datetime
+                        && t.starts_with(trimmed_day)
+                        && t.len() >= 16
+                    {
+                        t[11..16].to_string()
+                    } else {
+                        t.chars().take(48).collect()
+                    };
                     (short, None)
                 } else {
                     continue;

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { CalendarCheck, CalendarPlus, Check, ExternalLink, Pencil, Plus, RefreshCw, TrendingUp, X } from "lucide-react";
+import { CalendarCheck, CalendarPlus, Check, ExternalLink, Mail, Pencil, Phone, Plus, RefreshCw, TrendingUp, X } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import type {
@@ -23,7 +23,16 @@ import {
   getSmartPickerKind,
   isBirthdayPredicate,
 } from "../utils/predicatePickers";
+import {
+  htmlInputTypeForValueType,
+  normalizePhoneHref,
+  normalizeUrlHref,
+  nowLocalDateTimeValue,
+  nowTimeHHMM,
+  valueTypePlaceholder,
+} from "../utils/valueTypes";
 import { EntityPicker } from "./EntityPicker";
+import { RatingStarsInput } from "./RatingStarsInput";
 import { Sparkline } from "./Sparkline";
 
 export interface BirthdayCalendarControl {
@@ -94,11 +103,16 @@ function PropertyTableRow({
   const inputRef = useRef<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null>(null);
 
   const isNumeric = predicate.valueType === "number";
+  const isRating = predicate.valueType === "rating";
   const isText = predicate.valueType === "text";
   const isEntityRef = predicate.valueType === "entity_ref";
   const isMultiEntityRef = isEntityRef && predicate.cardinality === "many";
   const isBoolean = predicate.valueType === "boolean";
-  const isDate = predicate.valueType === "date";
+  const isTime = predicate.valueType === "time";
+  const isDatetime = predicate.valueType === "datetime";
+  const isUrlType = predicate.valueType === "url";
+  const isEmailType = predicate.valueType === "email";
+  const isPhoneType = predicate.valueType === "phone";
   const isDirection = getSmartPickerKind(predicate) === "direction";
   const isComputed = Boolean(predicate.formula?.trim());
   const isFixed = predicate.temporalMode === "fixed";
@@ -156,6 +170,8 @@ function PropertyTableRow({
     if ((isFixed || isSnapshot) && !isMultiEntityRef && latestFact) {
       if (isNumeric && latestFact.valueNumber !== null) {
         setDraft(String(latestFact.valueNumber).replace(".", ","));
+      } else if (isRating && latestFact.valueNumber !== null) {
+        setDraft(String(Math.round(latestFact.valueNumber)));
       } else if (isEntityRef && latestFact.valueEntityId) {
         setDraft(latestFact.valueEntityId);
       } else if (isBoolean && latestFact.valueBool !== null) {
@@ -166,7 +182,7 @@ function PropertyTableRow({
         setDraft("");
       }
     } else {
-      setDraft("");
+      setDraft(isTime ? nowTimeHHMM() : isDatetime ? nowLocalDateTimeValue() : "");
       if (isBoolean && latestFact?.valueBool !== null && latestFact?.valueBool !== undefined) {
         setBoolDraft(latestFact.valueBool ? "true" : "false");
       } else {
@@ -203,6 +219,14 @@ function PropertyTableRow({
           predicateId: predicate.id,
           valueNumber: parsed.valueNumber,
           note: parsed.note,
+        });
+      } else if (isRating) {
+        const n = Math.max(1, Math.min(5, Math.round(Number(draft) || 0)));
+        if (n <= 0) return;
+        await onRecordFact({
+          subjectId,
+          predicateId: predicate.id,
+          valueNumber: n,
         });
       } else if (isEntityRef) {
         await onRecordFact({
@@ -257,7 +281,11 @@ function PropertyTableRow({
   const deltaSign =
     delta !== null ? (delta > 0 ? "pos" : delta < 0 ? "neg" : "zero") : undefined;
 
-  const isUrlValue = Boolean(!linkedEntity && primaryDisplay && isHttpUrl(primaryDisplay));
+  const isUrlValue = Boolean(
+    !linkedEntity && primaryDisplay && (isUrlType || isHttpUrl(primaryDisplay)),
+  );
+  const isEmailValue = Boolean(!linkedEntity && isEmailType && primaryDisplay && primaryDisplay.includes("@"));
+  const isPhoneValue = Boolean(!linkedEntity && isPhoneType && primaryDisplay && normalizePhoneHref(primaryDisplay));
   const metaText = isComputed
     ? tx("Automatisch", "Auto")
     : latestFact
@@ -430,30 +458,49 @@ function PropertyTableRow({
                   aria-label={tx(`${predicate.title} Notiz`, `${predicate.title} note`)}
                 />
               </>
-            ) : (
-              <input
-                ref={(el) => {
-                  inputRef.current = el;
-                }}
-                className="quick-add-input prop-table-input"
-                type={isDate ? "date" : "text"}
-                inputMode={isNumeric ? "text" : "text"}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder={
-                  isFixed
-                    ? isNumeric
-                      ? tx(
-                          `${predicate.unit ? `Wert (${predicate.unit})` : "Wert"} festlegen…`,
-                          `Set ${predicate.unit ? `value (${predicate.unit})` : "value"}…`,
-                        )
-                      : tx("Wert festlegen…", "Set value…")
-                    : isSnapshot
-                      ? tx("Aktualisieren…", "Update…")
-                      : tx("+ Neuer Eintrag…", "+ New entry…")
-                }
-                aria-label={tx(`${predicate.title} erfassen`, `Record ${predicate.title}`)}
+            ) : isRating ? (
+              <RatingStarsInput
+                compact
+                value={draft ? Number(draft) : null}
+                onChange={(n) => setDraft(String(n))}
+                ariaLabel={predicate.title}
               />
+            ) : (
+              <>
+                <input
+                  ref={(el) => {
+                    inputRef.current = el;
+                  }}
+                  className="quick-add-input prop-table-input"
+                  type={htmlInputTypeForValueType(predicate.valueType)}
+                  inputMode={isPhoneType ? "tel" : isEmailType ? "email" : isUrlType ? "url" : "text"}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  placeholder={
+                    isFixed
+                      ? isNumeric
+                        ? tx(
+                            `${predicate.unit ? `Wert (${predicate.unit})` : "Wert"} festlegen…`,
+                            `Set ${predicate.unit ? `value (${predicate.unit})` : "value"}…`,
+                          )
+                        : valueTypePlaceholder(predicate.valueType, tx, predicate.unit)
+                      : isSnapshot
+                        ? valueTypePlaceholder(predicate.valueType, tx, predicate.unit)
+                        : tx("+ Neuer Eintrag…", "+ New entry…")
+                  }
+                  aria-label={tx(`${predicate.title} erfassen`, `Record ${predicate.title}`)}
+                />
+                {(isTime || isDatetime) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setDraft(isTime ? nowTimeHHMM() : nowLocalDateTimeValue())}
+                    title={tx("Aktuelle Uhrzeit einsetzen", "Insert current time")}
+                  >
+                    {tx("Jetzt", "Now")}
+                  </button>
+                )}
+              </>
             )}
             <button
               type="submit"
@@ -559,18 +606,36 @@ function PropertyTableRow({
                 </button>
               ) : isUrlValue ? (
                 <a
-                  href={primaryDisplay}
+                  href={normalizeUrlHref(primaryDisplay)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="prop-table-url-link"
                   title={primaryDisplay}
                   onClick={(e) => {
                     e.preventDefault();
-                    api.openExternalUrl(primaryDisplay).catch(() => {});
+                    api.openExternalUrl(normalizeUrlHref(primaryDisplay)).catch(() => {});
                   }}
                 >
-                  <span>{formatCompactUrl(primaryDisplay)}</span>
+                  <span>{formatCompactUrl(normalizeUrlHref(primaryDisplay))}</span>
                   <ExternalLink size={12} />
+                </a>
+              ) : isEmailValue ? (
+                <a
+                  href={`mailto:${primaryDisplay.trim()}`}
+                  className="prop-table-url-link"
+                  title={primaryDisplay}
+                >
+                  <Mail size={12} />
+                  <span>{primaryDisplay}</span>
+                </a>
+              ) : isPhoneValue ? (
+                <a
+                  href={normalizePhoneHref(primaryDisplay)}
+                  className="prop-table-url-link"
+                  title={primaryDisplay}
+                >
+                  <Phone size={12} />
+                  <span>{primaryDisplay}</span>
                 </a>
               ) : isFixed || isSnapshot ? (
                 <button

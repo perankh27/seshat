@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { valueTypeLabel } from "../utils/valueTypes";
 import type {
   CreatePredicateInput,
   EntityRefBadge,
@@ -53,23 +54,6 @@ function getDefaultTypeIds(p: PredicateDef): string[] {
 function getTargetTypeIds(p: PredicateDef): string[] {
   if (p.targetTypeIds && p.targetTypeIds.length > 0) return p.targetTypeIds;
   return p.targetTypeId ? [p.targetTypeId] : [];
-}
-
-function valueTypeLabel(vt: string, tx: (de: string, en: string) => string): string {
-  switch (vt) {
-    case "entity_ref":
-      return tx("Relation", "Relation");
-    case "number":
-      return tx("Zahl", "Number");
-    case "date":
-      return tx("Datum", "Date");
-    case "boolean":
-      return tx("Ja/Nein", "Yes/No");
-    case "text":
-      return tx("Text", "Text");
-    default:
-      return vt;
-  }
 }
 
 export function PredicatesView({
@@ -567,7 +551,7 @@ export function PredicatesView({
                       ƒx {p.formula}
                     </span>
                   )}
-                  <span className="pill">{tx("Typ", "Type")}: {p.valueType}</span>
+                  <span className="pill">{tx("Typ", "Type")}: {valueTypeLabel(p.valueType, tx)}</span>
                   {p.valueType === "entity_ref" && (
                     <span className="pill">{p.cardinality === "many" ? "1:N" : "1:1"}</span>
                   )}
@@ -656,7 +640,7 @@ export function PredicatesView({
                   </div>
                   <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", display: "flex", gap: "0.4rem" }}>
                     <span className="pill">.{p.slug}</span>
-                    <span className="pill">{tx("Typ", "Type")}: {p.valueType}</span>
+                    <span className="pill">{tx("Typ", "Type")}: {valueTypeLabel(p.valueType, tx)}</span>
                   </div>
                 </article>
               ))}
