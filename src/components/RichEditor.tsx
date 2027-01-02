@@ -1465,6 +1465,11 @@ export function RichEditor({
     setBlockMenu(null);
     setHoveredHandle(null);
     setTrigger(null);
+    // Dismiss mobile/iOS soft keyboard immediately so selectable blocks are fully visible
+    editorRef.current?.commands.blur();
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     setMultiSelectMode(true);
     if (typeof initialIdx === "number" && initialIdx >= 0) {
       setSelectedUnits([initialIdx]);
