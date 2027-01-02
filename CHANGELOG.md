@@ -4,6 +4,21 @@ Alle wesentlichen Änderungen an **Seshat** werden in dieser Datei dokumentiert.
 
 Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) und [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2027-01-02
+
+### Hinzugefügt
+- **8 neue Eigenschaftstypen (`time`, `datetime`, `url`, `email`, `phone`, `rating`, `select`, `multi_select`):** Vollständig über Core, SQLite, Sync, Importer, MCP und UI unterstützt – inkl. farbiger Select-/Multi-Select-Optionen mit Presets (*Status / Priorität / Kanal*), Sternbewertungen, klickbaren Links/Mail/Telefon und automatischer Kanban-Spaltensortierung.
+- **Chart- & Zeitreihen-Upgrade (Zähler-Delta, Zoom, Balken & Vergleich):** Im Zeitreihen-Dialog lässt sich jetzt zwischen *Linie*, *Balken* und *Δ Zähler* (Verbrauch pro Abschnitt, Ø/Tag & Jahreshochrechnung, z. B. für Strom/Gas/Wasser) umschalten, der Zeitraum zoomen (`30T` / `90T` / `1J` / `Alle`) und eine zweite Messreihe normalisiert darüberlegen.
+- **Tabellen-Summenzeile, `/query`-Live-Block & synchronisierte Ansichten:** Typ-Datenbanken zeigen jetzt eine klickbare Fußzeile (`Σ Summe` / `Ø Schnitt` / `Min` / `Max` / `# Anzahl`) über alle gefilterten Zeilen; der neue `/query`-Slash-Command bettet gefilterte Live-Datenbanktabellen direkt in Notizen ein; gespeicherte Filter-/Sortier-Ansichten synchronisieren geräteübergreifend und lassen sich in der Sidebar anpinnen.
+- **30-Tage-Papierkorb & 1-Klick-ZIP-Backup-Wiederherstellung:** Gelöschte Objekte landen zuerst im synchronisierten 30-Tage-Papierkorb mit 1-Klick-Wiederherstellung und automatischem Ablauf; exportierte Seshat-ZIP-Vollbackups (inkl. aller Bilder & PDFs) lassen sich mit Vorschau idempotent wiederherstellen oder zusammenführen.
+- **Manueller Theme-Umschalter, Druck-/PDF-Ansicht & Inline-PDF-Vorschau:** Expliziter Umschalter `Hell / Dunkel / System` in Menüleiste und Mobilmenü, sauberes `@media print`-Stylesheet (*Drucken / als PDF speichern*) sowie eingebettete Inline-PDF-Vorschau im Anhänge-Tab.
+- **Wiederkehrende Aufgaben, Erinnerungen & lokaler Wissensgraph:** Journal-Aufgaben unterstützen Wiederholungen (`↻ täglich`, `↻ wöchentlich`, `↻ alle 14 Tage`, `↻ monatlich`, `↻ jährlich`) mit automatischer Termin-Neuanlage beim Abhaken inkl. Undo; optionale tägliche Benachrichtigungen für fällige Aufgaben & Geburtstage; interaktiver lokaler 1-/2-Hop-Wissensgraph im Tab *Verknüpfungen*.
+- **Home-Assistant / Webhook Fact-Ingest, iOS-PWA-Offline-Modus & Multi-Workspace-Server:** Neue Webhook-Endpunkte `POST /api/v1/ingest/fact` und `/api/v1/ingest/facts` mit fertigen Home-Assistant-YAML- & `curl`-Vorlagen in den Einstellungen; sicherer PWA-Service-Worker (`sw.js`) + IndexedDB-Read-Cache & persistente Offline-Schreibwarteschlange mit Auto-Sync; Multi-Workspace-Server (`SESHAT_WORKSPACES` / `workspaces.json`) mit isolierten SQLite-DBs pro Token und Workspace-Profil-Switcher beim Login.
+- **Home-Screen-Fenster pro Objekt, kopierbare `@`-Objekt-Links & Remote-Console:** Jedes Objekt lässt sich direkt als eigenes Home-Screen-App-Fenster anlegen (`/shortcut`) und als klickbarer Link kopieren, der beim Einfügen in Notizen automatisch zum `@`-Verweis wird; zusätzlich ist die Remote-Console (SSH / tmux / Wake-on-LAN) integriert.
+
+### Verbessert & Behoben
+- **Block-Copy/Cut/Paste & Sticky-Formatierungsleiste:** Beim Kopieren/Ausschneiden von Blöcken bleiben `<br>`-Zeilenumbrüche, Absätze und die komplette TipTap-Struktur beim Einfügen (`Strg+V` / mobil) in anderen Objekten vollständig erhalten (`text/html` + `text/plain` + Rich-Buffer); die erste Formatierungszeile klebt beim Scrollen exakt unterhalb der einzeiligen Kopfleiste; iPhone-Mehrfachauswahl blendet Tastatur und überflüssige Leisten sauber aus.
+
 ## [0.7.0] - 2027-01-01
 
 ### Hinzugefügt
