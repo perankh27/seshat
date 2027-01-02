@@ -11,7 +11,8 @@ use seshat_core::models::{
     AddAttachmentInput, AttachmentData, AttachmentMeta, CreateEntityInput, CreatePredicateInput,
     DayRelatedEntity, Entity, EntityDetail, EntityRefBadge, EntityRevision, Fact, JournalNoteEntry,
     PredicateDef, QuickCapturePreview, RecordFactInput, SearchHit, TimelineEntry, TimelineFilter,
-    TypeDatabaseView, UpdateEntityInput, UpdateFactInput, UpdatePredicateInput, WorkspaceOverview, ZipExportResult,
+    TrashedEntityItem, TypeDatabaseView, UpdateEntityInput, UpdateFactInput, UpdatePredicateInput,
+    WorkspaceOverview, ZipExportResult, ZipRestorePreview, ZipRestoreResult,
 };
 use seshat_core::sync::{HealthResponse, SyncConfig, SyncRunResult, SyncStatus};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -124,6 +125,78 @@ pub fn set_entity_archived(
 pub fn delete_entity(state: State<'_, AppState>, entity_id: String) -> Result<(), String> {
     lock_db(&state)?
         .delete_entity(&entity_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_trashed_entities(state: State<'_, AppState>) -> Result<Vec<TrashedEntityItem>, String> {
+    lock_db(&state)?
+        .list_trashed_entities()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn restore_entity(state: State<'_, AppState>, entity_id: String) -> Result<Entity, String> {
+    lock_db(&state)?
+        .restore_entity(&entity_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn purge_entity(state: State<'_, AppState>, entity_id: String) -> Result<(), String> {
+    lock_db(&state)?
+        .purge_entity(&entity_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn empty_trash(state: State<'_, AppState>) -> Result<usize, String> {
+    lock_db(&state)?
+        .empty_trash()
+        .map_err(|e| e.to_string())
+}
+
+fn read_zip_input_bytes(path: Option<String>, data_base64: Option<String>) -> Result<Vec<u8>, String> {
+    if let Some(b64) = data_base64.filter(|s| !s.trim().is_empty()) {
+        return seshat_core::util::base64_decode(b64.trim())
+            .map_err(|e| format!("Ungültige Base64-Daten: {e}"));
+    }
+    if let Some(p) = path.filter(|s| !s.trim().is_empty()) {
+        let expanded = if let Some(rest) = p.trim().strip_prefix("~/") {
+            std::env::var("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(rest))
+                .unwrap_or_else(|_| std::path::PathBuf::from(p.trim()))
+        } else {
+            std::path::PathBuf::from(p.trim())
+        };
+        return std::fs::read(&expanded)
+            .map_err(|e| format!("Backup-Datei konnte nicht gelesen werden ({}): {e}", expanded.display()));
+    }
+    Err("Bitte eine ZIP- oder JSON-Backup-Datei auswählen.".into())
+}
+
+#[tauri::command]
+pub fn preview_workspace_zip(
+    state: State<'_, AppState>,
+    path: Option<String>,
+    data_base64: Option<String>,
+) -> Result<ZipRestorePreview, String> {
+    let bytes = read_zip_input_bytes(path, data_base64)?;
+    lock_db(&state)?
+        .preview_workspace_zip_bytes(&bytes)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn import_workspace_zip(
+    state: State<'_, AppState>,
+    path: Option<String>,
+    data_base64: Option<String>,
+    overwrite_existing: Option<bool>,
+) -> Result<ZipRestoreResult, String> {
+    let bytes = read_zip_input_bytes(path, data_base64)?;
+    lock_db(&state)?
+        .import_workspace_zip_bytes(&bytes, overwrite_existing.unwrap_or(false))
         .map_err(|e| e.to_string())
 }
 

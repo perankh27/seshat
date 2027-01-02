@@ -14,12 +14,13 @@ pub mod weather;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -336,6 +337,25 @@ pub fn build_router(state: ServerState) -> Router {
         )
         .route("/api/v1/web/export/json", get(web_export_json_handler))
         .route("/api/v1/web/export/zip", get(web_export_zip_handler))
+        .route(
+            "/api/v1/web/import/zip/preview",
+            post(web_preview_zip_restore_handler)
+                .layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/web/import/zip",
+            post(web_import_zip_restore_handler)
+                .layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/web/trash",
+            get(web_list_trash_handler).delete(web_empty_trash_handler),
+        )
+        .route(
+            "/api/v1/web/trash/{id}/restore",
+            post(web_restore_entity_handler),
+        )
+        .route("/api/v1/web/trash/{id}", delete(web_purge_entity_handler))
         .route(
             "/api/v1/web/export/markdown/{entity_id}",
             get(web_export_markdown_handler),
@@ -1587,6 +1607,163 @@ async fn web_delete_entity_handler(
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_list_trash_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view = match state.view.lock() {
+        Ok(g) => g,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match view.list_trashed_entities() {
+        Ok(items) => Json(items).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn web_restore_entity_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let res = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.restore_entity(&id)
+    };
+    match res {
+        Ok(ent) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(ent).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_purge_entity_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let res = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.purge_entity(&id)
+    };
+    match res {
+        Ok(()) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_empty_trash_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let res = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        view.empty_trash()
+    };
+    match res {
+        Ok(purged) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(serde_json::json!({ "purged": purged })).into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ZipRestoreQuery {
+    #[serde(default)]
+    overwrite: Option<bool>,
+}
+
+async fn web_preview_zip_restore_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let view_arc = state.view.clone();
+    let raw = body.to_vec();
+    let res = tokio::task::spawn_blocking(move || {
+        let view = view_arc
+            .lock()
+            .map_err(|e| format!("DB lock error: {e}"))?;
+        view.preview_workspace_zip_bytes(&raw)
+            .map_err(|e| e.to_string())
+    })
+    .await;
+    match res {
+        Ok(Ok(preview)) => Json(preview).into_response(),
+        Ok(Err(e)) => err_resp(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("Worker error: {e}")),
+    }
+}
+
+async fn web_import_zip_restore_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<ZipRestoreQuery>,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let overwrite = q.overwrite.unwrap_or(false);
+    let view_arc = state.view.clone();
+    let raw = body.to_vec();
+    let res = tokio::task::spawn_blocking(move || {
+        let view = view_arc
+            .lock()
+            .map_err(|e| format!("DB lock error: {e}"))?;
+        view.import_workspace_zip_bytes(&raw, overwrite)
+            .map_err(|e| e.to_string())
+    })
+    .await;
+    match res {
+        Ok(Ok(summary)) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            Json(summary).into_response()
+        }
+        Ok(Err(e)) => err_resp(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("Worker error: {e}")),
     }
 }
 

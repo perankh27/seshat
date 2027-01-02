@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   FileText,
   Image as ImageIcon,
@@ -56,10 +57,35 @@ export function AttachmentsSection({
     meta: AttachmentMeta;
     src?: string;
     audioSrc?: string;
+    pdfSrc?: string;
+    pdfObjectUrl?: string;
     textContent?: string;
   } | null>(null);
 
   const isDesktop = isTauriRuntime();
+
+  const closeLightbox = () => {
+    setLightbox((prev) => {
+      if (prev?.pdfObjectUrl) {
+        URL.revokeObjectURL(prev.pdfObjectUrl);
+      }
+      return null;
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (lightbox?.pdfObjectUrl) {
+        URL.revokeObjectURL(lightbox.pdfObjectUrl);
+      }
+    };
+  }, [lightbox?.pdfObjectUrl]);
+
+  const isPdfAttachment = (att: AttachmentMeta): boolean => {
+    const mime = att.mimeType.toLowerCase();
+    const name = att.filename.toLowerCase();
+    return mime === "application/pdf" || name.endsWith(".pdf");
+  };
 
   const isAudioAttachment = (att: AttachmentMeta): boolean => {
     const mime = att.mimeType.toLowerCase();
@@ -223,6 +249,18 @@ export function AttachmentsSection({
         src = `data:${data.meta.mimeType};base64,${data.dataBase64}`;
       }
       setLightbox({ meta: att, src });
+    } else if (isPdfAttachment(att)) {
+      if (!isDesktop) {
+        setLightbox({ meta: att, pdfSrc: api.getWebAttachmentUrl(att.id) });
+      } else {
+        const data = await api.getAttachmentData(att.id);
+        const bin = atob(data.dataBase64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        const blob = new Blob([bytes], { type: "application/pdf" });
+        const objectUrl = URL.createObjectURL(blob);
+        setLightbox({ meta: att, pdfSrc: objectUrl, pdfObjectUrl: objectUrl });
+      }
     } else if (isAudioAttachment(att)) {
       let audioSrc = previewUrls[att.id];
       if (!audioSrc) {
@@ -466,13 +504,34 @@ export function AttachmentsSection({
 
       <ModalDialog
         open={Boolean(lightbox)}
-        onClose={() => setLightbox(null)}
+        onClose={closeLightbox}
+        className={lightbox?.pdfSrc ? "modal-pdf-preview" : undefined}
         title={lightbox ? lightbox.meta.filename : ""}
       >
         {lightbox && (
           <div className="dialog-body">
             {lightbox.src && (
               <img src={lightbox.src} alt={lightbox.meta.filename} className="lightbox-img" />
+            )}
+            {lightbox.pdfSrc && (
+              <div className="lightbox-pdf-wrap">
+                <iframe
+                  src={lightbox.pdfSrc}
+                  title={lightbox.meta.filename}
+                  className="lightbox-pdf"
+                />
+                <div style={{ display: "flex", justifyContent: "flex-end", marginBlockStart: "0.35rem" }}>
+                  <a
+                    href={lightbox.pdfSrc}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-sm"
+                  >
+                    <ExternalLink size={13} />
+                    {tx("In eigenem Tab / PDF-Viewer öffnen", "Open in new tab / PDF viewer")}
+                  </a>
+                </div>
+              </div>
             )}
             {lightbox.audioSrc && (
               <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>

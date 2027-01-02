@@ -39,6 +39,7 @@ import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { Sidebar, type ActiveNav } from "./components/Sidebar";
 import { SyncDialog } from "./components/SyncDialog";
 import { getTabId, TabBar, type WorkspaceTab } from "./components/TabBar";
+import { TrashDialog } from "./components/TrashDialog";
 import { TypesView } from "./components/TypesView";
 import {
   loadUpdatePrefs,
@@ -352,6 +353,7 @@ export function App() {
   } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importObsidianOpen, setImportObsidianOpen] = useState(false);
   const [importBankOpen, setImportBankOpen] = useState(false);
@@ -2271,6 +2273,8 @@ export function App() {
         splitActive={Boolean(splitNav)}
         onToggleSplit={toggleSplitView}
         onOpenExport={() => setExportOpen(true)}
+        onOpenTrash={() => setTrashOpen(true)}
+        trashedCount={overview?.trashedCount ?? 0}
         onOpenImport={isDesktop ? () => setImportOpen(true) : undefined}
         onOpenImportObsidian={isDesktop ? () => setImportObsidianOpen(true) : undefined}
         onOpenImportBank={() => setImportBankOpen(true)}
@@ -2328,6 +2332,8 @@ export function App() {
         onOpenSearch={() => setSearchOpen(true)}
         onOpenAssistant={anyAssistantConfigured ? () => setAssistantOpen(true) : undefined}
         onOpenExport={() => setExportOpen(true)}
+        onOpenTrash={() => setTrashOpen(true)}
+        trashedCount={overview?.trashedCount ?? 0}
         onOpenImport={isDesktop ? () => setImportOpen(true) : undefined}
         onOpenHelp={() => setHelpOpen(true)}
         onOpenAbout={() => setAboutOpen(true)}
@@ -2386,6 +2392,8 @@ export function App() {
         searchShortcut={shortcuts.search}
         onOpenAssistant={anyAssistantConfigured ? () => setAssistantOpen(true) : undefined}
         onOpenExport={() => setExportOpen(true)}
+        onOpenTrash={() => setTrashOpen(true)}
+        trashedCount={overview?.trashedCount ?? 0}
         onOpenImport={isDesktop ? () => setImportOpen(true) : undefined}
         onNewObject={(initialTypeId) => {
           setNewDialogTypeIds(initialTypeId ? [initialTypeId] : []);
@@ -3061,8 +3069,26 @@ export function App() {
           predicates={overview.predicates}
           activeEntityId={nav.view === "entity" ? nav.entityId : undefined}
           onClose={() => setExportOpen(false)}
+          onRestored={async () => {
+            await reloadAll();
+            scheduleAutoSync();
+          }}
         />
       )}
+
+      <TrashDialog
+        open={trashOpen}
+        onClose={() => setTrashOpen(false)}
+        onRestored={async (entityId) => {
+          await reloadAll();
+          scheduleAutoSync();
+          openInTab({ view: "entity", entityId });
+        }}
+        onChanged={async () => {
+          await reloadAll();
+          scheduleAutoSync();
+        }}
+      />
 
       {newDialogKind && overview && (
         <NewEntityDialog

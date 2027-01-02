@@ -78,6 +78,14 @@ pub enum SyncOpPayload {
         id: String,
         deleted_at: String,
     },
+    RestoreEntity {
+        id: String,
+        restored_at: String,
+    },
+    PurgeEntity {
+        id: String,
+        purged_at: String,
+    },
     AddAttachment {
         id: String,
         entity_id: String,

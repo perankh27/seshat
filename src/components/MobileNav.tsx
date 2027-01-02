@@ -12,6 +12,8 @@ import {
   Download,
   LogOut,
   Menu,
+  Monitor,
+  Moon,
   Plus,
   RefreshCw,
   Search,
@@ -19,7 +21,9 @@ import {
   SlidersHorizontal,
   Sparkles,
   Star,
+  Sun,
   Tags,
+  Trash2,
   X,
   Zap,
 } from "lucide-react";
@@ -27,6 +31,7 @@ import { isTauriRuntime } from "../api";
 import { useI18n } from "../i18n";
 import type { EntityListItem, EntityRefBadge, SyncStatus } from "../types";
 import { toLocalDayKey } from "../utils/format";
+import { cycleThemePreference, useThemePreference } from "../utils/theme";
 import type { ActiveNav } from "./Sidebar";
 import { ModalDialog } from "./ModalDialog";
 
@@ -56,6 +61,8 @@ interface MobileNavProps {
   onOpenSearch: () => void;
   onOpenAssistant?: () => void;
   onOpenExport: () => void;
+  onOpenTrash?: () => void;
+  trashedCount?: number;
   onOpenImport?: () => void;
   onOpenHelp: () => void;
   onOpenAbout: () => void;
@@ -93,6 +100,8 @@ export function MobileNav({
   onOpenSearch,
   onOpenAssistant,
   onOpenExport,
+  onOpenTrash,
+  trashedCount = 0,
   onOpenImport,
   onOpenHelp,
   onOpenAbout,
@@ -110,6 +119,7 @@ export function MobileNav({
   onWebLogout,
 }: MobileNavProps) {
   const { locale, setLocale, tx } = useI18n();
+  const [themePref] = useThemePreference();
   const [objectsOpen, setObjectsOpen] = useState(false);
   const [selectedTypeFilter, setSelectedTypeFilter] = useState("");
   const [typeQuery, setTypeQuery] = useState("");
@@ -486,7 +496,40 @@ export function MobileNav({
               }}
             >
               <Download size={15} />
-              Export
+              {tx("Backup / Export", "Backup / Export")}
+            </button>
+            {onOpenTrash && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setObjectsOpen(false);
+                  onOpenTrash();
+                }}
+              >
+                <Trash2 size={15} />
+                {trashedCount > 0
+                  ? tx(`Papierkorb (${trashedCount})`, `Trash (${trashedCount})`)
+                  : tx("Papierkorb", "Trash")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn"
+              onClick={() => cycleThemePreference()}
+            >
+              {themePref === "light" ? (
+                <Sun size={15} />
+              ) : themePref === "dark" ? (
+                <Moon size={15} />
+              ) : (
+                <Monitor size={15} />
+              )}
+              {themePref === "light"
+                ? tx("Design: Hell", "Theme: Light")
+                : themePref === "dark"
+                  ? tx("Design: Dunkel", "Theme: Dark")
+                  : tx("Design: System", "Theme: System")}
             </button>
             {onOpenImport && (
               <button

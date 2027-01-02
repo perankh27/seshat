@@ -68,6 +68,7 @@ import type {
   TimelineEntry,
   TimelineFilter,
   ToggleNextcloudTaskResult,
+  TrashedEntityItem,
   TypeDatabaseView,
   UpdateEntityInput,
   UpdateFactInput,
@@ -77,6 +78,8 @@ import type {
   WhatsappImportResult,
   WorkspaceOverview,
   ZipExportResult,
+  ZipRestorePreview,
+  ZipRestoreResult,
 } from "./types";
 
 const WEB_TOKEN_KEY = "seshat_web_token";
@@ -318,6 +321,116 @@ export const api = {
     return webFetch<void>(`/api/v1/web/entities/${encodeURIComponent(entityId)}`, {
       method: "DELETE",
     });
+  },
+
+  listTrashedEntities(): Promise<TrashedEntityItem[]> {
+    if (isTauriRuntime()) return invoke<TrashedEntityItem[]>("list_trashed_entities");
+    return webFetch<TrashedEntityItem[]>("/api/v1/web/trash");
+  },
+
+  restoreEntity(entityId: string): Promise<Entity> {
+    if (isTauriRuntime()) return invoke<Entity>("restore_entity", { entityId });
+    return webFetch<Entity>(`/api/v1/web/trash/${encodeURIComponent(entityId)}/restore`, {
+      method: "POST",
+    });
+  },
+
+  purgeEntity(entityId: string): Promise<void> {
+    if (isTauriRuntime()) return invoke<void>("purge_entity", { entityId });
+    return webFetch<void>(`/api/v1/web/trash/${encodeURIComponent(entityId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  async emptyTrash(): Promise<number> {
+    if (isTauriRuntime()) return invoke<number>("empty_trash");
+    const res = await webFetch<{ purged: number }>("/api/v1/web/trash", { method: "DELETE" });
+    return res.purged ?? 0;
+  },
+
+  async previewWorkspaceZip(input: { file?: File; path?: string }): Promise<ZipRestorePreview> {
+    if (isTauriRuntime()) {
+      if (input.file) {
+        const buf = await input.file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+        }
+        return invoke<ZipRestorePreview>("preview_workspace_zip", {
+          path: null,
+          dataBase64: btoa(binary),
+        });
+      }
+      return invoke<ZipRestorePreview>("preview_workspace_zip", {
+        path: input.path ?? null,
+        dataBase64: null,
+      });
+    }
+    if (!input.file) {
+      throw new Error(tx("Bitte eine ZIP- oder JSON-Datei auswählen.", "Please select a ZIP or JSON file."));
+    }
+    const token = getWebToken();
+    const res = await fetch("/api/v1/web/import/zip/preview", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: input.file,
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => res.statusText);
+      throw new Error(txt || `HTTP ${res.status}`);
+    }
+    return (await res.json()) as ZipRestorePreview;
+  },
+
+  async importWorkspaceZip(input: {
+    file?: File;
+    path?: string;
+    overwriteExisting?: boolean;
+  }): Promise<ZipRestoreResult> {
+    if (isTauriRuntime()) {
+      if (input.file) {
+        const buf = await input.file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+        }
+        return invoke<ZipRestoreResult>("import_workspace_zip", {
+          path: null,
+          dataBase64: btoa(binary),
+          overwriteExisting: Boolean(input.overwriteExisting),
+        });
+      }
+      return invoke<ZipRestoreResult>("import_workspace_zip", {
+        path: input.path ?? null,
+        dataBase64: null,
+        overwriteExisting: Boolean(input.overwriteExisting),
+      });
+    }
+    if (!input.file) {
+      throw new Error(tx("Bitte eine ZIP- oder JSON-Datei auswählen.", "Please select a ZIP or JSON file."));
+    }
+    const token = getWebToken();
+    const qs = input.overwriteExisting ? "?overwrite=true" : "?overwrite=false";
+    const res = await fetch(`/api/v1/web/import/zip${qs}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: input.file,
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => res.statusText);
+      throw new Error(txt || `HTTP ${res.status}`);
+    }
+    return (await res.json()) as ZipRestoreResult;
   },
 
   toggleEntityType(entityId: string, typeId: string): Promise<EntityRefBadge[]> {

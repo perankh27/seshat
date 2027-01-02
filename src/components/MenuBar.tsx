@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Monitor, Moon, Sun } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useI18n } from "../i18n";
 import { formatShortcutDisplay, type ShortcutMap } from "../utils/shortcuts";
+import { cycleThemePreference, useThemePreference } from "../utils/theme";
 import type { ActiveNav } from "./Sidebar";
 
 interface MenuItemAction {
@@ -48,6 +50,8 @@ interface MenuBarProps {
   splitActive?: boolean;
   onToggleSplit?: () => void;
   onOpenExport: () => void;
+  onOpenTrash?: () => void;
+  trashedCount?: number;
   onOpenImport?: () => void;
   onOpenImportObsidian?: () => void;
   onOpenImportBank?: () => void;
@@ -87,6 +91,8 @@ export function MenuBar({
   splitActive = false,
   onToggleSplit,
   onOpenExport,
+  onOpenTrash,
+  trashedCount = 0,
   onOpenImport,
   onOpenImportObsidian,
   onOpenImportBank,
@@ -104,6 +110,7 @@ export function MenuBar({
   onOpenAbout,
 }: MenuBarProps) {
   const { locale, setLocale, tx } = useI18n();
+  const [themePref, setThemePref] = useThemePreference();
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [rovingIdx, setRovingIdx] = useState(0);
   const barRef = useRef<HTMLDivElement>(null);
@@ -222,10 +229,23 @@ export function MenuBar({
     {
       type: "item",
       id: "export",
-      label: tx("Exportieren / Vollbackup…", "Export / Full backup…"),
+      label: tx("Exportieren / Backup & Wiederherstellen…", "Export / Backup & Restore…"),
       shortcut: sc(shortcuts.openExport),
       onSelect: onOpenExport,
     },
+    ...(onOpenTrash
+      ? [
+          {
+            type: "item" as const,
+            id: "open-trash",
+            label:
+              trashedCount > 0
+                ? tx(`Papierkorb (${trashedCount})…`, `Trash (${trashedCount})…`)
+                : tx("Papierkorb…", "Trash…"),
+            onSelect: onOpenTrash,
+          },
+        ]
+      : []),
     { type: "separator", id: "sep-file-shortcuts" },
     {
       type: "item",
@@ -389,6 +409,24 @@ export function MenuBar({
           onSelect: () => onSelectNav({ view: "predicates" }),
         },
         { type: "separator", id: "sep-view-lang" },
+        {
+          type: "item",
+          id: "theme-light",
+          label: `${themePref === "light" ? "✓ " : ""}${tx("Design: Hell", "Theme: Light")}`,
+          onSelect: () => setThemePref("light"),
+        },
+        {
+          type: "item",
+          id: "theme-dark",
+          label: `${themePref === "dark" ? "✓ " : ""}${tx("Design: Dunkel", "Theme: Dark")}`,
+          onSelect: () => setThemePref("dark"),
+        },
+        {
+          type: "item",
+          id: "theme-system",
+          label: `${themePref === "system" ? "✓ " : ""}${tx("Design: System", "Theme: System")}`,
+          onSelect: () => setThemePref("system"),
+        },
         {
           type: "item",
           id: "toggle-locale",
@@ -613,6 +651,28 @@ export function MenuBar({
       </div>
 
       <div style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
+        <button
+          type="button"
+          className="menubar-version-btn"
+          style={{ display: "inline-flex", alignItems: "center", gap: "0.22rem" }}
+          onClick={() => cycleThemePreference()}
+          title={
+            themePref === "light"
+              ? tx("Design: Hell (klicken für Dunkel)", "Theme: Light (click for Dark)")
+              : themePref === "dark"
+                ? tx("Design: Dunkel (klicken für System)", "Theme: Dark (click for System)")
+                : tx("Design: System (klicken für Hell)", "Theme: System (click for Light)")
+          }
+          aria-label={tx("Farbschema wechseln", "Switch color theme")}
+        >
+          {themePref === "light" ? (
+            <Sun size={12} />
+          ) : themePref === "dark" ? (
+            <Moon size={12} />
+          ) : (
+            <Monitor size={12} />
+          )}
+        </button>
         <button
           type="button"
           className="menubar-version-btn"

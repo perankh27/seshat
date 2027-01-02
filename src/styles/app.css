@@ -23,8 +23,33 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #131417;
+  --bg-elevated: #1b1d22;
+  --bg-subtle: #23262d;
+  --bg-hover: #2c303a;
+  --border: #2c303a;
+  --border-strong: #3d4352;
+  --text: #f0f2f5;
+  --text-muted: #a1a8b5;
+  --text-faint: #707786;
+  --accent: #60a5fa;
+  --accent-soft: color-mix(in srgb, #60a5fa 15%, transparent);
+  --success: #34d399;
+  --danger: #f87171;
+  --warning: #fbbf24;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-md: 0 12px 36px rgb(0 0 0 / 0.48);
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg: #131417;
     --bg-elevated: #1b1d22;
     --bg-subtle: #23262d;
@@ -2342,8 +2367,13 @@ textarea {
   background-size: 12px 12px;
 }
 
+:root[data-theme="dark"] .tiptap ul[data-type="taskList"] li > label input[type="checkbox"]:checked {
+  background-color: #3b82f6;
+  border-color: #3b82f6;
+}
+
 @media (prefers-color-scheme: dark) {
-  .tiptap ul[data-type="taskList"] li > label input[type="checkbox"]:checked {
+  :root:not([data-theme="light"]) .tiptap ul[data-type="taskList"] li > label input[type="checkbox"]:checked {
     background-color: #3b82f6;
     border-color: #3b82f6;
   }
@@ -11109,9 +11139,15 @@ button.assistant-action-chip:hover {
   border: 1px solid color-mix(in srgb, #8b5cf6 30%, transparent);
 }
 
+:root[data-theme="dark"] .prop-table-formula-badge,
+:root[data-theme="dark"] .mode-badge-formula {
+  color: #c4b5fd;
+  background: color-mix(in srgb, #8b5cf6 22%, var(--bg-subtle));
+}
+
 @media (prefers-color-scheme: dark) {
-  .prop-table-formula-badge,
-  .mode-badge-formula {
+  :root:not([data-theme="light"]) .prop-table-formula-badge,
+  :root:not([data-theme="light"]) .mode-badge-formula {
     color: #c4b5fd;
     background: color-mix(in srgb, #8b5cf6 22%, var(--bg-subtle));
   }
@@ -11129,8 +11165,12 @@ button.assistant-action-chip:hover {
   border-color: color-mix(in srgb, #8b5cf6 28%, transparent);
 }
 
+:root[data-theme="dark"] .pill-formula {
+  color: #c4b5fd;
+}
+
 @media (prefers-color-scheme: dark) {
-  .pill-formula {
+  :root:not([data-theme="light"]) .pill-formula {
     color: #c4b5fd;
   }
 }
@@ -15351,5 +15391,246 @@ input[type="search"]::-webkit-search-cancel-button {
 
   .page-subtitle {
     display: none;
+  }
+}
+
+
+/* ==================== Paket B: Trash, Backup Restore, Inline PDF Preview & Print ==================== */
+
+.trash-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-block-size: 56vh;
+  overflow-y: auto;
+}
+
+.trash-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+
+.trash-item-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.trash-item-icon {
+  font-size: 1.15rem;
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+
+.trash-item-info {
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.trash-item-title {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.trash-kind-badge {
+  font-size: 0.7rem;
+  font-weight: 500;
+  padding: 0.06rem 0.4rem;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.trash-item-meta {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-block-start: 0.15rem;
+}
+
+.trash-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.restore-preview-box {
+  margin-block-start: 0.65rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.restore-preview-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  font-size: 0.82rem;
+}
+
+.restore-new-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.04rem 0.38rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--success) 15%, transparent);
+  color: var(--success);
+}
+
+dialog.modal-pdf-preview {
+  inline-size: min(980px, 95vw);
+  max-inline-size: 95vw;
+}
+
+.lightbox-pdf-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.lightbox-pdf {
+  inline-size: 100%;
+  block-size: min(72vh, 760px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: #fff;
+}
+
+@media print {
+  @page {
+    margin: 14mm 12mm;
+  }
+
+  :root,
+  :root[data-theme="dark"],
+  :root[data-theme="light"] {
+    color-scheme: light !important;
+    --bg: #ffffff !important;
+    --bg-elevated: #ffffff !important;
+    --bg-subtle: #f5f5f5 !important;
+    --bg-hover: #eeeeee !important;
+    --border: #d4d4d8 !important;
+    --border-strong: #a1a1aa !important;
+    --text: #111111 !important;
+    --text-muted: #444444 !important;
+    --text-faint: #666666 !important;
+    --accent: #1d4ed8 !important;
+    --shadow-sm: none !important;
+    --shadow-md: none !important;
+  }
+
+  html,
+  body,
+  #root,
+  .app-shell,
+  .main-pane,
+  .split-host,
+  .split-pane,
+  .entity-view,
+  .entity-scroll {
+    block-size: auto !important;
+    max-block-size: none !important;
+    overflow: visible !important;
+    display: block !important;
+    position: static !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .app-menubar-shell,
+  .sidebar,
+  .tabbar,
+  .mobile-topbar,
+  .mobile-bottombar,
+  .pwa-update-banner,
+  .journal-sticky-right,
+  .entity-tabs-bar,
+  .entity-tabs-wrap,
+  .editor-toolbar,
+  .editor-sticky-head,
+  .editor-multiselect-bar,
+  .editor-block-gutter,
+  .prop-actions,
+  .prop-add-row,
+  .attachment-dropzone,
+  .attachment-actions,
+  .assistant-fab,
+  .sync-footer,
+  .split-divider,
+  dialog,
+  .journal-more-menu,
+  .type-context-menu {
+    display: none !important;
+  }
+
+  .entity-header,
+  .entity-header-journal-sticky,
+  .entity-header-object-sticky {
+    position: static !important;
+    border-block-end: 1.5pt solid #d4d4d8 !important;
+    padding: 0 0 0.5rem 0 !important;
+    margin-block-end: 0.75rem !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  .object-sticky-title-input,
+  .entity-title-input {
+    font-size: 18pt !important;
+    font-weight: 700 !important;
+    color: #111111 !important;
+    border: none !important;
+    background: transparent !important;
+  }
+
+  .editor-card,
+  .prop-table-wrap,
+  .prop-card,
+  .type-db-table-wrap,
+  .query-block-card {
+    border: 1px solid #d4d4d8 !important;
+    box-shadow: none !important;
+    break-inside: avoid-page;
+    background: #ffffff !important;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    break-after: avoid-page;
+    page-break-after: avoid;
+  }
+
+  table,
+  figure,
+  pre,
+  blockquote,
+  .seshat-mermaid-wrap,
+  .seshat-math-block {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  a[href]::after {
+    content: none !important;
   }
 }

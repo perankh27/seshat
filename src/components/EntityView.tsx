@@ -30,6 +30,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  Printer,
   RefreshCw,
   ScrollText,
   Search,
@@ -1830,6 +1831,19 @@ export function EntityView({
                       className="journal-more-item"
                       onClick={() => {
                         setJournalMenuOpen(false);
+                        window.setTimeout(() => window.print(), 80);
+                      }}
+                    >
+                      <Printer size={14} />
+                      <span>{tx("Drucken / als PDF speichern", "Print / Save as PDF")}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
                         onArchiveEntity(entity.id, !entity.archived);
                       }}
                     >
@@ -1851,7 +1865,7 @@ export function EntityView({
                       }}
                     >
                       <Trash2 size={14} />
-                      <span>{tx("Endgültig löschen", "Permanently delete")}</span>
+                      <span>{tx("In Papierkorb verschieben", "Move to trash")}</span>
                     </button>
 
                     <div className="journal-more-sep" role="separator" />
@@ -2338,6 +2352,19 @@ export function EntityView({
                       className="journal-more-item"
                       onClick={() => {
                         setJournalMenuOpen(false);
+                        window.setTimeout(() => window.print(), 80);
+                      }}
+                    >
+                      <Printer size={14} />
+                      <span>{tx("Drucken / als PDF speichern", "Print / Save as PDF")}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
                         onArchiveEntity(entity.id, !entity.archived);
                       }}
                     >
@@ -2359,7 +2386,7 @@ export function EntityView({
                       }}
                     >
                       <Trash2 size={14} />
-                      <span>{tx("Endgültig löschen", "Permanently delete")}</span>
+                      <span>{tx("In Papierkorb verschieben", "Move to trash")}</span>
                     </button>
 
                     <div className="journal-more-sep" role="separator" />
@@ -3868,24 +3895,24 @@ export function EntityView({
         </div>
       </ModalDialog>
 
-      {/* Confirm Permanent Delete Modal */}
+      {/* Confirm Move to Trash Modal */}
       <ModalDialog
         open={deleteConfirmOpen}
         onClose={() => setDeleteConfirmOpen(false)}
-        title={tx("Objekt endgültig löschen?", "Permanently delete object?")}
+        title={tx("In den Papierkorb verschieben?", "Move to trash?")}
       >
         <div className="dialog-body">
           <p style={{ margin: 0, fontSize: "0.88rem" }}>
-            {tx("Möchtest du", "Do you want to permanently delete")}{" "}
+            {tx("Möchtest du", "Do you want to move")}{" "}
             <strong>{entity.icon} {entity.title}</strong>{" "}
             {tx(
-              "samt aller zugehörigen Facts und Anhänge dauerhaft löschen? Diese Aktion wird über alle synchronisierten Geräte übernommen.",
-              "including all associated facts and attachments? This action syncs across all devices.",
+              "in den Papierkorb verschieben? Das Objekt (samt Facts & Anhängen) bleibt 30 Tage lang wiederherstellbar und wird danach automatisch endgültig gelöscht.",
+              "to the trash? The object (including facts & attachments) remains recoverable for 30 days and is automatically purged afterwards.",
             )}
           </p>
           <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "0.82rem" }}>
             {tx(
-              "Tipp: Wenn du die Historie behalten möchtest, wähle stattdessen „Archivieren“.",
+              "Tipp: Wenn du das Objekt dauerhaft aber ausgeblendet behalten möchtest, wähle stattdessen „Archivieren“.",
               'Tip: If you want to keep the history, choose "Archive" instead.',
             )}
           </p>

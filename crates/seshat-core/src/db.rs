@@ -11,12 +11,12 @@ use crate::merge::merge_tiptap_docs;
 use crate::models::{
     AddAttachmentInput, AttachmentData, AttachmentMeta, BacklinkItem, BacklinkSourceKind,
     CreateEntityInput, CreatePredicateInput, DailyBucket, DayEntityPropChip, DayRelatedEntity,
-    Entity, EntityConflict,
-    EntityConflictBranch, EntityDetail, EntityKind, EntityListItem, EntityRefBadge,
-    EntityRevision, Fact, PredicateDef, PropertySummary, QuickCapturePreview, RecordFactInput,
-    SearchHit, SearchHitKind, SelectOption, SeriesPoint, TemporalMode, TimelineEntry,
-    TimelineFilter, TypeDatabaseRow, TypeDatabaseView, TypeTablePropertyValue, UpdateEntityInput,
-    UpdateFactInput, UpdatePredicateInput, ValueType, WorkspaceOverview,
+    Entity, EntityConflict, EntityConflictBranch, EntityDetail, EntityKind, EntityListItem,
+    EntityRefBadge, EntityRevision, Fact, PredicateDef, PropertySummary, QuickCapturePreview,
+    RecordFactInput, SearchHit, SearchHitKind, SelectOption, SeriesPoint, TemporalMode,
+    TimelineEntry, TimelineFilter, TrashedEntityItem, TypeDatabaseRow, TypeDatabaseView,
+    TypeTablePropertyValue, UpdateEntityInput, UpdateFactInput, UpdatePredicateInput, ValueType,
+    WorkspaceOverview,
 };
 use crate::parser::parse_quick_capture;
 use crate::sync::{AckedOp, SyncConfig, SyncOp, SyncOpPayload, SyncStatus};
@@ -27,6 +27,7 @@ use crate::util::{
 use crate::{CoreError, Result};
 
 pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+pub const TRASH_RETENTION_DAYS: i64 = 30;
 
 /// Deterministic UUID for the built-in system property "Sensible Daten" (Sensitive Data).
 /// Using a fixed UUID ensures multi-device sync never creates duplicate slug collisions.
@@ -62,7 +63,7 @@ fn parse_select_options_json(raw: Option<&str>) -> Vec<SelectOption> {
         .unwrap_or_default()
 }
 
-fn encode_select_options_json(opts: &[SelectOption]) -> Option<String> {
+pub(crate) fn encode_select_options_json(opts: &[SelectOption]) -> Option<String> {
     if opts.is_empty() {
         None
     } else {
@@ -75,7 +76,7 @@ pub const AGE_PREDICATE_ID: &str = "00000000-0000-4000-8000-000000000054";
 pub const AGE_PREDICATE_SLUG: &str = "alter";
 
 pub struct SeshatDb {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl SeshatDb {
@@ -113,7 +114,8 @@ impl SeshatDb {
                 doc_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                archived INTEGER NOT NULL DEFAULT 0
+                archived INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT
             );
 
             CREATE TABLE IF NOT EXISTS entity_types (
@@ -272,6 +274,22 @@ impl SeshatDb {
             )?;
         }
 
+        let mut ent_stmt = self.conn.prepare("PRAGMA table_info(entities)")?;
+        let ent_cols: Vec<String> = ent_stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(ent_stmt);
+        if !ent_cols.iter().any(|c| c == "deleted_at") {
+            self.conn.execute(
+                "ALTER TABLE entities ADD COLUMN deleted_at TEXT",
+                [],
+            )?;
+        }
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_entities_deleted ON entities (deleted_at)",
+            [],
+        )?;
+
         let mut att_stmt = self.conn.prepare("PRAGMA table_info(attachments)")?;
         let att_cols: Vec<String> = att_stmt
             .query_map([], |r| r.get::<_, String>(1))?
@@ -346,7 +364,7 @@ impl SeshatDb {
             "SELECT pdt.type_id
              FROM predicate_default_types pdt
              JOIN entities t ON t.id = pdt.type_id
-             WHERE pdt.predicate_id = ?1 AND t.archived = 0
+             WHERE pdt.predicate_id = ?1 AND t.archived = 0 AND t.deleted_at IS NULL
              ORDER BY t.title ASC",
         )?;
         let rows = stmt
@@ -355,7 +373,7 @@ impl SeshatDb {
         Ok(rows)
     }
 
-    fn set_default_types_for_predicate(&self, predicate_id: &str, type_ids: &[String]) -> Result<()> {
+    pub(crate) fn set_default_types_for_predicate(&self, predicate_id: &str, type_ids: &[String]) -> Result<()> {
         self.conn.execute(
             "DELETE FROM predicate_default_types WHERE predicate_id = ?1",
             params![predicate_id],
@@ -377,7 +395,7 @@ impl SeshatDb {
             "SELECT ptt.type_id
              FROM predicate_target_types ptt
              JOIN entities t ON t.id = ptt.type_id
-             WHERE ptt.predicate_id = ?1 AND t.archived = 0
+             WHERE ptt.predicate_id = ?1 AND t.archived = 0 AND t.deleted_at IS NULL
              ORDER BY t.title ASC",
         )?;
         let rows = stmt
@@ -386,7 +404,7 @@ impl SeshatDb {
         Ok(rows)
     }
 
-    fn set_target_types_for_predicate(&self, predicate_id: &str, type_ids: &[String]) -> Result<()> {
+    pub(crate) fn set_target_types_for_predicate(&self, predicate_id: &str, type_ids: &[String]) -> Result<()> {
         self.conn.execute(
             "DELETE FROM predicate_target_types WHERE predicate_id = ?1",
             params![predicate_id],
@@ -465,12 +483,14 @@ impl SeshatDb {
     }
 
     pub fn workspace_overview(&self) -> Result<WorkspaceOverview> {
+        let _ = self.purge_expired_trash(TRASH_RETENTION_DAYS);
         let entities = self.list_entities(Some(EntityKind::Object))?;
         let archived_entities = self.list_archived_entities(Some(EntityKind::Object))?;
         let types = self.list_type_badges()?;
         let archived_types = self.list_archived_type_badges()?;
         let predicates = self.list_predicates()?;
         let archived_predicates = self.list_archived_predicates()?;
+        let trashed_count = self.count_trashed_entities().unwrap_or(0);
         Ok(WorkspaceOverview {
             entities,
             types,
@@ -478,6 +498,7 @@ impl SeshatDb {
             archived_entities,
             archived_types,
             archived_predicates,
+            trashed_count,
         })
     }
 
@@ -492,7 +513,7 @@ impl SeshatDb {
                         (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count,
                         EXISTS(SELECT 1 FROM entity_conflicts ec WHERE ec.entity_id = e.id) as has_conflict
                  FROM entities e
-                 WHERE e.archived = 1 AND e.kind = ?1
+                 WHERE e.archived = 1 AND e.deleted_at IS NULL AND e.kind = ?1
                  ORDER BY e.updated_at DESC"
             }
             None => {
@@ -500,7 +521,7 @@ impl SeshatDb {
                         (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count,
                         EXISTS(SELECT 1 FROM entity_conflicts ec WHERE ec.entity_id = e.id) as has_conflict
                  FROM entities e
-                 WHERE e.archived = 1
+                 WHERE e.archived = 1 AND e.deleted_at IS NULL
                  ORDER BY e.updated_at DESC"
             }
         };
@@ -524,7 +545,7 @@ impl SeshatDb {
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, title, icon, color, doc_json, created_at, updated_at, archived
              FROM entities
-             WHERE kind = 'object' AND archived = ?1
+             WHERE kind = 'object' AND archived = ?1 AND deleted_at IS NULL
              ORDER BY updated_at DESC",
         )?;
         let rows = stmt
@@ -553,7 +574,7 @@ impl SeshatDb {
             "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab, p.hide_when_empty, p.options_json
              FROM predicate_defs p
              JOIN entities e ON e.id = p.predicate_id
-             WHERE e.archived = 1
+             WHERE e.archived = 1 AND e.deleted_at IS NULL
              ORDER BY e.title ASC",
         )?;
         let mut rows = stmt
@@ -599,7 +620,7 @@ impl SeshatDb {
                         (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count,
                         EXISTS(SELECT 1 FROM entity_conflicts ec WHERE ec.entity_id = e.id) as has_conflict
                  FROM entities e
-                 WHERE e.archived = 0 AND e.kind = ?1
+                 WHERE e.archived = 0 AND e.deleted_at IS NULL AND e.kind = ?1
                  ORDER BY e.updated_at DESC"
             }
             None => {
@@ -607,7 +628,7 @@ impl SeshatDb {
                         (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count,
                         EXISTS(SELECT 1 FROM entity_conflicts ec WHERE ec.entity_id = e.id) as has_conflict
                  FROM entities e
-                 WHERE e.archived = 0
+                 WHERE e.archived = 0 AND e.deleted_at IS NULL
                  ORDER BY e.updated_at DESC"
             }
         };
@@ -637,7 +658,7 @@ impl SeshatDb {
                     EXISTS(SELECT 1 FROM entity_conflicts ec WHERE ec.entity_id = e.id) as has_conflict
              FROM entities e
              JOIN entity_types et ON et.entity_id = e.id
-             WHERE et.type_id = ?1 AND e.archived = 0 AND e.kind = 'object'
+             WHERE et.type_id = ?1 AND e.archived = 0 AND e.deleted_at IS NULL AND e.kind = 'object'
              ORDER BY e.updated_at DESC",
         )?;
         let raw_rows: Vec<(String, String, String, String, i64, bool)> = ent_stmt
@@ -662,7 +683,7 @@ impl SeshatDb {
              JOIN entity_types et ON et.entity_id = f.subject_id
              JOIN entities e ON e.id = f.subject_id
              LEFT JOIN entities ve ON ve.id = f.value_entity_id
-             WHERE et.type_id = ?1 AND e.archived = 0 AND f.retracted_at IS NULL
+             WHERE et.type_id = ?1 AND e.archived = 0 AND e.deleted_at IS NULL AND f.retracted_at IS NULL
              ORDER BY f.observed_at DESC, f.recorded_at DESC",
         )?;
         let mut values_by_entity: HashMap<String, HashMap<String, TypeTablePropertyValue>> =
@@ -718,7 +739,7 @@ impl SeshatDb {
              FROM entity_types et_filter
              JOIN entity_types et_all ON et_all.entity_id = et_filter.entity_id
              JOIN entities t ON t.id = et_all.type_id
-             WHERE et_filter.type_id = ?1 AND et_all.type_id != ?1 AND t.archived = 0
+             WHERE et_filter.type_id = ?1 AND et_all.type_id != ?1 AND t.archived = 0 AND t.deleted_at IS NULL
              ORDER BY t.title ASC",
         )?;
         let mut other_types_map: HashMap<String, Vec<EntityRefBadge>> = HashMap::new();
@@ -872,7 +893,7 @@ impl SeshatDb {
             "SELECT DISTINCT e.id, e.title, e.icon, e.color, e.doc_json, e.updated_at
              FROM entities e
              JOIN entity_types et ON et.entity_id = e.id
-             WHERE e.kind = 'object' AND e.archived = 0
+             WHERE e.kind = 'object' AND e.archived = 0 AND e.deleted_at IS NULL
                AND et.type_id IN ({placeholders})
              ORDER BY e.updated_at DESC"
         );
@@ -1064,7 +1085,7 @@ impl SeshatDb {
 
     pub fn list_type_badges(&self) -> Result<Vec<EntityRefBadge>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, icon, color FROM entities WHERE kind = 'type' AND archived = 0 ORDER BY title ASC",
+            "SELECT id, title, icon, color FROM entities WHERE kind = 'type' AND archived = 0 AND deleted_at IS NULL ORDER BY title ASC",
         )?;
         let rows = stmt
             .query_map([], |r| {
@@ -1081,7 +1102,7 @@ impl SeshatDb {
 
     pub fn list_archived_type_badges(&self) -> Result<Vec<EntityRefBadge>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, icon, color FROM entities WHERE kind = 'type' AND archived = 1 ORDER BY title ASC",
+            "SELECT id, title, icon, color FROM entities WHERE kind = 'type' AND archived = 1 AND deleted_at IS NULL ORDER BY title ASC",
         )?;
         let rows = stmt
             .query_map([], |r| {
@@ -1101,7 +1122,7 @@ impl SeshatDb {
             "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab, p.hide_when_empty, p.options_json
              FROM predicate_defs p
              JOIN entities e ON e.id = p.predicate_id
-             WHERE e.archived = 0
+             WHERE e.archived = 0 AND e.deleted_at IS NULL
              ORDER BY e.title ASC",
         )?;
         let mut rows = stmt
@@ -1696,16 +1717,194 @@ impl SeshatDb {
     }
 
     pub fn delete_entity(&self, id: &str) -> Result<()> {
-        // Ensure it exists first
+        // Ensure it exists (and isn't already trashed)
         let _ = self.get_entity(id)?;
         let now = Utc::now().to_rfc3339();
-        self.conn
-            .execute("DELETE FROM entities WHERE id = ?1", params![id])?;
+        self.conn.execute(
+            "UPDATE entities SET deleted_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+        let _ = self.conn.execute(
+            "DELETE FROM entity_conflicts WHERE entity_id = ?1",
+            params![id],
+        );
         self.append_local_op(SyncOpPayload::DeleteEntity {
             id: id.to_string(),
             deleted_at: now,
         })?;
         Ok(())
+    }
+
+    pub fn count_trashed_entities(&self) -> Result<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM entities WHERE deleted_at IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
+    pub fn list_trashed_entities(&self) -> Result<Vec<TrashedEntityItem>> {
+        let _ = self.purge_expired_trash(TRASH_RETENTION_DAYS);
+        let mut stmt = self.conn.prepare(
+            "SELECT e.id, e.kind, e.title, e.icon, e.color, e.deleted_at, e.updated_at,
+                    (SELECT COUNT(*) FROM facts f WHERE f.subject_id = e.id AND f.retracted_at IS NULL) as fact_count,
+                    (SELECT COUNT(*) FROM attachments a WHERE a.entity_id = e.id AND a.deleted_at IS NULL) as att_count
+             FROM entities e
+             WHERE e.deleted_at IS NOT NULL
+             ORDER BY e.deleted_at DESC",
+        )?;
+        let now = Utc::now();
+        let raw_rows: Vec<(String, String, String, String, Option<String>, String, String, i64, i64)> =
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut out = Vec::with_capacity(raw_rows.len());
+        for (id, kind_str, title, icon, color, deleted_at, updated_at, fact_count, attachment_count) in raw_rows {
+            let days_elapsed = DateTime::parse_from_rfc3339(&deleted_at)
+                .map(|dt| (now - dt.with_timezone(&Utc)).num_days().max(0))
+                .unwrap_or(0);
+            let days_remaining = (TRASH_RETENTION_DAYS - days_elapsed).max(0);
+            let types = self.get_types_for_entity(&id).unwrap_or_default();
+            out.push(TrashedEntityItem {
+                id,
+                kind: EntityKind::from_str(&kind_str),
+                title,
+                icon,
+                color,
+                types,
+                deleted_at,
+                updated_at,
+                fact_count,
+                attachment_count,
+                days_remaining,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn restore_entity(&self, id: &str) -> Result<Entity> {
+        let now = Utc::now().to_rfc3339();
+        let changed = self.conn.execute(
+            "UPDATE entities SET deleted_at = NULL, updated_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+        if changed == 0 {
+            return Err(CoreError::NotFound(format!("Entity {id}")));
+        }
+        self.append_local_op(SyncOpPayload::RestoreEntity {
+            id: id.to_string(),
+            restored_at: now,
+        })?;
+        self.get_entity(id)
+    }
+
+    fn hard_delete_entity_rows(&self, id: &str) -> Result<usize> {
+        self.conn.execute(
+            "DELETE FROM entity_types WHERE entity_id = ?1 OR type_id = ?1",
+            params![id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM predicate_default_types WHERE predicate_id = ?1 OR type_id = ?1",
+            params![id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM predicate_target_types WHERE predicate_id = ?1 OR type_id = ?1",
+            params![id],
+        )?;
+        self.conn.execute(
+            "UPDATE predicate_defs SET default_for_type_id = NULL WHERE default_for_type_id = ?1",
+            params![id],
+        )?;
+        self.conn.execute(
+            "UPDATE predicate_defs SET target_type_id = NULL WHERE target_type_id = ?1",
+            params![id],
+        )?;
+        self.conn.execute(
+            "UPDATE facts SET value_entity_id = NULL WHERE value_entity_id = ?1",
+            params![id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM predicate_defs WHERE predicate_id = ?1",
+            params![id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM facts WHERE subject_id = ?1 OR predicate_id = ?1",
+            params![id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM attachments WHERE entity_id = ?1",
+            params![id],
+        )?;
+        let _ = self.conn.execute(
+            "DELETE FROM entity_conflicts WHERE entity_id = ?1",
+            params![id],
+        );
+        let removed = self
+            .conn
+            .execute("DELETE FROM entities WHERE id = ?1", params![id])?;
+        Ok(removed)
+    }
+
+    pub fn purge_entity(&self, id: &str) -> Result<()> {
+        let removed = self.hard_delete_entity_rows(id)?;
+        if removed == 0 {
+            return Err(CoreError::NotFound(format!("Entity {id}")));
+        }
+        let now = Utc::now().to_rfc3339();
+        self.append_local_op(SyncOpPayload::PurgeEntity {
+            id: id.to_string(),
+            purged_at: now,
+        })?;
+        Ok(())
+    }
+
+    pub fn empty_trash(&self) -> Result<usize> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM entities WHERE deleted_at IS NOT NULL")?;
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut count = 0usize;
+        for id in ids {
+            if self.purge_entity(&id).is_ok() {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    pub fn purge_expired_trash(&self, retention_days: i64) -> Result<usize> {
+        let cutoff = (Utc::now() - chrono::Duration::days(retention_days.max(1))).to_rfc3339();
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM entities WHERE deleted_at IS NOT NULL AND deleted_at < ?1",
+        )?;
+        let ids: Vec<String> = stmt
+            .query_map(params![cutoff], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut count = 0usize;
+        for id in ids {
+            if self.hard_delete_entity_rows(&id).unwrap_or(0) > 0 {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     pub fn toggle_entity_type(&self, entity_id: &str, type_id: &str) -> Result<Vec<EntityRefBadge>> {
@@ -2187,7 +2386,7 @@ impl SeshatDb {
         self.conn
             .query_row(
                 "SELECT id, kind, title, icon, color, doc_json, created_at, updated_at, archived
-                 FROM entities WHERE id = ?1",
+                 FROM entities WHERE id = ?1 AND deleted_at IS NULL",
                 params![id],
                 |r| {
                     let doc_str: String = r.get(5)?;
@@ -2507,7 +2706,7 @@ impl SeshatDb {
                     f.observed_at, f.recorded_at, f.note, f.meta_json, f.retracted_at, f.supersedes_fact_id
              FROM facts f
              JOIN entities s ON s.id = f.subject_id
-             WHERE s.archived = 0 AND {}
+             WHERE s.archived = 0 AND s.deleted_at IS NULL AND {}
              ORDER BY f.observed_at DESC, f.recorded_at DESC
              LIMIT ?{}",
             clauses.join(" AND "),
@@ -2598,7 +2797,7 @@ impl SeshatDb {
         let mut ent_stmt = self.conn.prepare(
             "SELECT id, title, icon, doc_json, updated_at
              FROM entities
-             WHERE kind = 'object' AND archived = 0
+             WHERE kind = 'object' AND archived = 0 AND deleted_at IS NULL
              ORDER BY updated_at DESC",
         )?;
         let ent_rows = ent_stmt
@@ -2740,7 +2939,7 @@ impl SeshatDb {
             "SELECT a.id, a.entity_id, e.title, e.icon, a.filename, a.mime_type, a.note, a.extracted_text, a.created_at
              FROM attachments a
              JOIN entities e ON e.id = a.entity_id
-             WHERE a.deleted_at IS NULL AND e.archived = 0
+             WHERE a.deleted_at IS NULL AND e.archived = 0 AND e.deleted_at IS NULL
              ORDER BY a.created_at DESC",
         )?;
         let att_rows = att_stmt
@@ -2838,7 +3037,7 @@ impl SeshatDb {
         // 2. Legacy [[Title]] wiki-links in document
         if !raw_targets.is_empty() {
             let mut stmt = self.conn.prepare(
-                "SELECT id, title, icon, color FROM entities WHERE kind = 'object' AND archived = 0",
+                "SELECT id, title, icon, color FROM entities WHERE kind = 'object' AND archived = 0 AND deleted_at IS NULL",
             )?;
             let all_objects: Vec<EntityRefBadge> = stmt
                 .query_map([], |r| {
@@ -2869,7 +3068,7 @@ impl SeshatDb {
             "SELECT DISTINCT f.value_entity_id
              FROM facts f
              JOIN entities target ON target.id = f.value_entity_id
-             WHERE f.subject_id = ?1 AND f.value_entity_id IS NOT NULL AND f.retracted_at IS NULL AND target.archived = 0",
+             WHERE f.subject_id = ?1 AND f.value_entity_id IS NOT NULL AND f.retracted_at IS NULL AND target.archived = 0 AND target.deleted_at IS NULL",
         )?;
         let ref_ids: Vec<String> = f_stmt
             .query_map(params![entity.id], |r| r.get(0))?
@@ -2894,7 +3093,7 @@ impl SeshatDb {
             let mut stmt = self.conn.prepare(
                 "SELECT id, title, icon, color, doc_json, updated_at
                  FROM entities
-                 WHERE kind = 'object' AND archived = 0 AND id != ?1
+                 WHERE kind = 'object' AND archived = 0 AND deleted_at IS NULL AND id != ?1
                  ORDER BY updated_at DESC",
             )?;
             let rows = stmt
@@ -2948,7 +3147,7 @@ impl SeshatDb {
                     f.observed_at, f.recorded_at, f.note, f.meta_json, f.retracted_at, f.supersedes_fact_id
              FROM facts f
              JOIN entities s ON s.id = f.subject_id
-             WHERE f.value_entity_id = ?1 AND f.retracted_at IS NULL AND s.archived = 0
+             WHERE f.value_entity_id = ?1 AND f.retracted_at IS NULL AND s.archived = 0 AND s.deleted_at IS NULL
              ORDER BY f.observed_at DESC
              LIMIT 50",
         )?;
@@ -3112,10 +3311,11 @@ impl SeshatDb {
 
     pub fn list_all_attachments_meta(&self) -> Result<Vec<AttachmentMeta>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, entity_id, fact_id, filename, mime_type, size_bytes, sha256, note, extracted_text, created_at
-             FROM attachments
-             WHERE deleted_at IS NULL
-             ORDER BY created_at DESC",
+            "SELECT a.id, a.entity_id, a.fact_id, a.filename, a.mime_type, a.size_bytes, a.sha256, a.note, a.extracted_text, a.created_at
+             FROM attachments a
+             JOIN entities e ON e.id = a.entity_id
+             WHERE a.deleted_at IS NULL AND e.deleted_at IS NULL
+             ORDER BY a.created_at DESC",
         )?;
         let rows = stmt
             .query_map([], map_attachment_meta_row)?
@@ -3279,7 +3479,7 @@ impl SeshatDb {
             "SELECT t.id, t.title, t.icon, t.color
              FROM entity_types et
              JOIN entities t ON t.id = et.type_id
-             WHERE et.entity_id = ?1 AND t.archived = 0
+             WHERE et.entity_id = ?1 AND t.archived = 0 AND t.deleted_at IS NULL
              ORDER BY t.title ASC",
         )?;
         let rows = stmt
@@ -3488,7 +3688,21 @@ impl SeshatDb {
         Ok(())
     }
 
-    fn append_local_op(&self, payload: SyncOpPayload) -> Result<String> {
+    pub(crate) fn list_all_entity_type_pairs(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT et.entity_id, et.type_id
+             FROM entity_types et
+             JOIN entities e ON e.id = et.entity_id
+             JOIN entities t ON t.id = et.type_id
+             WHERE e.deleted_at IS NULL AND t.deleted_at IS NULL",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub(crate) fn append_local_op(&self, payload: SyncOpPayload) -> Result<String> {
         let op_id = Uuid::now_v7().to_string();
         let device_id = self.ensure_device_id()?;
         let created_at = Utc::now().to_rfc3339();
@@ -3890,33 +4104,27 @@ impl SeshatDb {
                     params![retracted_at, fact_id],
                 )?;
             }
-            SyncOpPayload::DeleteEntity { id, .. } => {
-                self.conn
-                    .execute("DELETE FROM entity_types WHERE entity_id = ?1 OR type_id = ?1", params![id])?;
+            SyncOpPayload::DeleteEntity { id, deleted_at } => {
                 self.conn.execute(
-                    "DELETE FROM predicate_default_types WHERE predicate_id = ?1 OR type_id = ?1",
-                    params![id],
+                    "UPDATE entities SET deleted_at = ?2 WHERE id = ?1",
+                    params![id, deleted_at],
                 )?;
+                let _ = self.conn.execute(
+                    "DELETE FROM entity_conflicts WHERE entity_id = ?1",
+                    params![id],
+                );
+            }
+            SyncOpPayload::RestoreEntity { id, restored_at } => {
                 self.conn.execute(
-                    "UPDATE predicate_defs SET default_for_type_id = NULL WHERE default_for_type_id = ?1",
-                    params![id],
+                    "UPDATE entities
+                     SET deleted_at = NULL,
+                         updated_at = CASE WHEN updated_at < ?2 THEN ?2 ELSE updated_at END
+                     WHERE id = ?1",
+                    params![id, restored_at],
                 )?;
-                self.conn.execute(
-                    "UPDATE predicate_defs SET target_type_id = NULL WHERE target_type_id = ?1",
-                    params![id],
-                )?;
-                self.conn.execute(
-                    "UPDATE facts SET value_entity_id = NULL WHERE value_entity_id = ?1",
-                    params![id],
-                )?;
-                self.conn
-                    .execute("DELETE FROM predicate_defs WHERE predicate_id = ?1", params![id])?;
-                self.conn
-                    .execute("DELETE FROM facts WHERE subject_id = ?1 OR predicate_id = ?1", params![id])?;
-                self.conn
-                    .execute("DELETE FROM attachments WHERE entity_id = ?1", params![id])?;
-                self.conn
-                    .execute("DELETE FROM entities WHERE id = ?1", params![id])?;
+            }
+            SyncOpPayload::PurgeEntity { id, .. } => {
+                let _ = self.hard_delete_entity_rows(id)?;
             }
             SyncOpPayload::AddAttachment {
                 id,
@@ -4398,6 +4606,7 @@ impl SeshatDb {
                  JOIN entity_types et ON et.entity_id = e.id AND et.type_id = ?1
                  JOIN facts f ON f.subject_id = e.id
                  WHERE e.archived = 0
+                   AND e.deleted_at IS NULL
                    AND e.kind = 'object'
                    AND f.predicate_id = ?2
                    AND f.retracted_at IS NULL
@@ -4431,6 +4640,7 @@ impl SeshatDb {
                  WHERE f.predicate_id = ?1
                    AND f.retracted_at IS NULL
                    AND e.archived = 0
+                   AND e.deleted_at IS NULL
                    AND e.kind = 'object'
                    AND trim(COALESCE(f.value_text, '')) = ?2
                  ORDER BY f.observed_at DESC, f.recorded_at DESC
@@ -4462,6 +4672,7 @@ impl SeshatDb {
                  WHERE f.predicate_id = ?1
                    AND f.retracted_at IS NULL
                    AND e.archived = 0
+                   AND e.deleted_at IS NULL
                    AND instr(lower(COALESCE(f.value_text, '')), ?2) > 0
                  ORDER BY e.updated_at DESC, f.observed_at DESC, f.recorded_at DESC
                  LIMIT 1",
@@ -4485,7 +4696,7 @@ impl SeshatDb {
         let mut stmt = self.conn.prepare(
             "SELECT id, title, icon
              FROM entities
-             WHERE archived = 0
+             WHERE archived = 0 AND deleted_at IS NULL
              ORDER BY updated_at DESC",
         )?;
         let mut rows = stmt.query([])?;
@@ -4518,6 +4729,7 @@ impl SeshatDb {
                  WHERE f.predicate_id = ?1
                    AND f.retracted_at IS NULL
                    AND e.archived = 0
+                   AND e.deleted_at IS NULL
                    AND e.kind = 'object'
                    AND rtrim(trim(COALESCE(f.value_text, '')), '/') = ?2
                  ORDER BY f.observed_at DESC, f.recorded_at DESC
@@ -4537,6 +4749,7 @@ impl SeshatDb {
              WHERE f.predicate_id = ?1
                AND f.retracted_at IS NULL
                AND e.archived = 0
+               AND e.deleted_at IS NULL
                AND e.kind = 'object'
                AND trim(COALESCE(f.value_text, '')) <> ''
              ORDER BY f.observed_at DESC, f.recorded_at DESC",
@@ -4560,6 +4773,7 @@ impl SeshatDb {
              JOIN entity_types et ON et.entity_id = f.subject_id AND et.type_id = ?1
              JOIN entities e ON e.id = f.subject_id
              WHERE e.archived = 0
+               AND e.deleted_at IS NULL
                AND e.kind = 'object'
                AND f.predicate_id = ?2
                AND f.retracted_at IS NULL
@@ -4583,7 +4797,7 @@ impl SeshatDb {
             "SELECT e.id, e.title
              FROM entities e
              JOIN entity_types et ON et.entity_id = e.id AND et.type_id = ?1
-             WHERE e.archived = 0 AND e.kind = 'object'
+             WHERE e.archived = 0 AND e.deleted_at IS NULL AND e.kind = 'object'
              ORDER BY e.updated_at DESC",
         )?;
         let objs = obj_stmt
@@ -4595,7 +4809,7 @@ impl SeshatDb {
         let mut fact_stmt = self.conn.prepare(
             "SELECT f.subject_id, pe.title, pd.slug, COALESCE(f.value_text, '')
              FROM facts f
-             JOIN entities e ON e.id = f.subject_id AND e.archived = 0 AND e.kind = 'object'
+             JOIN entities e ON e.id = f.subject_id AND e.archived = 0 AND e.deleted_at IS NULL AND e.kind = 'object'
              JOIN entity_types et ON et.entity_id = e.id AND et.type_id = ?1
              JOIN entities pe ON pe.id = f.predicate_id
              JOIN predicate_defs pd ON pd.predicate_id = f.predicate_id
@@ -4986,6 +5200,7 @@ impl SeshatDb {
              LEFT JOIN entities t ON t.id = et.type_id
              WHERE e.kind = 'object'
                AND e.archived = 0
+               AND e.deleted_at IS NULL
                AND (
                     lower(COALESCE(t.title, '')) IN ('journal', 'tagebuch', 'daily journal')
                     OR (length(trim(e.title)) = 10 AND substr(trim(e.title), 5, 1) = '-' AND substr(trim(e.title), 8, 1) = '-')
@@ -5076,6 +5291,7 @@ impl SeshatDb {
              FROM entities
              WHERE kind = 'object'
                AND archived = 0
+               AND deleted_at IS NULL
                AND id != ?1
                AND length(trim(title)) = 10
                AND substr(trim(title), 5, 1) = '-'
@@ -5320,7 +5536,7 @@ impl SeshatDb {
             .conn
             .query_row(
                 "SELECT id, archived FROM entities
-                 WHERE kind = 'object' AND trim(title) = ?1
+                 WHERE kind = 'object' AND deleted_at IS NULL AND trim(title) = ?1
                  ORDER BY archived ASC, updated_at DESC
                  LIMIT 1",
                 params![day_key],
@@ -5339,7 +5555,7 @@ impl SeshatDb {
             .conn
             .query_row(
                 "SELECT id FROM entities
-                 WHERE kind = 'type' AND archived = 0
+                 WHERE kind = 'type' AND archived = 0 AND deleted_at IS NULL
                    AND lower(trim(title)) IN ('journal', 'tagebuch', 'daily journal')
                  ORDER BY created_at ASC
                  LIMIT 1",
@@ -8268,5 +8484,58 @@ mod tests {
         assert_eq!(synced2.value_type, ValueType::MultiSelect);
         assert_eq!(synced2.options.len(), 3);
         assert_eq!(synced2.options[1].label, "Wartet");
+    }
+
+    #[test]
+    fn trash_soft_delete_restore_purge_and_sync() {
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        let dev_b = SeshatDb::open_in_memory().unwrap();
+
+        let ent = dev_a
+            .create_entity(CreateEntityInput {
+                kind: EntityKind::Object,
+                title: "Wichtige Notiz".into(),
+                icon: Some("📝".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+
+        let ops_create = dev_a.pending_sync_ops(100).unwrap();
+        dev_b.apply_remote_ops(&ops_create).unwrap();
+        assert!(dev_b.get_entity(&ent.id).is_ok());
+
+        // Soft-delete on A
+        dev_a.delete_entity(&ent.id).unwrap();
+        assert!(dev_a.get_entity(&ent.id).is_err());
+        let trashed = dev_a.list_trashed_entities().unwrap();
+        assert_eq!(trashed.len(), 1);
+        assert_eq!(trashed[0].id, ent.id);
+        assert!(trashed[0].days_remaining >= 29);
+
+        // Sync delete to B -> should also move to trash on B
+        let ops_del = dev_a.pending_sync_ops(100).unwrap();
+        dev_b.apply_remote_ops(&ops_del).unwrap();
+        assert!(dev_b.get_entity(&ent.id).is_err());
+        assert_eq!(dev_b.list_trashed_entities().unwrap().len(), 1);
+
+        // Restore on A -> syncs restore to B
+        dev_a.restore_entity(&ent.id).unwrap();
+        assert!(dev_a.get_entity(&ent.id).is_ok());
+        assert_eq!(dev_a.list_trashed_entities().unwrap().len(), 0);
+        let ops_restore = dev_a.pending_sync_ops(100).unwrap();
+        dev_b.apply_remote_ops(&ops_restore).unwrap();
+        assert!(dev_b.get_entity(&ent.id).is_ok());
+        assert_eq!(dev_b.list_trashed_entities().unwrap().len(), 0);
+
+        // Soft-delete + Purge on A -> permanently gone on both A and B
+        dev_a.delete_entity(&ent.id).unwrap();
+        dev_a.purge_entity(&ent.id).unwrap();
+        assert_eq!(dev_a.list_trashed_entities().unwrap().len(), 0);
+        let ops_purge = dev_a.pending_sync_ops(100).unwrap();
+        dev_b.apply_remote_ops(&ops_purge).unwrap();
+        assert!(dev_b.get_entity(&ent.id).is_err());
+        assert_eq!(dev_b.list_trashed_entities().unwrap().len(), 0);
     }
 }

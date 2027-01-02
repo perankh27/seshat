@@ -234,6 +234,46 @@ export interface WorkspaceOverview {
   archivedEntities: EntityListItem[];
   archivedTypes: EntityRefBadge[];
   archivedPredicates: PredicateDef[];
+  trashedCount?: number;
+}
+
+export interface TrashedEntityItem {
+  id: string;
+  kind: EntityKind;
+  title: string;
+  icon: string;
+  color: string | null;
+  types: EntityRefBadge[];
+  deletedAt: string;
+  updatedAt: string;
+  factCount: number;
+  attachmentCount: number;
+  daysRemaining: number;
+}
+
+export interface ZipRestorePreview {
+  format: string;
+  exportedAt: string | null;
+  totalTypes: number;
+  newTypes: number;
+  totalPredicates: number;
+  newPredicates: number;
+  totalEntities: number;
+  newEntities: number;
+  totalFacts: number;
+  newFacts: number;
+  totalAttachments: number;
+  newAttachments: number;
+}
+
+export interface ZipRestoreResult {
+  typesRestored: number;
+  predicatesRestored: number;
+  entitiesRestored: number;
+  entitiesUpdated: number;
+  factsRestored: number;
+  attachmentsRestored: number;
+  skipped: number;
 }
 
 export interface TimelineFilter {

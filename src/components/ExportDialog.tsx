@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Archive,
   Check,
@@ -8,10 +8,12 @@ import {
   FileSpreadsheet,
   FileText,
   Loader2,
+  RotateCcw,
+  Upload,
 } from "lucide-react";
 import { api, isTauriRuntime } from "../api";
 import { useI18n } from "../i18n";
-import type { EntityListItem, PredicateDef } from "../types";
+import type { EntityListItem, PredicateDef, ZipRestorePreview } from "../types";
 import { downloadTextFile, formatFileSize, toLocalDayKey } from "../utils/format";
 import { EntityPicker } from "./EntityPicker";
 import { ModalDialog } from "./ModalDialog";
@@ -22,6 +24,7 @@ interface ExportDialogProps {
   predicates: PredicateDef[];
   activeEntityId?: string;
   onClose: () => void;
+  onRestored?: () => Promise<void>;
 }
 
 export function ExportDialog({
@@ -30,15 +33,20 @@ export function ExportDialog({
   predicates,
   activeEntityId,
   onClose,
+  onRestored,
 }: ExportDialogProps) {
   const { intlLocale, tx } = useI18n();
   const isDesktop = isTauriRuntime();
+  const restoreFileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedEntityId, setSelectedEntityId] = useState<string>(
     activeEntityId ?? entities[0]?.id ?? "",
   );
   const [csvEntityId, setCsvEntityId] = useState<string>("");
   const [csvPredicateId, setCsvPredicateId] = useState<string>("");
   const [zipTargetPath, setZipTargetPath] = useState<string>("");
+  const [restoreFile, setRestoreFile] = useState<File | null>(null);
+  const [restorePreview, setRestorePreview] = useState<ZipRestorePreview | null>(null);
+  const [overwriteExisting, setOverwriteExisting] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -84,6 +92,48 @@ export function ExportDialog({
         `${res.attachmentCount.toLocaleString(intlLocale)} ${tx("Dateien/Bilder", "files/images")}`,
       ].filter(Boolean);
       setFeedback(`${tx("ZIP-Vollbackup gespeichert", "Full ZIP backup saved")}: ${res.path} (${parts.join(" · ")})`);
+    } catch (err) {
+      setFeedback(`${tx("Fehler", "Error")}: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSelectRestoreFile = async (file: File | null) => {
+    setRestoreFile(file);
+    setRestorePreview(null);
+    setFeedback(null);
+    if (!file) return;
+    setBusy("restore-preview");
+    try {
+      const preview = await api.previewWorkspaceZip({ file });
+      setRestorePreview(preview);
+    } catch (err) {
+      setFeedback(`${tx("Fehler", "Error")}: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runZipRestore = async () => {
+    if (!restoreFile) return;
+    setBusy("restore-run");
+    setFeedback(null);
+    try {
+      const res = await api.importWorkspaceZip({
+        file: restoreFile,
+        overwriteExisting,
+      });
+      await onRestored?.();
+      setRestorePreview(null);
+      setRestoreFile(null);
+      if (restoreFileInputRef.current) restoreFileInputRef.current.value = "";
+      setFeedback(
+        tx(
+          `Backup wiederhergestellt: ${res.entitiesRestored} neue Objekte (${res.entitiesUpdated} aktualisiert), ${res.typesRestored} Typen, ${res.predicatesRestored} Eigenschaften, ${res.factsRestored} Facts, ${res.attachmentsRestored} Anhänge (${res.skipped} bereits vorhanden).`,
+          `Backup restored: ${res.entitiesRestored} new objects (${res.entitiesUpdated} updated), ${res.typesRestored} types, ${res.predicatesRestored} properties, ${res.factsRestored} facts, ${res.attachmentsRestored} attachments (${res.skipped} already present).`,
+        ),
+      );
     } catch (err) {
       setFeedback(`${tx("Fehler", "Error")}: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -147,6 +197,97 @@ export function ExportDialog({
               {busy === "zip" ? tx("Erstelle ZIP-Vollbackup…", "Creating ZIP backup…") : tx("ZIP-Vollbackup erstellen", "Create ZIP backup")}
             </button>
           </div>
+        </section>
+
+        {/* 1b. 1-Click ZIP / JSON Backup Restore */}
+        <section className="export-card" style={{ borderColor: "color-mix(in srgb, var(--success) 45%, var(--border))" }}>
+          <div className="export-card-head">
+            <RotateCcw size={18} style={{ color: "var(--success)" }} />
+            <div>
+              <strong>{tx("Seshat-Backup wiederherstellen / zusammenführen (ZIP / JSON)", "Restore / merge Seshat backup (ZIP / JSON)")}</strong>
+              <p className="export-desc">
+                {tx(
+                  "Stellt ein zuvor exportiertes Seshat-ZIP-Vollbackup (inkl. Bilder & PDFs) oder workspace.json idempotent wieder her — ohne Duplikate.",
+                  "Idempotently restores a previously exported Seshat ZIP backup (incl. images & PDFs) or workspace.json without duplicates.",
+                )}
+              </p>
+            </div>
+          </div>
+          <input
+            ref={restoreFileInputRef}
+            type="file"
+            accept=".zip,.json,application/zip,application/json"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const file = e.target.files?.[0] ?? null;
+              void handleSelectRestoreFile(file);
+            }}
+          />
+          <div className="export-actions" style={{ flexWrap: "wrap", alignItems: "center" }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy !== null}
+              onClick={() => restoreFileInputRef.current?.click()}
+            >
+              {busy === "restore-preview" ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
+              {restoreFile
+                ? `${restoreFile.name} (${formatFileSize(restoreFile.size)})`
+                : tx("Backup-Datei auswählen (.zip / .json)…", "Select backup file (.zip / .json)…")}
+            </button>
+          </div>
+          {restorePreview && (
+            <div className="restore-preview-box">
+              <div className="restore-preview-grid">
+                <div>
+                  <strong>{restorePreview.totalEntities}</strong> {tx("Objekte", "objects")}{" "}
+                  <span className="restore-new-pill">+{restorePreview.newEntities} {tx("neu", "new")}</span>
+                </div>
+                <div>
+                  <strong>{restorePreview.totalTypes}</strong> {tx("Typen", "types")}{" "}
+                  <span className="restore-new-pill">+{restorePreview.newTypes} {tx("neu", "new")}</span>
+                </div>
+                <div>
+                  <strong>{restorePreview.totalPredicates}</strong> {tx("Eigenschaften", "properties")}{" "}
+                  <span className="restore-new-pill">+{restorePreview.newPredicates} {tx("neu", "new")}</span>
+                </div>
+                <div>
+                  <strong>{restorePreview.totalFacts}</strong> Facts{" "}
+                  <span className="restore-new-pill">+{restorePreview.newFacts} {tx("neu", "new")}</span>
+                </div>
+                <div>
+                  <strong>{restorePreview.totalAttachments}</strong> {tx("Anhänge", "attachments")}{" "}
+                  <span className="restore-new-pill">+{restorePreview.newAttachments} {tx("neu", "new")}</span>
+                </div>
+              </div>
+              <label style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.82rem", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={overwriteExisting}
+                  onChange={(e) => setOverwriteExisting(e.target.checked)}
+                />
+                <span>
+                  {tx(
+                    "Bestehende Objekte mit gleicher ID überschreiben (sonst nur fehlende Daten ergänzen)",
+                    "Overwrite existing objects with the same ID (otherwise merge missing items only)",
+                  )}
+                </span>
+              </label>
+              <div className="export-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busy !== null}
+                  onClick={runZipRestore}
+                >
+                  {busy === "restore-run" ? <Loader2 size={14} className="spin" /> : <RotateCcw size={14} />}
+                  {busy === "restore-run"
+                    ? tx("Stelle wieder her…", "Restoring…")
+                    : tx("Jetzt wiederherstellen", "Restore now")}
+                </button>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* 2. Workspace JSON */}

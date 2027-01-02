@@ -22,6 +22,7 @@ import {
   Sparkles,
   Star,
   Tags,
+  Trash2,
   Upload,
   X,
   Zap,
@@ -67,6 +68,8 @@ interface SidebarProps {
   searchShortcut?: string;
   onOpenAssistant?: () => void;
   onOpenExport: () => void;
+  onOpenTrash?: () => void;
+  trashedCount?: number;
   onOpenImport?: () => void;
   onNewObject: (initialTypeId?: string) => void;
   onNewType: () => void;
@@ -94,6 +97,8 @@ export function Sidebar({
   searchShortcut = "Ctrl+Shift+F",
   onOpenAssistant,
   onOpenExport,
+  onOpenTrash,
+  trashedCount = 0,
   onOpenImport,
   onNewObject,
   onNewType,
@@ -703,6 +708,21 @@ export function Sidebar({
                   <span className="nav-item-label">{item.title}</span>
                 </button>
               ))}
+          </div>
+        )}
+
+        {onOpenTrash && (
+          <div style={{ marginBlockStart: "0.25rem" }}>
+            <button
+              type="button"
+              className="nav-item"
+              style={{ color: trashedCount > 0 ? "var(--text-muted)" : "var(--text-faint)", fontSize: "0.8rem" }}
+              onClick={onOpenTrash}
+            >
+              <Trash2 size={13} />
+              <span className="nav-item-label">{tx("Papierkorb", "Trash")}</span>
+              {trashedCount > 0 && <span className="nav-item-count">{trashedCount}</span>}
+            </button>
           </div>
         )}
       </div>

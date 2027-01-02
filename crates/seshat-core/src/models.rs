@@ -504,6 +504,8 @@ pub struct WorkspaceOverview {
     pub archived_types: Vec<EntityRefBadge>,
     #[serde(default)]
     pub archived_predicates: Vec<PredicateDef>,
+    #[serde(default)]
+    pub trashed_count: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -601,6 +603,51 @@ pub struct ZipExportResult {
     pub fact_count: usize,
     pub attachment_count: usize,
     pub attachment_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashedEntityItem {
+    pub id: String,
+    pub kind: EntityKind,
+    pub title: String,
+    pub icon: String,
+    pub color: Option<String>,
+    pub types: Vec<EntityRefBadge>,
+    pub deleted_at: String,
+    pub updated_at: String,
+    pub fact_count: i64,
+    pub attachment_count: i64,
+    pub days_remaining: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZipRestorePreview {
+    pub format: String,
+    pub exported_at: Option<String>,
+    pub total_types: usize,
+    pub new_types: usize,
+    pub total_predicates: usize,
+    pub new_predicates: usize,
+    pub total_entities: usize,
+    pub new_entities: usize,
+    pub total_facts: usize,
+    pub new_facts: usize,
+    pub total_attachments: usize,
+    pub new_attachments: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZipRestoreResult {
+    pub types_restored: usize,
+    pub predicates_restored: usize,
+    pub entities_restored: usize,
+    pub entities_updated: usize,
+    pub facts_restored: usize,
+    pub attachments_restored: usize,
+    pub skipped: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
