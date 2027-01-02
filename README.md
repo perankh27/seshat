@@ -30,13 +30,17 @@ Run it purely offline on **Desktop (Linux, Windows, macOS)** and **Android**, or
 
 ![Seshat Desktop Workspace](docs/screenshots/desktop-workspace.png)
 
-| Time-Series & Bitemporal History | Interactive ERD Schema |
+| Meter-Delta (`Δ`) & Time-Series Charts | Local Knowledge Graph (Dark Mode) |
 | :---: | :---: |
-| ![Time-Series Chart](docs/screenshots/timeseries-chart.png) | ![Interactive ERD Schema](docs/screenshots/erd-schema.png) |
+| ![Meter-Delta & Time-Series Chart](docs/screenshots/timeseries-chart.png) | ![Local Knowledge Graph (Dark Mode)](docs/screenshots/knowledge-graph.png) |
 
-| Per-Type Kanban Board | Quick Capture (`Ctrl+K`) | Mobile / iOS PWA |
-| :---: | :---: | :---: |
-| ![Per-Type Kanban Board](docs/screenshots/kanban-board.png) | ![Quick Capture](docs/screenshots/quick-capture.png) | ![Mobile PWA](docs/screenshots/mobile-pwa.png) |
+| Interactive ERD Schema | Per-Type Kanban & Saved Views |
+| :---: | :---: |
+| ![Interactive ERD Schema](docs/screenshots/erd-schema.png) | ![Per-Type Kanban Board](docs/screenshots/kanban-board.png) |
+
+| Quick Capture (`Ctrl+K`) | Mobile / Offline iOS PWA |
+| :---: | :---: |
+| ![Quick Capture](docs/screenshots/quick-capture.png) | ![Mobile PWA](docs/screenshots/mobile-pwa.png) |
 
 ---
 

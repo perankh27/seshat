@@ -30,13 +30,17 @@ Nutze Seshat komplett offline auf **Desktop (Linux, Windows, macOS)** und **Andr
 
 ![Seshat Desktop Workspace](docs/screenshots/desktop-workspace.png)
 
-| Zeitreihen & bitemporaler Verlauf | Interaktives ERD-Schema |
+| Zähler-Delta (`Δ`) & Zeitreihen-Charts | Lokaler Wissensgraph (Dark Mode) |
 | :---: | :---: |
-| ![Zeitreihen-Chart](docs/screenshots/timeseries-chart.png) | ![Interaktives ERD-Schema](docs/screenshots/erd-schema.png) |
+| ![Zähler-Delta & Zeitreihen-Chart](docs/screenshots/timeseries-chart.png) | ![Lokaler Wissensgraph (Dark Mode)](docs/screenshots/knowledge-graph.png) |
 
-| Typ-Kanban-Board | Quick-Capture (`Strg+K`) | Mobil / iPhone-PWA |
-| :---: | :---: | :---: |
-| ![Kanban-Board](docs/screenshots/kanban-board.png) | ![Quick-Capture](docs/screenshots/quick-capture.png) | ![Mobile PWA](docs/screenshots/mobile-pwa.png) |
+| Interaktives ERD-Schema | Typ-Kanban & Gespeicherte Ansichten |
+| :---: | :---: |
+| ![Interaktives ERD-Schema](docs/screenshots/erd-schema.png) | ![Kanban-Board](docs/screenshots/kanban-board.png) |
+
+| Quick-Capture (`Strg+K`) | Mobil / Offline-iPhone-PWA |
+| :---: | :---: |
+| ![Quick-Capture](docs/screenshots/quick-capture.png) | ![Mobile PWA](docs/screenshots/mobile-pwa.png) |
 
 ---
 
