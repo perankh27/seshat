@@ -6,10 +6,12 @@ pub mod journal_sync;
 pub mod nextcloud_caldav;
 pub mod nextcloud_carddav;
 pub mod parcels;
+pub mod remote;
 pub mod settings;
 pub mod store;
 pub mod transcribe;
 pub mod weather;
+pub mod workspaces;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -51,6 +53,9 @@ pub struct ServerState {
     pub settings: Arc<Mutex<StoredServerSettings>>,
     pub settings_path: Option<PathBuf>,
     pub weather: Arc<Mutex<weather::WeatherStore>>,
+    pub workspace_id: String,
+    pub workspace_label: String,
+    pub multi_workspace: bool,
 }
 
 fn extract_entry_script(index_html: &str) -> Option<String> {
@@ -115,6 +120,9 @@ impl ServerState {
                 weather::WeatherStore::open_in_memory()
                     .expect("failed to open in-memory weather store"),
             )),
+            workspace_id: "default".to_string(),
+            workspace_label: "Standard".to_string(),
+            multi_workspace: false,
         };
         // Replay any ops already in seshat-sync.db into the materialized Web UI view
         if let Err(e) = state.catch_up_view_from_store() {
@@ -149,6 +157,18 @@ impl ServerState {
                 tracing::error!("Could not open weather DB at {}: {e}", path.display());
             }
         }
+        self
+    }
+
+    pub fn with_workspace_meta(
+        mut self,
+        id: impl Into<String>,
+        label: impl Into<String>,
+        multi_workspace: bool,
+    ) -> Self {
+        self.workspace_id = id.into();
+        self.workspace_label = label.into();
+        self.multi_workspace = multi_workspace;
         self
     }
 
@@ -363,6 +383,9 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/v1/web/export/csv", get(web_export_csv_handler))
         .route("/api/v1/web/archive/order", post(web_archive_order_handler))
         .route("/api/v1/web/clip-page", post(web_clip_page_handler))
+        .route("/api/v1/ingest/fact", post(webhook_ingest_fact_handler))
+        .route("/api/v1/ingest/facts", post(webhook_ingest_facts_batch_handler))
+        .route("/api/v1/workspaces/current", get(web_current_workspace_handler))
         .route("/api/v1/web/parcels/orders", get(web_parcels_orders_handler))
         .route("/api/v1/web/parcels/list", get(web_parcels_list_handler))
         .route("/api/v1/web/parcels/item", post(web_parcels_item_handler))
@@ -406,6 +429,38 @@ pub fn build_router(state: ServerState) -> Router {
         .route(
             "/api/v1/web/assistant/chat",
             post(web_assistant_chat_handler),
+        )
+        .route(
+            "/api/v1/web/remote/status",
+            get(web_remote_status_handler),
+        )
+        .route(
+            "/api/v1/web/remote/settings",
+            post(web_remote_update_settings_handler),
+        )
+        .route(
+            "/api/v1/web/remote/wake",
+            post(web_remote_wake_handler),
+        )
+        .route(
+            "/api/v1/web/remote/sessions",
+            get(web_remote_sessions_handler),
+        )
+        .route(
+            "/api/v1/web/remote/sessions/ensure",
+            post(web_remote_ensure_session_handler),
+        )
+        .route(
+            "/api/v1/web/remote/pane",
+            get(web_remote_pane_handler),
+        )
+        .route(
+            "/api/v1/web/remote/send",
+            post(web_remote_send_handler),
+        )
+        .route(
+            "/api/v1/web/remote/terminal/ws",
+            get(web_remote_terminal_ws_handler),
         )
         .route(
             "/api/v1/web/settings",
@@ -523,6 +578,115 @@ pub fn build_router(state: ServerState) -> Router {
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+fn extract_request_token(req: &Request) -> Option<String> {
+    if let Some(raw) = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(tok) = raw.strip_prefix("Bearer ").or_else(|| raw.strip_prefix("bearer ")) {
+            let t = tok.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    if let Some(query) = req.uri().query() {
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == "token" && !v.is_empty() {
+                    let decoded = percent_decode_query_val(v);
+                    if !decoded.trim().is_empty() {
+                        return Some(decoded.trim().to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode_query_val(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Hosts multiple completely isolated Seshat workspaces behind a single HTTP/WS listener.
+/// Each workspace has its own bearer token, SQLite databases, settings, and WebSocket room.
+/// Static PWA assets, `/health`, and `/shortcut*` are served by the default (first) router.
+pub fn build_multi_workspace_router(
+    entries: Vec<(workspaces::WorkspaceDefinition, ServerState)>,
+) -> Router {
+    use tower::ServiceExt;
+
+    let routes: Arc<Vec<(String, Router)>> = Arc::new(
+        entries
+            .into_iter()
+            .map(|(def, st)| (def.token, build_router(st)))
+            .collect(),
+    );
+
+    Router::new().fallback(move |req: Request| {
+        let routes = Arc::clone(&routes);
+        async move {
+            let provided = extract_request_token(&req);
+            let target = provided
+                .as_deref()
+                .and_then(|tok| {
+                    routes
+                        .iter()
+                        .find(|(expected, _)| constant_time_eq(expected.as_bytes(), tok.as_bytes()))
+                        .map(|(_, r)| r.clone())
+                })
+                .or_else(|| routes.first().map(|(_, r)| r.clone()));
+
+            match target {
+                Some(router) => match router.oneshot(req).await {
+                    Ok(resp) => resp,
+                    Err(infallible) => match infallible {},
+                },
+                None => err_resp(StatusCode::SERVICE_UNAVAILABLE, "No workspaces configured"),
+            }
+        }
+    })
+}
+
+async fn web_current_workspace_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<WsQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(workspaces::PublicWorkspaceInfo {
+        id: state.workspace_id.clone(),
+        label: state.workspace_label.clone(),
+        multi_workspace: state.multi_workspace,
+    })
+    .into_response()
 }
 
 async fn pwa_cache_headers(req: Request, next: Next) -> Response {
@@ -1767,6 +1931,277 @@ async fn web_import_zip_restore_handler(
     }
 }
 
+// ==================== Home Assistant / Webhook Fact Ingest ====================
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IngestFactRequest {
+    /// Entity UUID or case-insensitive title (e.g. "Stromzähler").
+    entity: String,
+    /// Predicate UUID, slug, or case-insensitive title (e.g. "zaehlerstand" or "Zählerstand").
+    predicate: String,
+    /// Value to record (number, string, boolean, or entity UUID/title for entity_ref).
+    value: serde_json::Value,
+    /// Optional ISO-8601 timestamp or YYYY-MM-DD (defaults to current UTC time).
+    #[serde(default)]
+    observed_at: Option<String>,
+    /// Optional note attached to the fact.
+    #[serde(default)]
+    note: Option<String>,
+    /// Optional source tag stored in meta_json (defaults to "webhook").
+    #[serde(default)]
+    source: Option<String>,
+    /// If true and entity is not found, create a new object with that title.
+    #[serde(default)]
+    create_entity_if_missing: Option<bool>,
+    /// Optional type title or UUID when auto-creating a missing entity.
+    #[serde(default)]
+    entity_type: Option<String>,
+    /// Optional emoji icon when auto-creating a missing entity.
+    #[serde(default)]
+    entity_icon: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IngestFactBatchRequest {
+    facts: Vec<IngestFactRequest>,
+}
+
+fn parse_flexible_f64(v: &serde_json::Value) -> Option<f64> {
+    if let Some(n) = v.as_f64() {
+        return n.is_finite().then_some(n);
+    }
+    if let Some(s) = v.as_str() {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        // Handle German decimal comma ("6148,5") as well as standard dot ("6148.5")
+        let normalized = if trimmed.contains(',') && !trimmed.contains('.') {
+            trimmed.replace(',', ".")
+        } else if trimmed.contains('.') && trimmed.contains(',') {
+            trimmed.replace('.', "").replace(',', ".")
+        } else {
+            trimmed.to_string()
+        };
+        if let Ok(n) = normalized.parse::<f64>() {
+            return n.is_finite().then_some(n);
+        }
+    }
+    None
+}
+
+fn parse_flexible_bool(v: &serde_json::Value) -> Option<bool> {
+    if let Some(b) = v.as_bool() {
+        return Some(b);
+    }
+    if let Some(n) = v.as_i64() {
+        return Some(n != 0);
+    }
+    if let Some(s) = v.as_str() {
+        match s.trim().to_lowercase().as_str() {
+            "true" | "1" | "yes" | "ja" | "on" => return Some(true),
+            "false" | "0" | "no" | "nein" | "off" => return Some(false),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn ingest_single_fact(
+    view: &SeshatDb,
+    req: IngestFactRequest,
+) -> Result<serde_json::Value, String> {
+    let entity_q = req.entity.trim();
+    if entity_q.is_empty() {
+        return Err("Feld 'entity' darf nicht leer sein.".into());
+    }
+    let pred_q = req.predicate.trim();
+    if pred_q.is_empty() {
+        return Err("Feld 'predicate' darf nicht leer sein.".into());
+    }
+
+    // 1. Resolve entity (by ID, then case-insensitive title, optionally auto-create)
+    let entity = if let Ok(e) = view.get_entity(entity_q) {
+        e
+    } else if let Ok(Some((id, _, _))) = view.find_entity_by_title_ci(entity_q) {
+        view.get_entity(&id).map_err(|e| e.to_string())?
+    } else if req.create_entity_if_missing.unwrap_or(false) {
+        let type_ids = req.entity_type.as_deref().and_then(|tq| {
+            let tq_lower = tq.trim().to_lowercase();
+            let types = view.list_type_badges().ok()?;
+            types
+                .into_iter()
+                .find(|t| t.id == tq.trim() || t.title.to_lowercase() == tq_lower)
+                .map(|t| vec![t.id])
+        });
+        view.create_entity(CreateEntityInput {
+            kind: seshat_core::models::EntityKind::Object,
+            title: entity_q.to_string(),
+            icon: req.entity_icon.clone(),
+            color: None,
+            type_ids,
+            doc_json: None,
+        })
+        .map_err(|e| e.to_string())?
+    } else {
+        return Err(format!("Objekt '{entity_q}' nicht gefunden."));
+    };
+
+    // 2. Resolve predicate (by ID, slug, or case-insensitive title)
+    let preds = view.list_predicates().map_err(|e| e.to_string())?;
+    let pred_lower = pred_q.to_lowercase();
+    let pred = preds
+        .into_iter()
+        .find(|p| {
+            p.id == pred_q
+                || p.slug.to_lowercase() == pred_lower
+                || p.title.to_lowercase() == pred_lower
+        })
+        .ok_or_else(|| format!("Eigenschaft '{pred_q}' nicht gefunden."))?;
+
+    // 3. Map flexible JSON value onto typed fact column
+    let mut value_number = None;
+    let mut value_text = None;
+    let mut value_bool = None;
+    let mut value_entity_id = None;
+
+    match pred.value_type {
+        seshat_core::models::ValueType::Number | seshat_core::models::ValueType::Rating => {
+            value_number = Some(
+                parse_flexible_f64(&req.value)
+                    .ok_or_else(|| format!("Ungültiger Zahlenwert für '{}': {}", pred.title, req.value))?,
+            );
+        }
+        seshat_core::models::ValueType::Boolean => {
+            value_bool = Some(
+                parse_flexible_bool(&req.value)
+                    .ok_or_else(|| format!("Ungültiger Wahrheitswert für '{}': {}", pred.title, req.value))?,
+            );
+        }
+        seshat_core::models::ValueType::EntityRef => {
+            let ref_q = req
+                .value
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("Entity-Verweis für '{}' muss ein String sein.", pred.title))?;
+            if view.get_entity(ref_q).is_ok() {
+                value_entity_id = Some(ref_q.to_string());
+            } else if let Ok(Some((id, _, _))) = view.find_entity_by_title_ci(ref_q) {
+                value_entity_id = Some(id);
+            } else {
+                return Err(format!("Ziel-Objekt '{ref_q}' für '{}' nicht gefunden.", pred.title));
+            }
+        }
+        _ => {
+            value_text = Some(match &req.value {
+                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::Null => String::new(),
+                other => other.to_string(),
+            });
+        }
+    }
+
+    let source_tag = req
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("webhook");
+
+    let fact = view
+        .record_fact(RecordFactInput {
+            subject_id: entity.id.clone(),
+            predicate_id: pred.id.clone(),
+            value_number,
+            value_text,
+            value_bool,
+            value_entity_id,
+            observed_at: req.observed_at.filter(|s| !s.trim().is_empty()),
+            note: req.note.filter(|s| !s.trim().is_empty()),
+            meta_json: Some(serde_json::json!({ "source": source_tag })),
+            supersedes_fact_id: None,
+        })
+        .map_err(|e| e.to_string())?;
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "factId": fact.id,
+        "entityId": entity.id,
+        "entityTitle": entity.title,
+        "predicateId": pred.id,
+        "predicateTitle": pred.title,
+        "observedAt": fact.observed_at,
+    }))
+}
+
+async fn webhook_ingest_fact_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<WsQuery>,
+    Json(req): Json<IngestFactRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let res = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        ingest_single_fact(&view, req)
+    };
+    match res {
+        Ok(payload) => {
+            if let Err(e) = state.flush_web_ops_to_store() {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            (StatusCode::CREATED, Json(payload)).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn webhook_ingest_facts_batch_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<WsQuery>,
+    Json(batch): Json<IngestFactBatchRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let (ingested, errors) = {
+        let view = match state.view.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        let mut ok_list = Vec::new();
+        let mut err_list = Vec::new();
+        for (idx, item) in batch.facts.into_iter().enumerate() {
+            match ingest_single_fact(&view, item) {
+                Ok(v) => ok_list.push(v),
+                Err(e) => err_list.push(serde_json::json!({ "index": idx, "error": e })),
+            }
+        }
+        (ok_list, err_list)
+    };
+    if !ingested.is_empty() {
+        if let Err(e) = state.flush_web_ops_to_store() {
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+        }
+    }
+    Json(serde_json::json!({
+        "ingestedCount": ingested.len(),
+        "errorCount": errors.len(),
+        "ingested": ingested,
+        "errors": errors,
+    }))
+    .into_response()
+}
+
 async fn web_update_predicate_handler(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -2917,6 +3352,190 @@ async fn web_assistant_chat_handler(
         Ok(res) => (StatusCode::OK, Json(res)).into_response(),
         Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
     }
+}
+
+fn resolve_remote_config(state: &ServerState) -> remote::RemoteConfig {
+    let stored = state
+        .settings
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let data_dir = state
+        .settings_path
+        .as_deref()
+        .and_then(|p| p.parent())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    remote::RemoteConfig::resolve(&stored, data_dir)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemotePaneQuery {
+    session: Option<String>,
+    lines: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteTerminalWsQuery {
+    token: Option<String>,
+    session: Option<String>,
+}
+
+async fn web_remote_status_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let cfg = resolve_remote_config(&state);
+    let status = remote::build_status(&cfg).await;
+    (StatusCode::OK, Json(status)).into_response()
+}
+
+async fn web_remote_update_settings_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<settings::UpdateRemoteSettingsInput>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let updated = {
+        let mut guard = match state.settings.lock() {
+            Ok(g) => g,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        settings::apply_update(
+            &mut guard,
+            settings::UpdateServerSettingsInput {
+                remote: Some(input),
+                ..Default::default()
+            },
+        );
+        guard.clone()
+    };
+    if let Some(ref path) = state.settings_path {
+        if let Err(e) = settings::save_settings(path, &updated) {
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+        }
+    }
+    let cfg = resolve_remote_config(&state);
+    let status = remote::build_status(&cfg).await;
+    (StatusCode::OK, Json(status)).into_response()
+}
+
+async fn web_remote_wake_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let cfg = resolve_remote_config(&state);
+    match remote::send_wol_packet(&cfg) {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn web_remote_sessions_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let cfg = resolve_remote_config(&state);
+    if !cfg.is_ssh_configured() {
+        return err_resp(StatusCode::BAD_REQUEST, "Remote-SSH ist noch nicht konfiguriert.");
+    }
+    match remote::list_tmux_sessions(&cfg).await {
+        Ok(sessions) => (StatusCode::OK, Json(sessions)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_remote_ensure_session_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<remote::RemoteEnsureSessionRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let cfg = resolve_remote_config(&state);
+    if !cfg.is_ssh_configured() {
+        return err_resp(StatusCode::BAD_REQUEST, "Remote-SSH ist noch nicht konfiguriert.");
+    }
+    let session = req
+        .session
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&cfg.default_session);
+    match remote::ensure_tmux_session(&cfg, session, req.command.as_deref()).await {
+        Ok(name) => (StatusCode::OK, Json(serde_json::json!({ "session": name }))).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_remote_pane_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<RemotePaneQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let cfg = resolve_remote_config(&state);
+    if !cfg.is_ssh_configured() {
+        return err_resp(StatusCode::BAD_REQUEST, "Remote-SSH ist noch nicht konfiguriert.");
+    }
+    let session = q
+        .session
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&cfg.default_session);
+    match remote::capture_tmux_pane(&cfg, session, q.lines.unwrap_or(180)).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_remote_send_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<remote::RemoteSendRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, None) {
+        return resp;
+    }
+    let cfg = resolve_remote_config(&state);
+    if !cfg.is_ssh_configured() {
+        return err_resp(StatusCode::BAD_REQUEST, "Remote-SSH ist noch nicht konfiguriert.");
+    }
+    match remote::send_to_tmux_session(&cfg, &req).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn web_remote_terminal_ws_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<RemoteTerminalWsQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let cfg = resolve_remote_config(&state);
+    let session = q
+        .session
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cfg.default_session.clone());
+    ws.on_upgrade(move |socket| remote::handle_terminal_ws(socket, cfg, session))
 }
 
 async fn web_get_settings_handler(
@@ -4509,5 +5128,170 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn webhook_ingest_fact_resolves_by_title_and_slug_and_syncs() {
+        let store = ServerOpStore::open_in_memory().unwrap();
+        let view = SeshatDb::open_in_memory().unwrap();
+        let pred = view
+            .create_predicate(seshat_core::models::CreatePredicateInput {
+                title: "Zählerstand".into(),
+                slug: Some("zaehlerstand".into()),
+                icon: Some("⚡".into()),
+                color: None,
+                value_type: seshat_core::models::ValueType::Number,
+                temporal_mode: seshat_core::models::TemporalMode::Timeseries,
+                unit: Some("kWh".into()),
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
+                hide_when_empty: None,
+                options: None,
+            })
+            .unwrap();
+        let ent = view
+            .create_entity(seshat_core::models::CreateEntityInput {
+                kind: seshat_core::models::EntityKind::Object,
+                title: "Stromzähler".into(),
+                icon: Some("🔌".into()),
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+
+        let state = ServerState::new(store, view, Some("ha-tok".into()), None);
+        let app = build_router(state.clone());
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ingest/fact")
+                    .header("Authorization", "Bearer ha-tok")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "entity": "stromzähler",
+                            "predicate": "zaehlerstand",
+                            "value": "6152,4",
+                            "note": "Home Assistant Auto",
+                            "source": "home-assistant"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let body: serde_json::Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body["entityId"], ent.id);
+        assert_eq!(body["predicateId"], pred.id);
+
+        // Verify stored value in DB
+        let detail = state.view.lock().unwrap().get_entity_detail(&ent.id).unwrap();
+        let latest = detail.properties[0].latest_fact.as_ref().unwrap();
+        assert!((latest.value_number.unwrap() - 6152.4).abs() < 0.001);
+        assert_eq!(latest.note.as_deref(), Some("Home Assistant Auto"));
+    }
+
+    #[tokio::test]
+    async fn multi_workspace_router_isolates_data_by_token() {
+        let def_a = workspaces::WorkspaceDefinition {
+            id: "privat".into(),
+            label: "Privat".into(),
+            token: "tok-privat".into(),
+        };
+        let def_b = workspaces::WorkspaceDefinition {
+            id: "arbeit".into(),
+            label: "Arbeit".into(),
+            token: "tok-arbeit".into(),
+        };
+        let st_a = ServerState::new(
+            ServerOpStore::open_in_memory().unwrap(),
+            SeshatDb::open_in_memory().unwrap(),
+            Some(def_a.token.clone()),
+            None,
+        )
+        .with_workspace_meta(&def_a.id, &def_a.label, true);
+        let st_b = ServerState::new(
+            ServerOpStore::open_in_memory().unwrap(),
+            SeshatDb::open_in_memory().unwrap(),
+            Some(def_b.token.clone()),
+            None,
+        )
+        .with_workspace_meta(&def_b.id, &def_b.label, true);
+
+        st_a.view
+            .lock()
+            .unwrap()
+            .create_entity(CreateEntityInput {
+                kind: seshat_core::models::EntityKind::Object,
+                title: "Privatobjekt".into(),
+                icon: None,
+                color: None,
+                type_ids: None,
+                doc_json: None,
+            })
+            .unwrap();
+
+        let app = build_multi_workspace_router(vec![(def_a, st_a), (def_b, st_b)]);
+
+        // Workspace A sees Privatobjekt and label "Privat"
+        let ws_a = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/workspaces/current")
+                    .header("Authorization", "Bearer tok-privat")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ws_a.status(), StatusCode::OK);
+        let ws_a_json: serde_json::Value =
+            serde_json::from_slice(&ws_a.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(ws_a_json["id"], "privat");
+        assert_eq!(ws_a_json["multiWorkspace"], true);
+
+        // Workspace B sees 0 objects (fully isolated!) and label "Arbeit"
+        let ov_b = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/web/overview")
+                    .header("Authorization", "Bearer tok-arbeit")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ov_b.status(), StatusCode::OK);
+        let ov_b_json: serde_json::Value =
+            serde_json::from_slice(&ov_b.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(ov_b_json["entities"].as_array().unwrap().len(), 0);
+
+        // Wrong token is rejected with 401
+        let bad = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/workspaces/current")
+                    .header("Authorization", "Bearer wrong-tok")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
     }
 }

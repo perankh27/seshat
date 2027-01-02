@@ -4,6 +4,7 @@ const STORAGE_KEYS = {
   syncToken: "seshatSyncToken",
   recent: "seshatRecentArchives",
   clipType: "seshatLastClipType",
+  omitCode: "seshatClipOmitCode",
 };
 
 const hostLabel = document.getElementById("hostLabel");
@@ -34,6 +35,8 @@ const clipTypeSelect = document.getElementById("clipTypeSelect");
 const clipScopeSelect = document.getElementById("clipScopeSelect");
 const clipSelectionOpt = document.getElementById("clipSelectionOpt");
 const clipImagesCheck = document.getElementById("clipImagesCheck");
+const clipOmitCodeRow = document.getElementById("clipOmitCodeRow");
+const clipOmitCodeCheck = document.getElementById("clipOmitCodeCheck");
 const clipExcerpt = document.getElementById("clipExcerpt");
 const aiChatBadge = document.getElementById("aiChatBadge");
 const clipBtn = document.getElementById("clipBtn");
@@ -56,6 +59,7 @@ const saveSettingsBtn = document.getElementById("saveSettingsBtn");
 
 let activeTab = null;
 let extractedPreview = null;
+let extractedOmitCode = false;
 let historyItems = [];
 const historySelected = new Set();
 
@@ -89,12 +93,14 @@ async function getConfig() {
     STORAGE_KEYS.syncToken,
     STORAGE_KEYS.recent,
     STORAGE_KEYS.clipType,
+    STORAGE_KEYS.omitCode,
   ]);
   return {
     serverUrl: (stored[STORAGE_KEYS.serverUrl] || DEFAULT_SERVER_URL).replace(/\/+$/, ""),
     syncToken: (stored[STORAGE_KEYS.syncToken] || "").trim(),
     recent: Array.isArray(stored[STORAGE_KEYS.recent]) ? stored[STORAGE_KEYS.recent] : [],
     clipType: stored[STORAGE_KEYS.clipType] || "Webclip",
+    omitCode: Boolean(stored[STORAGE_KEYS.omitCode]),
   };
 }
 
@@ -174,7 +180,8 @@ async function ensureHostPermission(serverUrl) {
  * Executed inside the active tab to extract clean readable article content
  * (lightweight Readability heuristic without external dependencies).
  */
-function extractReadablePageInTab() {
+function extractReadablePageInTab(options = {}) {
+  const omitCode = Boolean(options && options.omitCode);
   const getMeta = (names) => {
     for (const n of names) {
       const el =
@@ -215,6 +222,19 @@ function extractReadablePageInTab() {
     ];
     for (const j of junk) {
       c.querySelectorAll(j).forEach((el) => el.remove());
+    }
+    if (omitCode) {
+      const codeEls = Array.from(c.querySelectorAll("code-block, .code-block, pre"));
+      for (const el of codeEls) {
+        if (!el.parentNode) continue;
+        // Skip nested <pre> inside an already-matched outer <code-block>
+        if (el.parentElement?.closest("code-block, .code-block, pre")) continue;
+        const placeholder = document.createElement("p");
+        const em = document.createElement("em");
+        em.textContent = "[Codeblock ausgelassen]";
+        placeholder.appendChild(em);
+        el.replaceWith(placeholder);
+      }
     }
     // Strip Angular/framework bloat attributes (_ngcontent-*, jslog, class, style, data-*, ...)
     // so long 80+ message chats stay compact and never hit HTML size caps.
@@ -532,6 +552,7 @@ async function init() {
     if (cfg.clipType) {
       clipTypeSelect.value = cfg.clipType;
     }
+    clipOmitCodeCheck.checked = cfg.omitCode;
 
     const missingToken = !cfg.syncToken;
     tokenWarn.classList.toggle("show", missingToken);
@@ -544,9 +565,11 @@ async function init() {
     // Pre-extract page metadata & selection for instant Web Clipper preview
     if (activeTab?.id && activeTab.url && /^https?:\/\//i.test(activeTab.url)) {
       try {
+        extractedOmitCode = clipOmitCodeCheck.checked;
         const res = await chrome.scripting.executeScript({
           target: { tabId: activeTab.id },
           func: extractReadablePageInTab,
+          args: [{ omitCode: extractedOmitCode }],
         });
         extractedPreview = res?.[0]?.result || null;
         if (extractedPreview) {
@@ -554,10 +577,12 @@ async function init() {
           if (extractedPreview.isAiChat) {
             clipTypeSelect.value = "KI-Chat";
             clipImagesCheck.checked = false;
+            clipOmitCodeRow.hidden = false;
             aiChatBadge.textContent = `🤖 ${extractedPreview.aiProvider}-Chat erkannt (${extractedPreview.turnCount} Nachrichten) — 1-Klick-Archivierung`;
             aiChatBadge.hidden = false;
             clipBtn.textContent = `🤖 ${extractedPreview.aiProvider}-Chat in Seshat archivieren`;
           } else {
+            clipOmitCodeRow.hidden = true;
             aiChatBadge.hidden = true;
             clipBtn.textContent = "🌐 In Seshat clippen";
           }
@@ -582,6 +607,10 @@ async function init() {
   }
 }
 
+clipOmitCodeCheck.addEventListener("change", () => {
+  chrome.storage.local.set({ [STORAGE_KEYS.omitCode]: clipOmitCodeCheck.checked });
+});
+
 clipBtn.addEventListener("click", async () => {
   if (!activeTab || !activeTab.id) {
     setStatus("Kein aktiver Tab gefunden.", "err");
@@ -602,13 +631,17 @@ clipBtn.addEventListener("click", async () => {
   try {
     await ensureHostPermission(cfg.serverUrl);
 
+    const wantOmitCode = Boolean(clipOmitCodeCheck.checked && !clipOmitCodeRow.hidden);
     let dataObj = extractedPreview;
-    if (!dataObj) {
+    if (!dataObj || extractedOmitCode !== wantOmitCode) {
       const res = await chrome.scripting.executeScript({
         target: { tabId: activeTab.id },
         func: extractReadablePageInTab,
+        args: [{ omitCode: wantOmitCode }],
       });
       dataObj = res?.[0]?.result;
+      extractedPreview = dataObj || null;
+      extractedOmitCode = wantOmitCode;
     }
     if (!dataObj) {
       throw new Error("Seiteninhalt konnte nicht gelesen werden.");

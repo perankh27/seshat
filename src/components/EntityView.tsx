@@ -28,6 +28,7 @@ import {
   ListChecks,
   MessageSquarePlus,
   MoreHorizontal,
+  Network,
   Pencil,
   Plus,
   Printer,
@@ -94,6 +95,7 @@ import {
   useJournalWeatherMeta,
 } from "./JournalWeatherCard";
 import { NoteHistoryDialog } from "./NoteHistoryDialog";
+import { ObjectGraphView } from "./ObjectGraphView";
 import { TimeSeriesDialog } from "./TimeSeriesDialog";
 
 interface EntityViewProps {
@@ -274,6 +276,7 @@ export function EntityView({
   const [activePredId, setActivePredId] = useState<string | null>(null);
   const [editingRecentFactId, setEditingRecentFactId] = useState<string | null>(null);
   const [propViewMode, setPropViewMode] = useState<"table" | "cards">(loadPropViewMode);
+  const [linksViewMode, setLinksViewMode] = useState<"list" | "graph">("list");
   const [hideEmptyProps, setHideEmptyProps] = useState(false);
   const [propFilter, setPropFilter] = useState("");
   const [addPropOpen, setAddPropOpen] = useState(false);
@@ -1805,6 +1808,20 @@ export function EntityView({
                       className="journal-more-item"
                       onClick={() => {
                         setJournalMenuOpen(false);
+                        setActiveTab("links");
+                        setLinksViewMode("graph");
+                      }}
+                    >
+                      <Network size={14} />
+                      <span>{tx("Wissensgraph anzeigen", "Show knowledge graph")}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
                         handleOpenHomeScreenShortcut().catch(() => {});
                       }}
                     >
@@ -2318,6 +2335,20 @@ export function EntityView({
                     >
                       <Link2 size={14} />
                       <span>{tx("Objekt-Link kopieren (@-Verweis)", "Copy object link (@mention)")}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
+                        setActiveTab("links");
+                        setLinksViewMode("graph");
+                      }}
+                    >
+                      <Network size={14} />
+                      <span>{tx("Wissensgraph anzeigen", "Show knowledge graph")}</span>
                     </button>
 
                     <button
@@ -3229,6 +3260,26 @@ export function EntityView({
             <h2 className="section-title">
               {tx("Verknüpfungen & Backlinks", "Links & Backlinks")} ({totalLinksCount})
             </h2>
+            {totalLinksCount > 0 && (
+              <div className="segmented-control" role="group" aria-label={tx("Ansicht", "View")}>
+                <button
+                  type="button"
+                  className={linksViewMode === "list" ? "seg-btn active" : "seg-btn"}
+                  onClick={() => setLinksViewMode("list")}
+                >
+                  <List size={13} />
+                  <span>{tx("Liste", "List")}</span>
+                </button>
+                <button
+                  type="button"
+                  className={linksViewMode === "graph" ? "seg-btn active" : "seg-btn"}
+                  onClick={() => setLinksViewMode("graph")}
+                >
+                  <Network size={13} />
+                  <span>{tx("Graph", "Graph")}</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {totalLinksCount === 0 ? (
@@ -3238,6 +3289,12 @@ export function EntityView({
                 'No links or backlinks yet — type "@" in any note to link objects.',
               )}
             </div>
+          ) : linksViewMode === "graph" ? (
+            <ObjectGraphView
+              detail={detail}
+              allEntities={allEntities}
+              onSelectEntity={onSelectEntity}
+            />
           ) : (
             <div className="links-panel">
               {outgoingLinks.length > 0 && (

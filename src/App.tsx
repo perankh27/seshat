@@ -12,6 +12,7 @@ import {
 import { useI18n } from "./i18n";
 import { AboutDialog } from "./components/AboutDialog";
 import { AssistantDrawer } from "./components/AssistantDrawer";
+import { RemoteConsoleDialog } from "./components/RemoteConsoleDialog";
 import { CarddavSyncDialog } from "./components/CarddavSyncDialog";
 import { DailyTimeline } from "./components/DailyTimeline";
 import { EmailImportDialog } from "./components/EmailImportDialog";
@@ -28,6 +29,7 @@ import { JournalStreamView } from "./components/JournalStreamView";
 import { MenuBar } from "./components/MenuBar";
 import { MobileNav } from "./components/MobileNav";
 import { NewEntityDialog, type InitialFactDraft } from "./components/NewEntityDialog";
+import { OfflineStatusBar } from "./components/OfflineStatusBar";
 import { PredicatesView } from "./components/PredicatesView";
 import { QuickCaptureDialog } from "./components/QuickCaptureDialog";
 import { QuickSwitchOverlay, resolveMruItems } from "./components/QuickSwitchOverlay";
@@ -51,6 +53,7 @@ import { WebLoginScreen } from "./components/WebLoginScreen";
 import { toLocalDayKey } from "./utils/format";
 import { saveCachedWorkspaceModel } from "./utils/workspaceModel";
 import { saveCachedSavedViews } from "./utils/savedViews";
+import { checkAndFireDailyReminders } from "./utils/reminders";
 import {
   EDITOR_SHORTCUT_ACTION_IDS,
   loadShortcutMap,
@@ -521,6 +524,7 @@ export function App() {
     assistantStatus?.configured || assistantStatus?.sensitiveConfigured,
   );
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [remoteOpen, setRemoteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined);
   const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
@@ -1113,6 +1117,17 @@ export function App() {
         // Offline or server not configured yet -> keep local cache / smart defaults
       });
   }, [webAuthed]);
+
+  // Trigger optional once-per-day desktop/PWA reminders for due tasks & birthdays
+  const remindersCheckedRef = useRef(false);
+  useEffect(() => {
+    if (!overview || remindersCheckedRef.current) return;
+    remindersCheckedRef.current = true;
+    const timer = window.setTimeout(() => {
+      checkAndFireDailyReminders(overview.entities, overview.predicates).catch(() => {});
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [overview]);
 
   // Listen for live sync updates pushed from other devices via WebSocket
   useEffect(() => {
@@ -2331,6 +2346,7 @@ export function App() {
         }}
         onOpenSearch={() => setSearchOpen(true)}
         onOpenAssistant={anyAssistantConfigured ? () => setAssistantOpen(true) : undefined}
+        onOpenRemote={!isDesktop ? () => setRemoteOpen(true) : undefined}
         onOpenExport={() => setExportOpen(true)}
         onOpenTrash={() => setTrashOpen(true)}
         trashedCount={overview?.trashedCount ?? 0}
@@ -2391,6 +2407,7 @@ export function App() {
         onOpenSearch={() => setSearchOpen(true)}
         searchShortcut={shortcuts.search}
         onOpenAssistant={anyAssistantConfigured ? () => setAssistantOpen(true) : undefined}
+        onOpenRemote={!isDesktop ? () => setRemoteOpen(true) : undefined}
         onOpenExport={() => setExportOpen(true)}
         onOpenTrash={() => setTrashOpen(true)}
         trashedCount={overview?.trashedCount ?? 0}
@@ -3090,6 +3107,19 @@ export function App() {
         }}
       />
 
+      {!isDesktop && (
+        <OfflineStatusBar
+          onSynced={async () => {
+            await reloadAll();
+          }}
+          onWorkspaceSwitched={async () => {
+            setEntityDetail(null);
+            setOverview(null);
+            await reloadAll();
+          }}
+        />
+      )}
+
       {newDialogKind && overview && (
         <NewEntityDialog
           open={true}
@@ -3321,6 +3351,18 @@ export function App() {
               // ignore
             }
           }
+          await Promise.all([
+            loadWorkspace(false),
+            refreshActiveView(navRef.current, timelineFilterRef.current),
+          ]);
+        }}
+      />
+      <RemoteConsoleDialog
+        open={remoteOpen}
+        types={overview?.types ?? []}
+        onClose={() => setRemoteOpen(false)}
+        onNavigateEntity={(id) => openInTab({ view: "entity", entityId: id })}
+        onDataChanged={async () => {
           await Promise.all([
             loadWorkspace(false),
             refreshActiveView(navRef.current, timelineFilterRef.current),

@@ -20,6 +20,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sparkles,
+  Terminal,
   Star,
   Tags,
   Trash2,
@@ -67,6 +68,7 @@ interface SidebarProps {
   onOpenSearch: () => void;
   searchShortcut?: string;
   onOpenAssistant?: () => void;
+  onOpenRemote?: () => void;
   onOpenExport: () => void;
   onOpenTrash?: () => void;
   trashedCount?: number;
@@ -96,6 +98,7 @@ export function Sidebar({
   onOpenSearch,
   searchShortcut = "Ctrl+Shift+F",
   onOpenAssistant,
+  onOpenRemote,
   onOpenExport,
   onOpenTrash,
   trashedCount = 0,
@@ -286,6 +289,18 @@ export function Sidebar({
             <Sparkles size={15} className="assistant-sparkle-icon" />
             <span>{tx("Assistent", "Assistant")}</span>
             <span className="kbd">⇧A</span>
+          </button>
+        )}
+
+        {onOpenRemote && (
+          <button
+            type="button"
+            className="quick-trigger"
+            onClick={onOpenRemote}
+            title={tx("Remote PC & agy Konsole (WoL / SSH / tmux)", "Remote PC & agy Console (WoL / SSH / tmux)")}
+          >
+            <Terminal size={15} />
+            <span>{tx("Remote PC (agy)", "Remote PC (agy)")}</span>
           </button>
         )}
       </div>

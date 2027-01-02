@@ -2,10 +2,12 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertCircle,
   AudioLines,
+  Bell,
   Calendar,
   Camera,
   Check,
   CloudSun,
+  Copy,
   Layers,
   Loader2,
   Lock,
@@ -15,8 +17,9 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Webhook,
 } from "lucide-react";
-import { api } from "../api";
+import { api, isTauriRuntime } from "../api";
 import { useI18n } from "../i18n";
 import type {
   AiModelOption,
@@ -26,10 +29,27 @@ import type {
   PublicServerSettings,
   UpdateServerSettingsInput,
 } from "../types";
+import {
+  isNotificationSupported,
+  loadReminderPrefs,
+  requestReminderPermission,
+  saveReminderPrefs,
+  sendTestNotification,
+  type ReminderPrefs,
+} from "../utils/reminders";
 import { resolveWorkspaceModel, saveCachedWorkspaceModel } from "../utils/workspaceModel";
 import { ModalDialog } from "./ModalDialog";
 
-export type SettingsTab = "ai" | "sensitive_ai" | "caldav" | "immich" | "transcription" | "imap" | "weather" | "model";
+export type SettingsTab =
+  | "ai"
+  | "sensitive_ai"
+  | "caldav"
+  | "immich"
+  | "transcription"
+  | "imap"
+  | "weather"
+  | "model"
+  | "webhooks";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -158,6 +178,35 @@ export function SettingsDialog({
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<IntegrationTestResult | null>(null);
   const [loaded, setLoaded] = useState<PublicServerSettings | null>(null);
+  const [reminderPrefs, setReminderPrefs] = useState<ReminderPrefs>(() => loadReminderPrefs());
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">(() =>
+    isNotificationSupported() ? Notification.permission : "unsupported",
+  );
+  const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
+  const [webhookServerUrl, setWebhookServerUrl] = useState<string>(() =>
+    !isTauriRuntime() && typeof window !== "undefined" ? window.location.origin : "https://seshat.example.com",
+  );
+
+  useEffect(() => {
+    if (!open || !isTauriRuntime()) return;
+    api
+      .getSyncStatus()
+      .then((s) => {
+        const u = (s.serverUrl || s.lanUrl || "").trim().replace(/\/+$/, "");
+        if (u) setWebhookServerUrl(u);
+      })
+      .catch(() => {});
+  }, [open]);
+
+  const copySnippet = (id: string, text: string) => {
+    navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopiedSnippet(id);
+        window.setTimeout(() => setCopiedSnippet((cur) => (cur === id ? null : cur)), 1800);
+      })
+      .catch(() => {});
+  };
   const [initialSnapshot, setInitialSnapshot] = useState<string>("");
   const [justSaved, setJustSaved] = useState(false);
 
@@ -914,6 +963,20 @@ export function SettingsDialog({
             >
               <Layers size={15} />
               <span>{tx("Struktur & Journal", "Structure & Journal")}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "webhooks"}
+              className="entity-tab"
+              data-active={tab === "webhooks"}
+              onClick={() => {
+                setTab("webhooks");
+                setTestResult(null);
+              }}
+            >
+              <Webhook size={15} />
+              <span>{tx("Webhooks & Hinweise", "Webhooks & Alerts")}</span>
             </button>
           </div>
 
@@ -1974,7 +2037,7 @@ export function SettingsDialog({
                 </div>
               )}
             </div>
-          ) : (
+          ) : tab === "model" ? (
             <div className="form-grid">
               <div className="field field-full" style={{ fontSize: "0.82rem", color: "var(--text-muted)", lineHeight: 1.45 }}>
                 {tx(
@@ -2093,11 +2156,151 @@ export function SettingsDialog({
                 </div>
               </div>
             </div>
-          )}
+          ) : tab === "webhooks" ? (
+            <div className="form-grid">
+              <div className="field field-full">
+                <label style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+                  <Bell size={15} />
+                  <span>{tx("Tägliche Erinnerungen (Aufgaben & Geburtstage)", "Daily reminders (tasks & birthdays)")}</span>
+                </label>
+                <small style={{ color: "var(--text-muted)", marginBlockEnd: "0.45rem" }}>
+                  {tx(
+                    "Sendet einmal täglich beim Öffnen von Seshat eine lokale Benachrichtigung über fällige/überfällige Aufgaben und heutige Geburtstage (funktioniert auf Desktop & PWA).",
+                    "Sends a local notification once per day when opening Seshat for due/overdue tasks and today's birthdays (works on Desktop & PWA).",
+                  )}
+                </small>
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: "0.45rem", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={reminderPrefs.enabled}
+                      disabled={notifPerm === "unsupported"}
+                      onChange={async (e) => {
+                        const checked = e.target.checked;
+                        if (checked && notifPerm !== "granted") {
+                          const perm = await requestReminderPermission();
+                          setNotifPerm(perm);
+                          if (perm !== "granted") return;
+                        }
+                        const next = { ...reminderPrefs, enabled: checked };
+                        setReminderPrefs(next);
+                        saveReminderPrefs(next);
+                      }}
+                    />
+                    <span>{tx("Tägliche Erinnerungen aktivieren", "Enable daily reminders")}</span>
+                  </label>
+                  <label style={{ display: "flex", alignItems: "center", gap: "0.45rem", cursor: "pointer", paddingInlineStart: "1.4rem", opacity: reminderPrefs.enabled ? 1 : 0.6 }}>
+                    <input
+                      type="checkbox"
+                      checked={reminderPrefs.notifyDueTasks}
+                      disabled={!reminderPrefs.enabled}
+                      onChange={(e) => {
+                        const next = { ...reminderPrefs, notifyDueTasks: e.target.checked };
+                        setReminderPrefs(next);
+                        saveReminderPrefs(next);
+                      }}
+                    />
+                    <span>{tx("An offene & überfällige Journal-Aufgaben erinnern", "Remind about open & overdue journal tasks")}</span>
+                  </label>
+                  <label style={{ display: "flex", alignItems: "center", gap: "0.45rem", cursor: "pointer", paddingInlineStart: "1.4rem", opacity: reminderPrefs.enabled ? 1 : 0.6 }}>
+                    <input
+                      type="checkbox"
+                      checked={reminderPrefs.notifyBirthdays}
+                      disabled={!reminderPrefs.enabled}
+                      onChange={(e) => {
+                        const next = { ...reminderPrefs, notifyBirthdays: e.target.checked };
+                        setReminderPrefs(next);
+                        saveReminderPrefs(next);
+                      }}
+                    />
+                    <span>{tx("An heutige Geburtstage erinnern", "Remind about today's birthdays")}</span>
+                  </label>
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBlockStart: "0.2rem", flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={notifPerm === "unsupported"}
+                      onClick={async () => {
+                        const perm = await requestReminderPermission();
+                        setNotifPerm(perm);
+                        if (perm === "granted") {
+                          sendTestNotification();
+                        }
+                      }}
+                    >
+                      <Bell size={13} />
+                      {tx("Test-Benachrichtigung senden", "Send test notification")}
+                    </button>
+                    <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
+                      {notifPerm === "granted"
+                        ? tx("Berechtigung: Erlaubt ✓", "Permission: Granted ✓")
+                        : notifPerm === "denied"
+                          ? tx("Berechtigung: Im Browser/System blockiert", "Permission: Blocked in browser/OS")
+                          : notifPerm === "unsupported"
+                            ? tx("Benachrichtigungen auf dieser Plattform nicht verfügbar", "Notifications unavailable on this platform")
+                            : tx("Berechtigung: Noch nicht angefragt", "Permission: Not requested yet")}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="field field-full" style={{ borderTop: "1px solid var(--border)", paddingBlockStart: "0.85rem" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+                  <Webhook size={15} />
+                  <span>{tx("Home Assistant & Webhook Fact-Ingest", "Home Assistant & Webhook Fact Ingest")}</span>
+                </label>
+                <small style={{ color: "var(--text-muted)", marginBlockEnd: "0.45rem" }}>
+                  {tx(
+                    "Sende Zählerstände, Sensoren oder Messwerte aus Home Assistant, n8n, Node-RED oder Apple Shortcuts direkt per HTTP POST in deinen Seshat-Server — Objekte und Eigenschaften werden automatisch per Name, Slug oder UUID aufgelöst und sofort auf alle Geräte synchronisiert.",
+                    "Push meter readings, sensors, or measurements from Home Assistant, n8n, Node-RED, or Apple Shortcuts via HTTP POST to your Seshat server — entities and properties resolve automatically by title, slug, or UUID and sync live to all devices.",
+                  )}
+                </small>
+
+                {(() => {
+                  const base = webhookServerUrl.replace(/\/+$/, "");
+                  const haYaml = `rest_command:\n  seshat_log_fact:\n    url: "${base}/api/v1/ingest/fact"\n    method: POST\n    headers:\n      Authorization: "Bearer !secret seshat_sync_token"\n      Content-Type: "application/json"\n    payload: >-\n      {\n        "entity": "{{ entity }}",\n        "predicate": "{{ predicate }}",\n        "value": {{ value }},\n        "note": "{{ note | default('Home Assistant') }}",\n        "source": "home-assistant"\n      }`;
+                  const curlCmd = `curl -X POST "${base}/api/v1/ingest/fact" \\\n  -H "Authorization: Bearer YOUR_SESHAT_TOKEN" \\\n  -H "Content-Type: application/json" \\\n  -d '{"entity":"Stromzähler","predicate":"zaehlerstand","value":6152.4,"note":"Auto-Ablesung"}'`;
+                  return (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
+                      <div>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBlockEnd: "0.25rem" }}>
+                          <strong style={{ fontSize: "0.8rem" }}>Home Assistant (configuration.yaml)</strong>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => copySnippet("ha", haYaml)}
+                          >
+                            {copiedSnippet === "ha" ? <Check size={12} /> : <Copy size={12} />}
+                            {copiedSnippet === "ha" ? tx("Kopiert", "Copied") : tx("Kopieren", "Copy")}
+                          </button>
+                        </div>
+                        <pre className="webhook-snippet-pre">{haYaml}</pre>
+                      </div>
+
+                      <div>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBlockEnd: "0.25rem" }}>
+                          <strong style={{ fontSize: "0.8rem" }}>cURL / Webhook ({tx("Einzelwert oder Batch via /api/v1/ingest/facts", "Single value or batch via /api/v1/ingest/facts")})</strong>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => copySnippet("curl", curlCmd)}
+                          >
+                            {copiedSnippet === "curl" ? <Check size={12} /> : <Copy size={12} />}
+                            {copiedSnippet === "curl" ? tx("Kopiert", "Copied") : tx("Kopieren", "Copy")}
+                          </button>
+                        </div>
+                        <pre className="webhook-snippet-pre">{curlCmd}</pre>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
+          ) : null}
         </div>
 
         <div className="dialog-footer">
-          {tab !== "model" ? (
+          {tab !== "model" && tab !== "webhooks" ? (
             <button
               type="button"
               className="btn"

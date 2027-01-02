@@ -24,13 +24,17 @@ import type { Entity, EntityListItem } from "../types";
 import { toLocalDayKey } from "../utils/format";
 import {
   appendTaskItemsToJournalDoc,
+  computeNextRecurrenceDayKey,
   extractOpenJournalTasks,
+  hasEquivalentTaskTextInDoc,
   JOURNAL_TASK_DAY_PRESETS,
   loadJournalTasksDaysBack,
   removeTaskItemsFromDoc,
   saveJournalTasksDaysBack,
+  setTaskItemRecurrenceInDoc,
   setTaskItemsCheckedInDoc,
   shiftDayKey,
+  TASK_RECURRENCE_PRESETS,
   type JournalDocSnapshot,
   type OpenJournalTask,
 } from "../utils/journalTasks";
@@ -636,7 +640,42 @@ export function JournalTasksPanel({
           updates.map((u) => api.updateEntity({ id: u.entityId, docJson: u.nextDoc })),
         );
 
-        const label =
+        // Schedule next occurrence for any recurring tasks (↻ täglich / wöchentlich / monatlich / ...)
+        const recurringTargets = targetTasks.filter((t) => t.recurrence !== null);
+        const scheduledDays: string[] = [];
+        if (recurringTargets.length > 0) {
+          const byNextDay = new Map<string, OpenJournalTask[]>();
+          for (const task of recurringTargets) {
+            if (!task.recurrence) continue;
+            const nextDay = computeNextRecurrenceDayKey(task.dayKey, task.recurrence);
+            const list = byNextDay.get(nextDay) ?? [];
+            list.push(task);
+            byNextDay.set(nextDay, list);
+          }
+          for (const [nextDay, tasksForDay] of byNextDay.entries()) {
+            const targetEnt = await onEnsureJournalDay(nextDay);
+            if (!targetEnt) continue;
+            const fresh = await api.getEntityDetail(targetEnt.id);
+            const prevTargetDoc = fresh.entity.docJson;
+            const toAppend = tasksForDay
+              .filter((t) => !hasEquivalentTaskTextInDoc(prevTargetDoc, t.text))
+              .map((t) => t.nodeJson);
+            if (toAppend.length === 0) continue;
+            const nextTargetDoc = appendTaskItemsToJournalDoc(prevTargetDoc, toAppend);
+            snapshots.push({
+              entityId: fresh.entity.id,
+              previousDocJson: prevTargetDoc,
+            });
+            const savedTarget = await api.updateEntity({
+              id: fresh.entity.id,
+              docJson: nextTargetDoc,
+            });
+            updatedEntities.push(savedTarget);
+            scheduledDays.push(nextDay);
+          }
+        }
+
+        const baseLabel =
           totalChanged === 1
             ? (() => {
                 const raw = targetTasks[0].text;
@@ -644,6 +683,10 @@ export function JournalTasksPanel({
                 return tx(`„${short}“ abgehakt`, `Completed "${short}"`);
               })()
             : tx(`${totalChanged} Aufgaben abgehakt`, `Completed ${totalChanged} tasks`);
+        const label =
+          scheduledDays.length > 0
+            ? `${baseLabel} · ↻ ${scheduledDays.join(", ")}`
+            : baseLabel;
 
         pushUndo(label, snapshots);
         if (clearAfter) clearSelection();
@@ -657,7 +700,37 @@ export function JournalTasksPanel({
         setBusyUid(null);
       }
     },
-    [busy, undoing, onBeforeMutate, tx, pushUndo, clearSelection, onJournalDocsMutated, loadTasks],
+    [busy, undoing, onBeforeMutate, onEnsureJournalDay, tx, pushUndo, clearSelection, onJournalDocsMutated, loadTasks],
+  );
+
+  const handleSetTaskRecurrence = useCallback(
+    async (task: OpenJournalTask, token: string | null) => {
+      if (busy || undoing) return;
+      setBusy(true);
+      setBusyUid(task.uid);
+      setError(null);
+      try {
+        await onBeforeMutate?.();
+        const detail = await api.getEntityDetail(task.entityId);
+        const prevDoc = detail.entity.docJson;
+        const nextDoc = setTaskItemRecurrenceInDoc(prevDoc, task.path, token);
+        const updated = await api.updateEntity({ id: task.entityId, docJson: nextDoc });
+        pushUndo(
+          token
+            ? tx(`Wiederholung gesetzt (${token})`, `Recurrence set (${token})`)
+            : tx("Wiederholung entfernt", "Recurrence removed"),
+          [{ entityId: task.entityId, previousDocJson: prevDoc }],
+        );
+        await onJournalDocsMutated?.([updated]);
+        await loadTasks();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+        setBusyUid(null);
+      }
+    },
+    [busy, undoing, onBeforeMutate, tx, pushUndo, onJournalDocsMutated, loadTasks],
   );
 
   const handleUndo = useCallback(async () => {
@@ -1051,8 +1124,19 @@ export function JournalTasksPanel({
               )}
               {task.text}
             </span>
-            {(task.mentions.length > 0 || task.subItemCount > 0) && (
+            {(task.mentions.length > 0 || task.subItemCount > 0 || task.recurrence) && (
               <div className="nc-task-meta">
+                {task.recurrence && (
+                  <span
+                    className="jt-recurrence-badge"
+                    title={tx(
+                      `Wiederkehrende Aufgabe — beim Abhaken wird automatisch der nächste Termin (${computeNextRecurrenceDayKey(task.dayKey, task.recurrence)}) angelegt`,
+                      `Recurring task — checking off automatically creates the next occurrence (${computeNextRecurrenceDayKey(task.dayKey, task.recurrence)})`,
+                    )}
+                  >
+                    ↻ {locale === "de" ? task.recurrence.labelDe : task.recurrence.labelEn}
+                  </span>
+                )}
                 {task.mentions.map((m) => (
                   <button
                     key={m.id}
@@ -1173,6 +1257,31 @@ export function JournalTasksPanel({
             >
               <X size={13} />
             </button>
+            <div className="jt-recurrence-row">
+              <span className="nc-task-quick-shift-label">↻ {tx("Wiederholung:", "Repeat:")}</span>
+              <button
+                type="button"
+                className={!task.recurrence ? "btn btn-sm btn-primary" : "btn btn-sm"}
+                disabled={busy}
+                onClick={() => handleSetTaskRecurrence(task, null)}
+              >
+                {tx("Einmalig", "Once")}
+              </button>
+              {TASK_RECURRENCE_PRESETS.map((preset) => {
+                const isCurrent = task.recurrence?.token === preset.token;
+                return (
+                  <button
+                    key={preset.token}
+                    type="button"
+                    className={isCurrent ? "btn btn-sm btn-primary" : "btn btn-sm"}
+                    disabled={busy}
+                    onClick={() => handleSetTaskRecurrence(task, preset.token)}
+                  >
+                    {locale === "de" ? preset.labelDe : preset.labelEn}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>

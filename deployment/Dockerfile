@@ -26,7 +26,7 @@ RUN cargo build --release --locked -p seshat-server
 FROM docker.io/library/debian:bookworm-slim AS runtime
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
+    && apt-get install -y --no-install-recommends ca-certificates curl openssh-client tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /data /app/web
 

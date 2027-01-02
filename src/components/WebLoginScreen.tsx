@@ -1,7 +1,13 @@
 import { useState, type FormEvent } from "react";
-import { KeyRound } from "lucide-react";
+import { KeyRound, Layers, Trash2 } from "lucide-react";
 import { api, setWebToken } from "../api";
 import { useI18n } from "../i18n";
+import {
+  loadWorkspaceProfiles,
+  removeWorkspaceProfile,
+  upsertWorkspaceProfile,
+  type WorkspaceProfile,
+} from "../utils/workspaceProfiles";
 
 interface WebLoginScreenProps {
   initialError?: string | null;
@@ -11,17 +17,21 @@ interface WebLoginScreenProps {
 export function WebLoginScreen({ initialError, onAuthenticated }: WebLoginScreenProps) {
   const { locale, setLocale, tx } = useI18n();
   const [token, setToken] = useState("");
+  const [workspaceName, setWorkspaceName] = useState("");
+  const [profiles, setProfiles] = useState<WorkspaceProfile[]>(() => loadWorkspaceProfiles());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const cleaned = token.trim();
+  const loginWithToken = async (rawToken: string, customLabel?: string) => {
+    const cleaned = rawToken.trim();
     if (!cleaned || loading) return;
     setLoading(true);
     setError(null);
     try {
       await api.verifyWebToken(cleaned);
+      const wsInfo = await api.getCurrentWorkspaceInfo(cleaned);
+      const label = customLabel?.trim() || wsInfo?.label || "Standard";
+      setProfiles(upsertWorkspaceProfile(label, cleaned, wsInfo?.id));
       setWebToken(cleaned);
       onAuthenticated();
     } catch (err) {
@@ -29,6 +39,11 @@ export function WebLoginScreen({ initialError, onAuthenticated }: WebLoginScreen
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    await loginWithToken(token, workspaceName);
   };
 
   return (
@@ -57,6 +72,38 @@ export function WebLoginScreen({ initialError, onAuthenticated }: WebLoginScreen
           </button>
         </div>
 
+        {profiles.length > 0 && (
+          <div className="field">
+            <label>
+              <Layers size={13} style={{ display: "inline", verticalAlign: "-2px", marginInlineEnd: "4px" }} />
+              {tx("Gespeicherte Workspaces", "Saved workspaces")}
+            </label>
+            <div className="ws-profile-list">
+              {profiles.map((p) => (
+                <div key={p.id} className="ws-profile-chip">
+                  <button
+                    type="button"
+                    className="ws-profile-btn"
+                    disabled={loading}
+                    onClick={() => loginWithToken(p.token, p.label)}
+                  >
+                    <span>{p.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={tx("Workspace entfernen", "Remove workspace")}
+                    title={tx("Aus Liste entfernen", "Remove from list")}
+                    onClick={() => setProfiles(removeWorkspaceProfile(p.id))}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="field">
           <label htmlFor="web-token-input">
             <KeyRound size={13} style={{ display: "inline", verticalAlign: "-2px", marginInlineEnd: "4px" }} />
@@ -71,6 +118,20 @@ export function WebLoginScreen({ initialError, onAuthenticated }: WebLoginScreen
             placeholder={tx("SESHAT_SYNC_TOKEN eingeben…", "Enter SESHAT_SYNC_TOKEN…")}
             autoFocus
             required
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="web-ws-label">
+            {tx("Workspace-Name (optional, für Multi-Workspace)", "Workspace name (optional, for multi-workspace)")}
+          </label>
+          <input
+            id="web-ws-label"
+            className="input"
+            type="text"
+            value={workspaceName}
+            onChange={(e) => setWorkspaceName(e.target.value)}
+            placeholder={tx("z. B. Privat, Arbeit, Familie…", "e.g. Personal, Work, Family…")}
           />
         </div>
 

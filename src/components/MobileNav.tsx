@@ -20,6 +20,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sparkles,
+  Terminal,
   Star,
   Sun,
   Tags,
@@ -60,6 +61,7 @@ interface MobileNavProps {
   onOpenQuickCapture: () => void;
   onOpenSearch: () => void;
   onOpenAssistant?: () => void;
+  onOpenRemote?: () => void;
   onOpenExport: () => void;
   onOpenTrash?: () => void;
   trashedCount?: number;
@@ -99,6 +101,7 @@ export function MobileNav({
   onOpenQuickCapture,
   onOpenSearch,
   onOpenAssistant,
+  onOpenRemote,
   onOpenExport,
   onOpenTrash,
   trashedCount = 0,
@@ -228,6 +231,17 @@ export function MobileNav({
               aria-label={tx("Seshat Assistent", "Seshat Assistant")}
             >
               <Sparkles size={18} className="assistant-sparkle-icon" />
+            </button>
+          )}
+          {onOpenRemote && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onOpenRemote}
+              title={tx("Remote PC (agy)", "Remote PC (agy)")}
+              aria-label={tx("Remote PC (agy)", "Remote PC (agy)")}
+            >
+              <Terminal size={17} />
             </button>
           )}
 

@@ -1,5 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getLocale, tx } from "./i18n";
+import {
+  enqueueOfflineWrite,
+  flushOfflineOutbox,
+  isOfflineNetworkError,
+  offlineCacheGet,
+  offlineCachePut,
+} from "./utils/offlineCache";
 import type {
   AddAttachmentInput,
   AiModelOption,
@@ -86,6 +93,62 @@ const WEB_TOKEN_KEY = "seshat_web_token";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export interface TmuxSessionInfo {
+  name: string;
+  windows: number;
+  attached: boolean;
+  createdTs: number;
+}
+
+export interface RemoteStatusResponse {
+  configured: boolean;
+  online: boolean;
+  host: string;
+  sshPort: number;
+  username: string;
+  macAddress: string;
+  broadcastIp: string;
+  wolPort: number;
+  hasMac: boolean;
+  sshKeyPath: string;
+  hasSshKey: boolean;
+  defaultSession: string;
+  defaultCommand: string;
+  sessions: TmuxSessionInfo[];
+  error: string | null;
+}
+
+export interface UpdateRemoteSettingsPayload {
+  host?: string;
+  sshPort?: number;
+  username?: string;
+  macAddress?: string;
+  broadcastIp?: string;
+  wolPort?: number;
+  sshKeyPath?: string;
+  defaultSession?: string;
+  defaultCommand?: string;
+}
+
+export interface RemoteWakeResponse {
+  sent: boolean;
+  macAddress: string;
+  broadcastIp: string;
+  wolPort: number;
+}
+
+export interface RemotePaneResponse {
+  session: string;
+  text: string;
+  lines: number;
+}
+
+export interface RemoteSendResponse {
+  session: string;
+  sent: boolean;
+  paneText: string;
 }
 
 export function getWebToken(): string {
@@ -216,28 +279,97 @@ export function connectWebLiveSocket(onUpdate: () => void): () => void {
   };
 }
 
+function offlineNamespace(): string {
+  const tok = getWebToken().trim();
+  let h = 2166136261;
+  for (let i = 0; i < tok.length; i += 1) {
+    h ^= tok.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `ws_${(h >>> 0).toString(36)}`;
+}
+
+async function webFetchCached<T>(cacheKey: string, path: string): Promise<T> {
+  const nsKey = `${offlineNamespace()}:${cacheKey}`;
+  try {
+    const fresh = await webFetch<T>(path);
+    void offlineCachePut(nsKey, fresh);
+    return fresh;
+  } catch (err) {
+    if (isOfflineNetworkError(err)) {
+      const cached = await offlineCacheGet<T>(nsKey);
+      if (cached !== null) return cached;
+    }
+    throw err;
+  }
+}
+
+export interface CurrentWorkspaceInfo {
+  id: string;
+  label: string;
+  multiWorkspace: boolean;
+}
+
 export const api = {
   async verifyWebToken(token: string): Promise<WorkspaceOverview> {
     return webFetch<WorkspaceOverview>("/api/v1/web/overview", {}, token);
   },
 
+  async getCurrentWorkspaceInfo(tokenOverride?: string): Promise<CurrentWorkspaceInfo | null> {
+    if (isTauriRuntime()) return null;
+    try {
+      return await webFetch<CurrentWorkspaceInfo>("/api/v1/workspaces/current", {}, tokenOverride);
+    } catch {
+      return null;
+    }
+  },
+
+  async flushOfflineQueue(): Promise<{ flushed: number; remaining: number; lastError: string | null }> {
+    if (isTauriRuntime()) return { flushed: 0, remaining: 0, lastError: null };
+    return flushOfflineOutbox(async (item) => {
+      if (item.kind === "updateEntity") {
+        const input = item.payload as UpdateEntityInput;
+        await webFetch<Entity>(`/api/v1/web/entities/${encodeURIComponent(input.id)}`, {
+          method: "PUT",
+          body: JSON.stringify(input),
+        });
+      } else if (item.kind === "recordFact") {
+        const input = item.payload as RecordFactInput;
+        await webFetch<Fact>("/api/v1/web/facts", {
+          method: "POST",
+          body: JSON.stringify(input),
+        });
+      } else if (item.kind === "updateFact") {
+        const input = item.payload as UpdateFactInput;
+        await webFetch<Fact>(`/api/v1/web/facts/${encodeURIComponent(input.factId)}`, {
+          method: "PUT",
+          body: JSON.stringify(input),
+        });
+      }
+    });
+  },
+
   getWorkspaceOverview(): Promise<WorkspaceOverview> {
     if (isTauriRuntime()) return invoke<WorkspaceOverview>("get_workspace_overview");
-    return webFetch<WorkspaceOverview>("/api/v1/web/overview");
+    return webFetchCached<WorkspaceOverview>("overview", "/api/v1/web/overview");
   },
 
   getTypeDatabaseView(typeId: string): Promise<TypeDatabaseView> {
     if (isTauriRuntime()) {
       return invoke<TypeDatabaseView>("get_type_database_view", { typeId });
     }
-    return webFetch<TypeDatabaseView>(
+    return webFetchCached<TypeDatabaseView>(
+      `typeDb:${typeId}`,
       `/api/v1/web/types/${encodeURIComponent(typeId)}/database`,
     );
   },
 
   getEntityDetail(entityId: string): Promise<EntityDetail> {
     if (isTauriRuntime()) return invoke<EntityDetail>("get_entity_detail", { entityId });
-    return webFetch<EntityDetail>(`/api/v1/web/entities/${encodeURIComponent(entityId)}`);
+    return webFetchCached<EntityDetail>(
+      `entity:${entityId}`,
+      `/api/v1/web/entities/${encodeURIComponent(entityId)}`,
+    );
   },
 
   createEntity(input: CreateEntityInput): Promise<Entity> {
@@ -248,12 +380,41 @@ export const api = {
     });
   },
 
-  updateEntity(input: UpdateEntityInput): Promise<Entity> {
+  async updateEntity(input: UpdateEntityInput): Promise<Entity> {
     if (isTauriRuntime()) return invoke<Entity>("update_entity", { input });
-    return webFetch<Entity>(`/api/v1/web/entities/${encodeURIComponent(input.id)}`, {
-      method: "PUT",
-      body: JSON.stringify(input),
-    });
+    try {
+      const updated = await webFetch<Entity>(
+        `/api/v1/web/entities/${encodeURIComponent(input.id)}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(input),
+        },
+      );
+      return updated;
+    } catch (err) {
+      if (isOfflineNetworkError(err)) {
+        const nsKey = `${offlineNamespace()}:entity:${input.id}`;
+        const cached = await offlineCacheGet<EntityDetail>(nsKey);
+        const now = new Date().toISOString();
+        const optimistic: Entity = {
+          id: input.id,
+          kind: cached?.entity.kind ?? "object",
+          title: input.title ?? cached?.entity.title ?? "",
+          icon: input.icon ?? cached?.entity.icon ?? "📄",
+          color: input.color !== undefined ? input.color : (cached?.entity.color ?? null),
+          docJson: input.docJson ?? cached?.entity.docJson ?? { type: "doc", content: [] },
+          createdAt: cached?.entity.createdAt ?? now,
+          updatedAt: now,
+          archived: cached?.entity.archived ?? false,
+        };
+        if (cached) {
+          void offlineCachePut(nsKey, { ...cached, entity: optimistic });
+        }
+        await enqueueOfflineWrite("updateEntity", input, optimistic.title || input.id);
+        return optimistic;
+      }
+      throw err;
+    }
   },
 
   listEntityRevisions(entityId: string, limit = 150): Promise<EntityRevision[]> {
@@ -457,20 +618,66 @@ export const api = {
     });
   },
 
-  recordFact(input: RecordFactInput): Promise<Fact> {
+  async recordFact(input: RecordFactInput): Promise<Fact> {
     if (isTauriRuntime()) return invoke<Fact>("record_fact", { input });
-    return webFetch<Fact>("/api/v1/web/facts", {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
+    try {
+      return await webFetch<Fact>("/api/v1/web/facts", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    } catch (err) {
+      if (isOfflineNetworkError(err)) {
+        const now = new Date().toISOString();
+        await enqueueOfflineWrite("recordFact", input, `Fact (${input.predicateId.slice(0, 8)})`);
+        return {
+          id: `offline-${Date.now()}`,
+          subjectId: input.subjectId,
+          predicateId: input.predicateId,
+          valueNumber: input.valueNumber ?? null,
+          valueText: input.valueText ?? null,
+          valueBool: input.valueBool ?? null,
+          valueEntityId: input.valueEntityId ?? null,
+          observedAt: input.observedAt ?? now,
+          recordedAt: now,
+          note: input.note ?? null,
+          metaJson: input.metaJson ?? { offlineQueued: true },
+          retractedAt: null,
+          supersedesFactId: input.supersedesFactId ?? null,
+        };
+      }
+      throw err;
+    }
   },
 
-  updateFact(input: UpdateFactInput): Promise<Fact> {
+  async updateFact(input: UpdateFactInput): Promise<Fact> {
     if (isTauriRuntime()) return invoke<Fact>("update_fact", { input });
-    return webFetch<Fact>(`/api/v1/web/facts/${encodeURIComponent(input.factId)}`, {
-      method: "PUT",
-      body: JSON.stringify(input),
-    });
+    try {
+      return await webFetch<Fact>(`/api/v1/web/facts/${encodeURIComponent(input.factId)}`, {
+        method: "PUT",
+        body: JSON.stringify(input),
+      });
+    } catch (err) {
+      if (isOfflineNetworkError(err)) {
+        const now = new Date().toISOString();
+        await enqueueOfflineWrite("updateFact", input, `Fact-Update (${input.factId.slice(0, 8)})`);
+        return {
+          id: input.factId,
+          subjectId: "",
+          predicateId: "",
+          valueNumber: input.valueNumber ?? null,
+          valueText: input.valueText ?? null,
+          valueBool: input.valueBool ?? null,
+          valueEntityId: input.valueEntityId ?? null,
+          observedAt: input.observedAt ?? now,
+          recordedAt: now,
+          note: input.note ?? null,
+          metaJson: { offlineQueued: true },
+          retractedAt: null,
+          supersedesFactId: null,
+        };
+      }
+      throw err;
+    }
   },
 
   updateFactNote(factId: string, note: string | null): Promise<Fact> {
@@ -998,6 +1205,90 @@ export const api = {
       });
     }
     return invoke<AssistantChatResponse>("chat_with_assistant", { req });
+  },
+
+  getRemoteStatus(): Promise<RemoteStatusResponse> {
+    if (isTauriRuntime()) {
+      return Promise.reject(
+        new Error(
+          tx(
+            "Remote-SSH & Wake-on-LAN werden über den Seshat-Server (Web-UI/PWA) ausgeführt.",
+            "Remote SSH & Wake-on-LAN run via the Seshat server (Web UI / PWA).",
+          ),
+        ),
+      );
+    }
+    return webFetch<RemoteStatusResponse>("/api/v1/web/remote/status");
+  },
+
+  updateRemoteSettings(payload: UpdateRemoteSettingsPayload): Promise<RemoteStatusResponse> {
+    if (isTauriRuntime()) {
+      return Promise.reject(
+        new Error(
+          tx(
+            "Remote-Einstellungen werden über den Seshat-Server (Web-UI/PWA) gespeichert.",
+            "Remote settings are saved via the Seshat server (Web UI / PWA).",
+          ),
+        ),
+      );
+    }
+    return webFetch<RemoteStatusResponse>("/api/v1/web/remote/settings", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  wakeRemoteHost(): Promise<RemoteWakeResponse> {
+    if (isTauriRuntime()) {
+      return Promise.reject(
+        new Error(
+          tx(
+            "Wake-on-LAN wird über den Seshat-Server (Web-UI/PWA) gesendet.",
+            "Wake-on-LAN is sent via the Seshat server (Web UI / PWA).",
+          ),
+        ),
+      );
+    }
+    return webFetch<RemoteWakeResponse>("/api/v1/web/remote/wake", { method: "POST" });
+  },
+
+  ensureRemoteSession(session: string, command?: string): Promise<{ session: string }> {
+    return webFetch<{ session: string }>("/api/v1/web/remote/sessions/ensure", {
+      method: "POST",
+      body: JSON.stringify({ session, command }),
+    });
+  },
+
+  getRemotePane(session: string, lines = 180): Promise<RemotePaneResponse> {
+    const qs = new URLSearchParams({ session, lines: String(lines) });
+    return webFetch<RemotePaneResponse>(`/api/v1/web/remote/pane?${qs.toString()}`);
+  },
+
+  sendRemoteCommand(payload: {
+    session: string;
+    text: string;
+    pressEnter?: boolean;
+    waitMs?: number;
+    lines?: number;
+  }): Promise<RemoteSendResponse> {
+    return webFetch<RemoteSendResponse>("/api/v1/web/remote/send", {
+      method: "POST",
+      body: JSON.stringify({
+        session: payload.session,
+        text: payload.text,
+        pressEnter: payload.pressEnter ?? true,
+        waitMs: payload.waitMs ?? 700,
+        lines: payload.lines ?? 180,
+      }),
+    });
+  },
+
+  getRemoteTerminalWsUrl(session: string): string {
+    const token = getWebToken().trim();
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const qs = new URLSearchParams({ session });
+    if (token) qs.set("token", token);
+    return `${proto}//${window.location.host}/api/v1/web/remote/terminal/ws?${qs.toString()}`;
   },
 
   getServerSettings(): Promise<PublicServerSettings> {

@@ -6,6 +6,161 @@ export interface JournalTaskMention {
   icon: string | null;
 }
 
+export interface TaskRecurrenceRule {
+  unit: "days" | "weeks" | "months" | "years";
+  interval: number;
+  token: string;
+  labelDe: string;
+  labelEn: string;
+}
+
+export const TASK_RECURRENCE_PRESETS: TaskRecurrenceRule[] = [
+  { unit: "days", interval: 1, token: "↻ täglich", labelDe: "Täglich", labelEn: "Daily" },
+  { unit: "weeks", interval: 1, token: "↻ wöchentlich", labelDe: "Wöchentlich", labelEn: "Weekly" },
+  { unit: "days", interval: 14, token: "↻ alle 14 Tage", labelDe: "Alle 14 Tage", labelEn: "Every 14 days" },
+  { unit: "months", interval: 1, token: "↻ monatlich", labelDe: "Monatlich", labelEn: "Monthly" },
+  { unit: "years", interval: 1, token: "↻ jährlich", labelDe: "Jährlich", labelEn: "Yearly" },
+];
+
+const RECURRENCE_REGEX =
+  /(?:↻|🔁)\s*(?:(täglich|daily)|(wöchentlich|woechentlich|weekly)|(monatlich|monthly)|(jährlich|jaehrlich|yearly)|(?:alle|every)\s+(\d{1,3})\s*(tage?n?|days?|wochen?|weeks?|monate?n?|months?|jahre?n?|years?))/i;
+
+export function parseTaskRecurrence(text: string): TaskRecurrenceRule | null {
+  const m = RECURRENCE_REGEX.exec(text);
+  if (!m) return null;
+  if (m[1]) return TASK_RECURRENCE_PRESETS[0];
+  if (m[2]) return TASK_RECURRENCE_PRESETS[1];
+  if (m[3]) return TASK_RECURRENCE_PRESETS[3];
+  if (m[4]) return TASK_RECURRENCE_PRESETS[4];
+  const n = Math.max(1, Math.min(365, Number.parseInt(m[5] ?? "1", 10) || 1));
+  const uRaw = (m[6] ?? "").toLowerCase();
+  if (uRaw.startsWith("t") || uRaw.startsWith("d")) {
+    return {
+      unit: "days",
+      interval: n,
+      token: n === 1 ? "↻ täglich" : `↻ alle ${n} Tage`,
+      labelDe: n === 1 ? "Täglich" : `Alle ${n} Tage`,
+      labelEn: n === 1 ? "Daily" : `Every ${n} days`,
+    };
+  }
+  if (uRaw.startsWith("w")) {
+    return {
+      unit: "weeks",
+      interval: n,
+      token: n === 1 ? "↻ wöchentlich" : `↻ alle ${n} Wochen`,
+      labelDe: n === 1 ? "Wöchentlich" : `Alle ${n} Wochen`,
+      labelEn: n === 1 ? "Weekly" : `Every ${n} weeks`,
+    };
+  }
+  if (uRaw.startsWith("m")) {
+    return {
+      unit: "months",
+      interval: n,
+      token: n === 1 ? "↻ monatlich" : `↻ alle ${n} Monate`,
+      labelDe: n === 1 ? "Monatlich" : `Alle ${n} Monate`,
+      labelEn: n === 1 ? "Monthly" : `Every ${n} months`,
+    };
+  }
+  return {
+    unit: "years",
+    interval: n,
+    token: n === 1 ? "↻ jährlich" : `↻ alle ${n} Jahre`,
+    labelDe: n === 1 ? "Jährlich" : `Alle ${n} Jahre`,
+    labelEn: n === 1 ? "Yearly" : `Every ${n} years`,
+  };
+}
+
+export function computeNextRecurrenceDayKey(fromDayKey: string, rule: TaskRecurrenceRule): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fromDayKey);
+  if (!m) return fromDayKey;
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  let target: Date;
+  if (rule.unit === "days") {
+    target = new Date(year, monthIdx, day + rule.interval);
+  } else if (rule.unit === "weeks") {
+    target = new Date(year, monthIdx, day + rule.interval * 7);
+  } else if (rule.unit === "months") {
+    const rawMonth = monthIdx + rule.interval;
+    const tYear = year + Math.floor(rawMonth / 12);
+    const tMonth = ((rawMonth % 12) + 12) % 12;
+    const maxDay = new Date(tYear, tMonth + 1, 0).getDate();
+    target = new Date(tYear, tMonth, Math.min(day, maxDay));
+  } else {
+    const tYear = year + rule.interval;
+    const maxDay = new Date(tYear, monthIdx + 1, 0).getDate();
+    target = new Date(tYear, monthIdx, Math.min(day, maxDay));
+  }
+  const y = String(target.getFullYear()).padStart(4, "0");
+  const mo = String(target.getMonth() + 1).padStart(2, "0");
+  const da = String(target.getDate()).padStart(2, "0");
+  return `${y}-${mo}-${da}`;
+}
+
+export function stripTaskRecurrenceMarker(text: string): string {
+  return text.replace(RECURRENCE_REGEX, "").replace(/\s{2,}/g, " ").trim();
+}
+
+export function setTaskItemRecurrenceInDoc(
+  docJson: Record<string, unknown>,
+  path: number[],
+  token: string | null,
+): Record<string, unknown> {
+  const cloned = deepClone(docJson);
+  const target = getNodeAtPath(cloned, path);
+  if (!target || target.type !== "taskItem" || !Array.isArray(target.content)) {
+    return cloned;
+  }
+  const para = target.content.find((n) => isRecord(n) && n.type === "paragraph") as
+    | Record<string, unknown>
+    | undefined;
+  if (!para) return cloned;
+  const inline = Array.isArray(para.content) ? [...para.content] : [];
+  for (let i = inline.length - 1; i >= 0; i -= 1) {
+    const node = inline[i];
+    if (isRecord(node) && node.type === "text" && typeof node.text === "string") {
+      const cleaned = node.text.replace(RECURRENCE_REGEX, "").replace(/\s{2,}/g, " ");
+      if (cleaned.trim() === "" && node.text !== cleaned) {
+        inline.splice(i, 1);
+      } else {
+        node.text = cleaned.trimEnd();
+      }
+    }
+  }
+  if (token) {
+    inline.push({ type: "text", text: ` ${token}` });
+  }
+  para.content = inline;
+  return ensureNonEmptyDoc(cloned);
+}
+
+export function hasEquivalentTaskTextInDoc(
+  docJson: Record<string, unknown>,
+  expectedText: string,
+): boolean {
+  const norm = expectedText.trim().toLowerCase();
+  if (!norm) return false;
+  let found = false;
+  const walk = (node: Record<string, unknown>) => {
+    if (found) return;
+    if (node.type === "taskItem") {
+      const txt = getHeadingPlainText(node).trim().toLowerCase();
+      if (txt === norm) {
+        found = true;
+        return;
+      }
+    }
+    if (Array.isArray(node.content)) {
+      for (const c of node.content) {
+        if (isRecord(c)) walk(c);
+      }
+    }
+  };
+  walk(docJson);
+  return found;
+}
+
 export interface OpenJournalTask {
   /** Stable key for UI selection (entityId + structural path) */
   uid: string;
@@ -22,6 +177,8 @@ export interface OpenJournalTask {
   mentions: JournalTaskMention[];
   /** True when the task carries the `!` priority marker (`! Task` or `Task !`) */
   isPriority: boolean;
+  /** Parsed recurrence rule (`↻ täglich`, `↻ wöchentlich`, `↻ monatlich`, etc.) */
+  recurrence: TaskRecurrenceRule | null;
   /** Deep-cloned TipTap taskItem JSON node (preserves formatting, links, mentions, sub-lists) */
   nodeJson: Record<string, unknown>;
 }
@@ -226,6 +383,7 @@ export function extractOpenJournalTasks(
                 subItemCount,
                 mentions,
                 isPriority: hasTaskPriorityMarker(text),
+                recurrence: parseTaskRecurrence(text),
                 nodeJson: deepClone(child),
               });
             }

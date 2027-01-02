@@ -430,6 +430,10 @@ body {
   cursor: pointer;
 }
 
+.check-row[hidden] {
+  display: none;
+}
+
 .check-row input[type="checkbox"] {
   accent-color: var(--primary);
 }

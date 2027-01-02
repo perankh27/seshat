@@ -180,6 +180,45 @@ pub struct StoredServerSettings {
     pub imap: StoredImapSettings,
     #[serde(default)]
     pub weather: StoredWeatherSettings,
+    #[serde(default)]
+    pub remote: StoredRemoteSettings,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredRemoteSettings {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub ssh_port: Option<u16>,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub mac_address: String,
+    #[serde(default)]
+    pub broadcast_ip: String,
+    #[serde(default)]
+    pub wol_port: Option<u16>,
+    #[serde(default)]
+    pub ssh_key_path: String,
+    #[serde(default)]
+    pub default_session: String,
+    #[serde(default)]
+    pub default_command: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateRemoteSettingsInput {
+    pub host: Option<String>,
+    pub ssh_port: Option<u16>,
+    pub username: Option<String>,
+    pub mac_address: Option<String>,
+    pub broadcast_ip: Option<String>,
+    pub wol_port: Option<u16>,
+    pub ssh_key_path: Option<String>,
+    pub default_session: Option<String>,
+    pub default_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -288,6 +327,7 @@ pub struct UpdateServerSettingsInput {
     pub transcription: Option<UpdateTranscriptionSettingsInput>,
     pub imap: Option<UpdateImapSettingsInput>,
     pub weather: Option<UpdateWeatherSettingsInput>,
+    pub remote: Option<UpdateRemoteSettingsInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -654,6 +694,36 @@ pub fn apply_update(current: &mut StoredServerSettings, input: UpdateServerSetti
         }
         if let Some(er) = w.enable_radvor {
             current.weather.enable_radvor = Some(er);
+        }
+    }
+
+    if let Some(r) = input.remote {
+        if let Some(h) = r.host {
+            current.remote.host = h.trim().to_string();
+        }
+        if let Some(p) = r.ssh_port {
+            current.remote.ssh_port = Some(if p == 0 { 22 } else { p });
+        }
+        if let Some(u) = r.username {
+            current.remote.username = u.trim().to_string();
+        }
+        if let Some(m) = r.mac_address {
+            current.remote.mac_address = m.trim().to_string();
+        }
+        if let Some(b) = r.broadcast_ip {
+            current.remote.broadcast_ip = b.trim().to_string();
+        }
+        if let Some(wp) = r.wol_port {
+            current.remote.wol_port = Some(if wp == 0 { 9 } else { wp });
+        }
+        if let Some(k) = r.ssh_key_path {
+            current.remote.ssh_key_path = k.trim().to_string();
+        }
+        if let Some(s) = r.default_session {
+            current.remote.default_session = s.trim().to_string();
+        }
+        if let Some(c) = r.default_command {
+            current.remote.default_command = c.trim().to_string();
         }
     }
 }
