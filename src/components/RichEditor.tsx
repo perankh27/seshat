@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
+import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -127,6 +128,7 @@ import {
   getActiveBlockFormat,
   getMeasuredUnits,
   insertParagraphAfterUnit,
+  matchCopiedBlocksForPaste,
   moveCurrentBlock,
   moveFlatUnit,
   moveFlatUnits,
@@ -871,9 +873,44 @@ export function RichEditor({
             return true;
           }
 
+          // Restore exact rich TipTap block structure (paragraphs, <br> hard breaks, lists,
+          // checkboxes, headings, callouts, mentions, images) when pasting blocks copied/cut
+          // via Seshat's block selection — even across different objects!
+          const rawPlain = event.clipboardData?.getData("text/plain") ?? "";
+          const richBlocks = rawPlain ? matchCopiedBlocksForPaste(rawPlain) : null;
+          if (richBlocks && richBlocks.length > 0) {
+            try {
+              const pmNodes: PMNode[] = [];
+              for (const raw of richBlocks) {
+                pmNodes.push(view.state.schema.nodeFromJSON(raw));
+              }
+              if (pmNodes.length > 0) {
+                event.preventDefault();
+                const { state } = view;
+                const { $from, empty } = state.selection;
+                const frag = Fragment.from(pmNodes);
+                let tr = state.tr;
+                if (
+                  empty &&
+                  $from.depth === 1 &&
+                  $from.parent.type.name === "paragraph" &&
+                  $from.parent.content.size === 0
+                ) {
+                  tr = tr.replaceWith($from.before(1), $from.after(1), frag);
+                } else {
+                  tr = tr.replaceSelection(new Slice(frag, 0, 0));
+                }
+                view.dispatch(tr.scrollIntoView());
+                return true;
+              }
+            } catch {
+              // Fall through to default HTML / plain-text paste handling
+            }
+          }
+
           // Convert pasted Seshat object links (https://.../?entity=<id>, seshat://entity/<id>, or [[Title]])
           // directly into live clickable @-mention chips!
-          const plain = (event.clipboardData?.getData("text/plain") ?? "").trim();
+          const plain = rawPlain.trim();
           if (plain && !plain.includes("\n") && !plain.includes("\r")) {
             let targetEntity: EntityListItem | undefined;
             const seshatUriMatch = /^seshat:\/\/entity\/([A-Za-z0-9_-]{4,64})$/i.exec(plain);

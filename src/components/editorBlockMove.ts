@@ -1,5 +1,5 @@
 import { Extension, type Editor } from "@tiptap/react";
-import { Fragment, type Attrs, type Node as PMNode, type NodeType } from "@tiptap/pm/model";
+import { DOMSerializer, Fragment, type Attrs, type Node as PMNode, type NodeType } from "@tiptap/pm/model";
 import { NodeSelection, Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 
@@ -684,6 +684,73 @@ export function hasCopiedBlocks(): boolean {
   return Boolean(copiedBlocksBuffer && copiedBlocksBuffer.jsonNodes.length > 0);
 }
 
+/**
+ * Returns the buffered rich TipTap block JSON nodes when a native paste event's
+ * plain text matches the last Seshat block Copy/Cut (even across different objects).
+ */
+export function matchCopiedBlocksForPaste(
+  rawPlainText: string,
+): Record<string, unknown>[] | null {
+  if (!copiedBlocksBuffer || copiedBlocksBuffer.jsonNodes.length === 0) return null;
+  const normalizedIncoming = rawPlainText.replace(/\r\n?/g, "\n");
+  const normalizedBuffered = copiedBlocksBuffer.plainText.replace(/\r\n?/g, "\n");
+  if (
+    normalizedIncoming === normalizedBuffered ||
+    (normalizedBuffered.trim().length > 0 &&
+      normalizedIncoming.trim() === normalizedBuffered.trim())
+  ) {
+    return copiedBlocksBuffer.jsonNodes;
+  }
+  return null;
+}
+
+function serializeNodePlainText(node: PMNode): string {
+  if (node.type.name === "seshatImage") {
+    return String(node.attrs.caption || node.attrs.filename || "");
+  }
+  if (node.type.name === "seshatEmbed") {
+    return String(node.attrs.title || "");
+  }
+  if (node.type.name === "seshatMermaid") {
+    return String(node.attrs.code || "");
+  }
+  if (node.type.name === "seshatMathBlock") {
+    return String(node.attrs.latex || "");
+  }
+  return node.textBetween(0, node.content.size, "\n", (leaf) => {
+    if (leaf.type.name === "hardBreak") return "\n";
+    if (leaf.type.name === "seshatMention") {
+      const lbl = String(leaf.attrs.label || "").trim();
+      return lbl ? `@${lbl}` : "";
+    }
+    if (leaf.type.name === "seshatMathInline") {
+      return String(leaf.attrs.latex || "");
+    }
+    return "";
+  });
+}
+
+function serializeJsonNodesToHtml(
+  editor: Editor,
+  jsonNodes: Record<string, unknown>[],
+): string | null {
+  if (typeof document === "undefined" || jsonNodes.length === 0) return null;
+  try {
+    const schema = editor.state.schema;
+    const pmNodes: PMNode[] = [];
+    for (const raw of jsonNodes) {
+      pmNodes.push(schema.nodeFromJSON(raw));
+    }
+    const serializer = DOMSerializer.fromSchema(schema);
+    const domFrag = serializer.serializeFragment(Fragment.from(pmNodes));
+    const wrapper = document.createElement("div");
+    wrapper.appendChild(domFrag);
+    return wrapper.innerHTML;
+  } catch {
+    return null;
+  }
+}
+
 export async function copyFlatUnitText(editor: Editor, unitIdx: number): Promise<boolean> {
   return copyFlatUnitsText(editor, [unitIdx]);
 }
@@ -699,23 +766,38 @@ export async function copyFlatUnitsText(editor: Editor, unitIndices: number[]): 
   for (const idx of sorted) {
     const u = units[idx];
     const node = unitNode(u);
-    let text = node.textContent;
-    if (!text && node.type.name === "seshatImage") {
-      text = String(node.attrs.caption || node.attrs.filename || "");
-    } else if (!text && node.type.name === "seshatEmbed") {
-      text = String(node.attrs.title || "");
-    } else if (!text && node.type.name === "seshatMermaid") {
-      text = String(node.attrs.code || "");
-    }
-    lines.push(text);
+    lines.push(serializeNodePlainText(node));
   }
   const text = lines.join("\n");
+  const jsonNodes = extractFlatUnitsJson(editor, sorted);
 
-  // Save rich TipTap block JSON so "Block einfügen" restores headings, checkboxes, callouts, mermaid, etc.
+  // Save rich TipTap block JSON so both Ctrl+V/Paste and "Block einfügen" restore
+  // exact paragraphs, line breaks (<br>), headings, checkboxes, callouts, mentions, etc.
   copiedBlocksBuffer = {
-    jsonNodes: extractFlatUnitsJson(editor, sorted),
+    jsonNodes,
     plainText: text,
   };
+
+  // Prefer writing both text/html and text/plain so even pasting into another tab,
+  // window, or external rich-text app preserves every line break and block structure.
+  const html = serializeJsonNodesToHtml(editor, jsonNodes);
+  if (
+    html &&
+    typeof navigator !== "undefined" &&
+    typeof ClipboardItem !== "undefined" &&
+    navigator.clipboard?.write
+  ) {
+    try {
+      const item = new ClipboardItem({
+        "text/plain": new Blob([text], { type: "text/plain" }),
+        "text/html": new Blob([html], { type: "text/html" }),
+      });
+      await navigator.clipboard.write([item]);
+      return true;
+    } catch {
+      // Fallback to writeText below
+    }
+  }
 
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
