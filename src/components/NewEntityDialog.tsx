@@ -27,6 +27,7 @@ import { EmojiPicker } from "./EmojiPicker";
 import { EntityPicker } from "./EntityPicker";
 import { ModalDialog } from "./ModalDialog";
 import { RatingStarsInput } from "./RatingStarsInput";
+import { SelectValueInput } from "./SelectValueInput";
 import { extractDocPlainText, hasMeaningfulNoteContent } from "./ReadOnlyDocView";
 import { SearchableSelect } from "./SearchableSelect";
 
@@ -1106,6 +1107,13 @@ export function NewEntityDialog({
                                 : undefined
                             }
                             ariaLabel={tx(`${p.title} auswählen`, `Select ${p.title}`)}
+                          />
+                        ) : p.valueType === "select" || p.valueType === "multi_select" ? (
+                          <SelectValueInput
+                            compact
+                            predicate={p}
+                            value={val}
+                            onChange={(next) => setDraftValue(p.id, next)}
                           />
                         ) : p.valueType === "rating" ? (
                           <RatingStarsInput

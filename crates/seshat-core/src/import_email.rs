@@ -625,6 +625,7 @@ fn find_or_create_pred(
         cardinality: None,
         show_as_tab: None,
         hide_when_empty: None,
+        options: None,
     })
 }
 
@@ -1105,6 +1106,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+        options: None,
             })
             .unwrap();
         let contact = db

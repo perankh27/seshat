@@ -1252,6 +1252,7 @@ fn ensure_predicate(
         cardinality: None,
         show_as_tab: None,
         hide_when_empty: None,
+        options: None,
     })
 }
 

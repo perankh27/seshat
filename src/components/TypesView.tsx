@@ -16,11 +16,13 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { loadCachedSavedViews, subscribeSavedViews } from "../utils/savedViews";
 import type {
   CreatePredicateInput,
   EntityListItem,
   EntityRefBadge,
   PredicateDef,
+  SavedTypeView,
   UpdatePredicateInput,
 } from "../types";
 import {
@@ -42,6 +44,7 @@ interface TypesViewProps {
   entities: EntityListItem[];
   predicates: PredicateDef[];
   highlightedTypeId?: string | null;
+  activeSavedViewId?: string | null;
   onClearHighlightedType?: () => void;
   onCreateType: () => void;
   onUpdateType: (id: string, patch: { title: string; icon: string; color?: string }) => Promise<void>;
@@ -84,6 +87,7 @@ export function TypesView({
   entities,
   predicates,
   highlightedTypeId,
+  activeSavedViewId = null,
   onClearHighlightedType,
   onCreateType,
   onUpdateType,
@@ -100,6 +104,12 @@ export function TypesView({
 }: TypesViewProps) {
   const { tx } = useI18n();
   const [editingType, setEditingType] = useState<EntityRefBadge | null>(null);
+  const [savedViews, setSavedViews] = useState<SavedTypeView[]>(loadCachedSavedViews);
+  useEffect(() => subscribeSavedViews(setSavedViews), []);
+  const activeSavedView = useMemo(
+    () => (activeSavedViewId ? savedViews.find((v) => v.id === activeSavedViewId) ?? null : null),
+    [savedViews, activeSavedViewId],
+  );
   const [titleDraft, setTitleDraft] = useState("");
   const [iconDraft, setIconDraft] = useState("🏷️");
   const [colorDraft, setColorDraft] = useState("#2563eb");
@@ -893,6 +903,7 @@ export function TypesView({
 
         <TypeDatabasePanel
           activeType={activeListType}
+          activeSavedView={activeSavedView}
           refreshKey={dbRefreshKey}
           selectedIds={selectedIds}
           onChangeSelectedIds={setSelectedIds}

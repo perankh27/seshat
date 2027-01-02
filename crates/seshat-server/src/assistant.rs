@@ -2234,6 +2234,8 @@ pub fn execute_db_tool(
                 | ValueType::Url
                 | ValueType::Email
                 | ValueType::Phone
+                | ValueType::Select
+                | ValueType::MultiSelect
                 | ValueType::Text => {
                     let trimmed = raw_val.trim().to_string();
                     value_text = Some(trimmed.clone());

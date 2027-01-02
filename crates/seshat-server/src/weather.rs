@@ -2383,6 +2383,7 @@ fn ensure_weather_predicates(
                 cardinality: None,
                 show_as_tab: Some(false),
                 hide_when_empty: None,
+                options: None,
             })
             .map_err(|e| e.to_string())?;
         Ok(created.id)

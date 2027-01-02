@@ -38,6 +38,7 @@ import { formatRatingStars, htmlInputTypeForValueType } from "../utils/valueType
 import { EmbedObjectCard } from "./EmbedObjectCard";
 import { MathFormula } from "./MathFormula";
 import { MermaidDiagram } from "./MermaidDiagram";
+import { QueryBlockNodeView } from "./QueryBlockNodeView";
 
 // In-memory cache for Tauri base64 data URLs so inline images don't flicker on re-render
 const imageSrcCache = new Map<string, string>();
@@ -2149,5 +2150,53 @@ export const SeshatMathInlineNode = Node.create({
 
   addNodeView() {
     return ReactNodeViewRenderer(MathInlineNodeView);
+  },
+});
+
+export interface SeshatQueryBlockOptions {
+  onSelectEntity?: (entityId: string) => void;
+}
+
+export const SeshatQueryBlockNode = Node.create<SeshatQueryBlockOptions>({
+  name: "seshatQueryBlock",
+  group: "block",
+  atom: true,
+  draggable: true,
+  selectable: true,
+
+  addOptions() {
+    return {
+      onSelectEntity: undefined,
+    };
+  },
+
+  addAttributes() {
+    return {
+      typeId: { default: "" },
+      title: { default: "" },
+      filterPredId: { default: "" },
+      filterOp: { default: "contains" },
+      filterValue: { default: "" },
+      sortCol: { default: "updated" },
+      sortDir: { default: "desc" },
+      limit: { default: 15 },
+      showSummary: { default: true },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: 'div[data-type="seshat-query-block"]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      "div",
+      mergeAttributes(HTMLAttributes, { "data-type": "seshat-query-block" }),
+      HTMLAttributes.title || "Query",
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(QueryBlockNodeView);
   },
 });

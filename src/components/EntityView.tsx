@@ -3701,6 +3701,7 @@ export function EntityView({
         subjectId={entity.id}
         subjectTitle={entity.title}
         summary={activeSummary}
+        allSummaries={properties}
         allEntities={allEntities}
         allTypes={allTypes}
         onClose={() => setActivePredId(null)}

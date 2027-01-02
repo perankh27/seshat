@@ -14,9 +14,9 @@ use crate::models::{
     Entity, EntityConflict,
     EntityConflictBranch, EntityDetail, EntityKind, EntityListItem, EntityRefBadge,
     EntityRevision, Fact, PredicateDef, PropertySummary, QuickCapturePreview, RecordFactInput,
-    SearchHit, SearchHitKind, SeriesPoint, TemporalMode, TimelineEntry, TimelineFilter,
-    TypeDatabaseRow, TypeDatabaseView, TypeTablePropertyValue, UpdateEntityInput, UpdateFactInput,
-    UpdatePredicateInput, ValueType, WorkspaceOverview,
+    SearchHit, SearchHitKind, SelectOption, SeriesPoint, TemporalMode, TimelineEntry,
+    TimelineFilter, TypeDatabaseRow, TypeDatabaseView, TypeTablePropertyValue, UpdateEntityInput,
+    UpdateFactInput, UpdatePredicateInput, ValueType, WorkspaceOverview,
 };
 use crate::parser::parse_quick_capture;
 use crate::sync::{AckedOp, SyncConfig, SyncOp, SyncOpPayload, SyncStatus};
@@ -32,6 +32,43 @@ pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 /// Using a fixed UUID ensures multi-device sync never creates duplicate slug collisions.
 pub const SENSITIVE_DATA_PREDICATE_ID: &str = "00000000-0000-4000-8000-000000000053";
 pub const SENSITIVE_DATA_PREDICATE_SLUG: &str = "sensible-daten";
+
+fn normalize_select_options(raw: Vec<SelectOption>) -> Vec<SelectOption> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for opt in raw {
+        let label = opt.label.trim().to_string();
+        if label.is_empty() {
+            continue;
+        }
+        let key = label.to_lowercase();
+        if seen.insert(key) {
+            let color = opt
+                .color
+                .map(|c| c.trim().to_string())
+                .filter(|c| !c.is_empty());
+            out.push(SelectOption { label, color });
+        }
+    }
+    out
+}
+
+fn parse_select_options_json(raw: Option<&str>) -> Vec<SelectOption> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<SelectOption>>(s)
+        .map(normalize_select_options)
+        .unwrap_or_default()
+}
+
+fn encode_select_options_json(opts: &[SelectOption]) -> Option<String> {
+    if opts.is_empty() {
+        None
+    } else {
+        serde_json::to_string(opts).ok()
+    }
+}
 
 /// Deterministic UUID for the built-in computed property "Alter" (`age(geburtsdatum)`).
 pub const AGE_PREDICATE_ID: &str = "00000000-0000-4000-8000-000000000054";
@@ -98,7 +135,8 @@ impl SeshatDb {
                 inverse_label TEXT,
                 cardinality TEXT,
                 show_as_tab INTEGER NOT NULL DEFAULT 0,
-                hide_when_empty INTEGER NOT NULL DEFAULT 0
+                hide_when_empty INTEGER NOT NULL DEFAULT 0,
+                options_json TEXT
             );
 
             CREATE TABLE IF NOT EXISTS predicate_default_types (
@@ -224,6 +262,12 @@ impl SeshatDb {
         if !cols.iter().any(|c| c == "hide_when_empty") {
             self.conn.execute(
                 "ALTER TABLE predicate_defs ADD COLUMN hide_when_empty INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !cols.iter().any(|c| c == "options_json") {
+            self.conn.execute(
+                "ALTER TABLE predicate_defs ADD COLUMN options_json TEXT",
                 [],
             )?;
         }
@@ -506,7 +550,7 @@ impl SeshatDb {
 
     pub fn list_archived_predicates(&self) -> Result<Vec<PredicateDef>> {
         let mut stmt = self.conn.prepare(
-            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab, p.hide_when_empty
+            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab, p.hide_when_empty, p.options_json
              FROM predicate_defs p
              JOIN entities e ON e.id = p.predicate_id
              WHERE e.archived = 1
@@ -514,6 +558,7 @@ impl SeshatDb {
         )?;
         let mut rows = stmt
             .query_map([], |r| {
+                let options_raw: Option<String> = r.get(15)?;
                 Ok(PredicateDef {
                     id: r.get(0)?,
                     title: r.get(1)?,
@@ -532,6 +577,7 @@ impl SeshatDb {
                     cardinality: r.get(12)?,
                     show_as_tab: r.get::<_, i64>(13).unwrap_or(0) != 0,
                     hide_when_empty: r.get::<_, i64>(14).unwrap_or(0) != 0,
+                    options: parse_select_options_json(options_raw.as_deref()),
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -957,6 +1003,13 @@ impl SeshatDb {
                         && t.len() >= 16
                     {
                         t[11..16].to_string()
+                    } else if pred.value_type == ValueType::MultiSelect && t.starts_with('[') {
+                        serde_json::from_str::<Vec<String>>(t)
+                            .map(|items| items.join(", "))
+                            .unwrap_or_else(|_| t.to_string())
+                            .chars()
+                            .take(48)
+                            .collect()
                     } else {
                         t.chars().take(48).collect()
                     };
@@ -1045,7 +1098,7 @@ impl SeshatDb {
 
     pub fn list_predicates(&self) -> Result<Vec<PredicateDef>> {
         let mut stmt = self.conn.prepare(
-            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab, p.hide_when_empty
+            "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab, p.hide_when_empty, p.options_json
              FROM predicate_defs p
              JOIN entities e ON e.id = p.predicate_id
              WHERE e.archived = 0
@@ -1053,6 +1106,7 @@ impl SeshatDb {
         )?;
         let mut rows = stmt
             .query_map([], |r| {
+                let options_raw: Option<String> = r.get(15)?;
                 Ok(PredicateDef {
                     id: r.get(0)?,
                     title: r.get(1)?,
@@ -1071,6 +1125,7 @@ impl SeshatDb {
                     cardinality: r.get(12)?,
                     show_as_tab: r.get::<_, i64>(13).unwrap_or(0) != 0,
                     hide_when_empty: r.get::<_, i64>(14).unwrap_or(0) != 0,
+                    options: parse_select_options_json(options_raw.as_deref()),
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1737,10 +1792,12 @@ impl SeshatDb {
         let show_as_tab_int = if show_as_tab { 1i64 } else { 0i64 };
         let hide_when_empty = input.hide_when_empty.unwrap_or(false);
         let hide_when_empty_int = if hide_when_empty { 1i64 } else { 0i64 };
+        let options = normalize_select_options(input.options.unwrap_or_default());
+        let options_json = encode_select_options_json(&options);
 
         self.conn.execute(
-            "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula, inverse_label, cardinality, show_as_tab, hide_when_empty)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula, inverse_label, cardinality, show_as_tab, hide_when_empty, options_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 entity.id,
                 slug,
@@ -1753,7 +1810,8 @@ impl SeshatDb {
                 inverse_label,
                 cardinality,
                 show_as_tab_int,
-                hide_when_empty_int
+                hide_when_empty_int,
+                options_json
             ],
         )?;
         self.set_default_types_for_predicate(&entity.id, &default_for_type_ids)?;
@@ -1774,6 +1832,7 @@ impl SeshatDb {
             cardinality,
             show_as_tab: Some(show_as_tab),
             hide_when_empty: Some(hide_when_empty),
+            options: if options.is_empty() { None } else { Some(options) },
         })?;
 
         self.get_predicate(&entity.id)
@@ -1870,6 +1929,11 @@ impl SeshatDb {
         let show_as_tab_int = if show_as_tab { 1i64 } else { 0i64 };
         let hide_when_empty = input.hide_when_empty.unwrap_or(current_pred.hide_when_empty);
         let hide_when_empty_int = if hide_when_empty { 1i64 } else { 0i64 };
+        let options = match input.options {
+            Some(opts) => normalize_select_options(opts),
+            None => current_pred.options.clone(),
+        };
+        let options_json = encode_select_options_json(&options);
 
         let now = Utc::now().to_rfc3339();
         let archived_int = if archived { 1i64 } else { 0i64 };
@@ -1879,7 +1943,7 @@ impl SeshatDb {
             params![title, icon, color, now, archived_int, input.id],
         )?;
         self.conn.execute(
-            "UPDATE predicate_defs SET slug = ?1, value_type = ?2, temporal_mode = ?3, unit = ?4, default_for_type_id = ?5, target_type_id = ?6, formula = ?7, inverse_label = ?8, cardinality = ?9, show_as_tab = ?10, hide_when_empty = ?11 WHERE predicate_id = ?12",
+            "UPDATE predicate_defs SET slug = ?1, value_type = ?2, temporal_mode = ?3, unit = ?4, default_for_type_id = ?5, target_type_id = ?6, formula = ?7, inverse_label = ?8, cardinality = ?9, show_as_tab = ?10, hide_when_empty = ?11, options_json = ?12 WHERE predicate_id = ?13",
             params![
                 slug,
                 value_type.as_str(),
@@ -1892,6 +1956,7 @@ impl SeshatDb {
                 cardinality,
                 show_as_tab_int,
                 hide_when_empty_int,
+                options_json,
                 input.id
             ],
         )?;
@@ -1927,6 +1992,7 @@ impl SeshatDb {
             cardinality,
             show_as_tab: Some(show_as_tab),
             hide_when_empty: Some(hide_when_empty),
+            options: Some(options),
         })?;
 
         self.get_predicate(&input.id)
@@ -2148,12 +2214,13 @@ impl SeshatDb {
         let mut pred = self
             .conn
             .query_row(
-                "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab, p.hide_when_empty
+                "SELECT e.id, e.title, e.icon, e.color, p.slug, p.value_type, p.temporal_mode, p.unit, p.default_for_type_id, p.target_type_id, p.formula, p.inverse_label, p.cardinality, p.show_as_tab, p.hide_when_empty, p.options_json
                  FROM predicate_defs p
                  JOIN entities e ON e.id = p.predicate_id
                  WHERE p.predicate_id = ?1",
                 params![id],
                 |r| {
+                    let options_raw: Option<String> = r.get(15)?;
                     Ok(PredicateDef {
                         id: r.get(0)?,
                         title: r.get(1)?,
@@ -2172,6 +2239,7 @@ impl SeshatDb {
                         cardinality: r.get(12)?,
                         show_as_tab: r.get::<_, i64>(13).unwrap_or(0) != 0,
                         hide_when_empty: r.get::<_, i64>(14).unwrap_or(0) != 0,
+                        options: parse_select_options_json(options_raw.as_deref()),
                     })
                 },
             )
@@ -3377,6 +3445,7 @@ impl SeshatDb {
                 cardinality: p.cardinality,
                 show_as_tab: Some(p.show_as_tab),
                 hide_when_empty: Some(p.hide_when_empty),
+                options: if p.options.is_empty() { None } else { Some(p.options) },
             })?;
         }
 
@@ -3714,6 +3783,7 @@ impl SeshatDb {
                 cardinality,
                 show_as_tab,
                 hide_when_empty,
+                options,
             } => {
                 let effective_ids = normalize_id_list(
                     default_for_type_ids
@@ -3729,10 +3799,12 @@ impl SeshatDb {
                 let primary_target_id = effective_target_ids.first().cloned();
                 let show_as_tab_int = if show_as_tab.unwrap_or(false) { 1i64 } else { 0i64 };
                 let hide_when_empty_int = if hide_when_empty.unwrap_or(false) { 1i64 } else { 0i64 };
+                let normalized_opts = normalize_select_options(options.clone().unwrap_or_default());
+                let options_json = encode_select_options_json(&normalized_opts);
                 let effective_slug = self.resolve_remote_predicate_slug(predicate_id, slug)?;
                 self.conn.execute(
-                    "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula, inverse_label, cardinality, show_as_tab, hide_when_empty)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                    "INSERT INTO predicate_defs (predicate_id, slug, value_type, temporal_mode, unit, default_for_type_id, target_type_id, formula, inverse_label, cardinality, show_as_tab, hide_when_empty, options_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT(predicate_id) DO UPDATE SET
                         slug = excluded.slug,
                         value_type = excluded.value_type,
@@ -3744,7 +3816,8 @@ impl SeshatDb {
                         inverse_label = excluded.inverse_label,
                         cardinality = excluded.cardinality,
                         show_as_tab = excluded.show_as_tab,
-                        hide_when_empty = excluded.hide_when_empty",
+                        hide_when_empty = excluded.hide_when_empty,
+                        options_json = excluded.options_json",
                     params![
                         predicate_id,
                         effective_slug,
@@ -3757,7 +3830,8 @@ impl SeshatDb {
                         inverse_label,
                         cardinality,
                         show_as_tab_int,
-                        hide_when_empty_int
+                        hide_when_empty_int,
+                        options_json
                     ],
                 )?;
                 self.set_default_types_for_predicate(predicate_id, &effective_ids)?;
@@ -4651,6 +4725,7 @@ impl SeshatDb {
             cardinality: None,
             show_as_tab: Some(false),
             hide_when_empty: None,
+            options: None,
         })?;
 
         self.get_predicate(&id)
@@ -4756,6 +4831,7 @@ impl SeshatDb {
             cardinality: None,
             show_as_tab: Some(false),
             hide_when_empty: None,
+            options: None,
         })?;
 
         self.get_predicate(&id)
@@ -4792,6 +4868,7 @@ impl SeshatDb {
             cardinality: None,
             show_as_tab: None,
             hide_when_empty: None,
+            options: None,
             archived: None,
         })?;
         Ok(())
@@ -5817,6 +5894,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
         assert_eq!(temp.slug, "koerpertemperatur");
@@ -5930,6 +6008,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
                 archived: None,
             })
             .unwrap();
@@ -6151,6 +6230,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
         assert_eq!(seller_pred.target_type_ids.len(), 2);
@@ -6207,6 +6287,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
 
@@ -6297,6 +6378,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
         assert_eq!(website.default_for_type_ids.len(), 2);
@@ -6743,6 +6825,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
         let p_price = db
@@ -6763,6 +6846,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
         let obj = db
@@ -6923,6 +7007,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
 
@@ -6951,6 +7036,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
 
@@ -6973,6 +7059,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .is_err());
 
@@ -7121,6 +7208,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
         let p_jahr = dev_a
@@ -7141,6 +7229,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
         let p_monat = dev_a
@@ -7161,6 +7250,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
         let p_birthday = dev_a
@@ -7181,6 +7271,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
 
@@ -7446,6 +7537,7 @@ mod tests {
                 cardinality: Some("one".into()),
                 show_as_tab: Some(true),
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
 
@@ -7472,6 +7564,7 @@ mod tests {
                 cardinality: Some("many".into()),
                 show_as_tab: Some(true),
                 hide_when_empty: None,
+            options: None,
                 archived: None,
             })
             .unwrap();
@@ -7531,6 +7624,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: Some(true),
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
         assert!(obs_pred.show_as_tab);
@@ -7553,6 +7647,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: Some(true),
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
 
@@ -7695,6 +7790,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
         let ent_a = dev_a
@@ -7740,6 +7836,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
         let ent_b = dev_b
@@ -7849,6 +7946,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
         let kauf_pred = db
@@ -7869,6 +7967,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
         let jahr_pred = db
@@ -7889,6 +7988,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: None,
+            options: None,
             })
             .unwrap();
 
@@ -8000,6 +8100,7 @@ mod tests {
             cardinality: None,
             show_as_tab: None,
             hide_when_empty: None,
+            options: None,
         })
         .unwrap();
 
@@ -8053,6 +8154,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: Some(true),
+                options: None,
             })
             .unwrap();
         assert!(pred.hide_when_empty);
@@ -8081,6 +8183,7 @@ mod tests {
                 cardinality: None,
                 show_as_tab: None,
                 hide_when_empty: Some(false),
+                options: None,
             })
             .unwrap();
         assert!(!updated.hide_when_empty);
@@ -8088,5 +8191,82 @@ mod tests {
         let ops2 = dev_a.pending_sync_ops(100).unwrap();
         dev_b.apply_remote_ops(&ops2).unwrap();
         assert!(!dev_b.get_predicate(&pred.id).unwrap().hide_when_empty);
+    }
+
+    #[test]
+    fn predicate_select_options_persist_update_and_sync() {
+        let dev_a = SeshatDb::open_in_memory().unwrap();
+        let dev_b = SeshatDb::open_in_memory().unwrap();
+
+        let pred = dev_a
+            .create_predicate(CreatePredicateInput {
+                title: "Status".into(),
+                slug: None,
+                icon: Some("🏷️".into()),
+                color: None,
+                value_type: ValueType::Select,
+                temporal_mode: TemporalMode::Snapshot,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
+                hide_when_empty: None,
+                options: Some(vec![
+                    SelectOption { label: "Offen".into(), color: Some("#3b82f6".into()) },
+                    SelectOption { label: "Erledigt".into(), color: Some("#10b981".into()) },
+                ]),
+            })
+            .unwrap();
+        assert_eq!(pred.value_type, ValueType::Select);
+        assert_eq!(pred.options.len(), 2);
+        assert_eq!(pred.options[0].label, "Offen");
+
+        let ops = dev_a.pending_sync_ops(100).unwrap();
+        dev_b.apply_remote_ops(&ops).unwrap();
+        let synced = dev_b.get_predicate(&pred.id).unwrap();
+        assert_eq!(synced.options.len(), 2);
+        assert_eq!(synced.options[1].color.as_deref(), Some("#10b981"));
+
+        let updated = dev_a
+            .update_predicate(UpdatePredicateInput {
+                id: pred.id.clone(),
+                title: None,
+                slug: None,
+                icon: None,
+                color: None,
+                archived: None,
+                value_type: Some(ValueType::MultiSelect),
+                temporal_mode: None,
+                unit: None,
+                default_for_type_id: None,
+                default_for_type_ids: None,
+                target_type_id: None,
+                target_type_ids: None,
+                formula: None,
+                inverse_label: None,
+                cardinality: None,
+                show_as_tab: None,
+                hide_when_empty: None,
+                options: Some(vec![
+                    SelectOption { label: "Offen".into(), color: Some("#3b82f6".into()) },
+                    SelectOption { label: "Wartet".into(), color: Some("#f59e0b".into()) },
+                    SelectOption { label: "Erledigt".into(), color: Some("#10b981".into()) },
+                ]),
+            })
+            .unwrap();
+        assert_eq!(updated.value_type, ValueType::MultiSelect);
+        assert_eq!(updated.options.len(), 3);
+
+        let ops2 = dev_a.pending_sync_ops(100).unwrap();
+        dev_b.apply_remote_ops(&ops2).unwrap();
+        let synced2 = dev_b.get_predicate(&pred.id).unwrap();
+        assert_eq!(synced2.value_type, ValueType::MultiSelect);
+        assert_eq!(synced2.options.len(), 3);
+        assert_eq!(synced2.options[1].label, "Wartet");
     }
 }

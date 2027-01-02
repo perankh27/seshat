@@ -133,6 +133,34 @@ pub struct StoredWeatherSettings {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StoredSavedView {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub icon: String,
+    pub type_id: String,
+    #[serde(default)]
+    pub view_mode: String, // "table" | "kanban" | "cards"
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub filter_pred: String,
+    #[serde(default)]
+    pub filter_val: String,
+    #[serde(default)]
+    pub sort_col: String,
+    #[serde(default)]
+    pub sort_dir: String, // "asc" | "desc"
+    #[serde(default)]
+    pub kanban_pred_id: Option<String>,
+    #[serde(default)]
+    pub visible_pred_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub pinned_in_sidebar: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StoredServerSettings {
     #[serde(default)]
     pub ai: StoredAiSettings,
@@ -144,6 +172,8 @@ pub struct StoredServerSettings {
     pub immich: StoredImmichSettings,
     #[serde(default)]
     pub workspace_model: StoredWorkspaceModelSettings,
+    #[serde(default)]
+    pub saved_views: Vec<StoredSavedView>,
     #[serde(default)]
     pub transcription: StoredTranscriptionSettings,
     #[serde(default)]
@@ -254,6 +284,7 @@ pub struct UpdateServerSettingsInput {
     pub caldav: Option<UpdateCaldavSettingsInput>,
     pub immich: Option<UpdateImmichSettingsInput>,
     pub workspace_model: Option<UpdateWorkspaceModelSettingsInput>,
+    pub saved_views: Option<Vec<StoredSavedView>>,
     pub transcription: Option<UpdateTranscriptionSettingsInput>,
     pub imap: Option<UpdateImapSettingsInput>,
     pub weather: Option<UpdateWeatherSettingsInput>,
@@ -356,6 +387,8 @@ pub struct PublicServerSettings {
     pub immich: PublicImmichSettings,
     #[serde(default)]
     pub workspace_model: StoredWorkspaceModelSettings,
+    #[serde(default)]
+    pub saved_views: Vec<StoredSavedView>,
     pub transcription: PublicTranscriptionSettings,
     pub imap: PublicImapSettings,
     pub weather: PublicWeatherSettings,
@@ -529,6 +562,13 @@ pub fn apply_update(current: &mut StoredServerSettings, input: UpdateServerSetti
                 .filter(|s| !s.is_empty())
                 .collect();
         }
+    }
+
+    if let Some(views) = input.saved_views {
+        current.saved_views = views
+            .into_iter()
+            .filter(|v| !v.id.trim().is_empty() && !v.name.trim().is_empty() && !v.type_id.trim().is_empty())
+            .collect();
     }
 
     if let Some(tr) = input.transcription {

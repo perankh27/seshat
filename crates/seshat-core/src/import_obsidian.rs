@@ -693,6 +693,7 @@ impl SeshatDb {
                             cardinality: None,
                             show_as_tab: None,
                             hide_when_empty: None,
+                            options: None,
                         })?;
                         predicates_created += 1;
                         let pair = (p.id.clone(), p.value_type);
@@ -710,6 +711,8 @@ impl SeshatDb {
                         | ValueType::Url
                         | ValueType::Email
                         | ValueType::Phone
+                        | ValueType::Select
+                        | ValueType::MultiSelect
                         | ValueType::Text => (None, None, val_text.or(Some(scalar_str))),
                         ValueType::EntityRef => (None, None, None),
                     };

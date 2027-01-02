@@ -19,6 +19,7 @@ import {
 } from "../utils/valueTypes";
 import { EntityPicker } from "./EntityPicker";
 import { RatingStarsInput } from "./RatingStarsInput";
+import { SelectValueInput } from "./SelectValueInput";
 import { Sparkline } from "./Sparkline";
 
 interface PropertyCardProps {
@@ -58,6 +59,7 @@ export function PropertyCard({
   const isBoolean = predicate.valueType === "boolean";
   const isTime = predicate.valueType === "time";
   const isDatetime = predicate.valueType === "datetime";
+  const isSelect = predicate.valueType === "select" || predicate.valueType === "multi_select";
   const isComputed = Boolean(predicate.formula?.trim());
   const isFixed = predicate.temporalMode === "fixed";
 
@@ -436,6 +438,13 @@ export function PropertyCard({
                     : tx("+ Freitext / Beobachtung eingeben… (Enter = Speichern)", "+ Enter observation… (Enter = Save)")
                 }
                 aria-label={tx(`${predicate.title} erfassen`, `Record ${predicate.title}`)}
+              />
+            ) : isSelect ? (
+              <SelectValueInput
+                compact
+                predicate={predicate}
+                value={draft}
+                onChange={setDraft}
               />
             ) : isRating ? (
               <RatingStarsInput

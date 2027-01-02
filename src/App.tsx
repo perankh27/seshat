@@ -49,6 +49,7 @@ import {
 import { WebLoginScreen } from "./components/WebLoginScreen";
 import { toLocalDayKey } from "./utils/format";
 import { saveCachedWorkspaceModel } from "./utils/workspaceModel";
+import { saveCachedSavedViews } from "./utils/savedViews";
 import {
   EDITOR_SHORTCUT_ACTION_IDS,
   loadShortcutMap,
@@ -1101,6 +1102,9 @@ export function App() {
             s.workspaceModel,
             (s.workspaceModel.journalTabTypeIds?.length ?? 0) > 0,
           );
+        }
+        if (Array.isArray(s.savedViews)) {
+          saveCachedSavedViews(s.savedViews, true);
         }
       })
       .catch(() => {
@@ -2638,6 +2642,7 @@ export function App() {
             entities={overview.entities}
             predicates={overview.predicates}
             highlightedTypeId={nav.typeId ?? null}
+            activeSavedViewId={nav.savedViewId ?? null}
             onClearHighlightedType={() => openInTab({ view: "types" })}
             onCreateType={() => {
               setNewDialogTypeIds([]);
@@ -2943,6 +2948,7 @@ export function App() {
                     entities={overview.entities}
                     predicates={overview.predicates}
                     highlightedTypeId={splitNav.typeId ?? null}
+                    activeSavedViewId={splitNav.savedViewId ?? null}
                     onClearHighlightedType={() => setSplitNav({ view: "types" })}
                     onCreateType={() => {
                       setNewDialogTypeIds([]);

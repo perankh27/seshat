@@ -43,6 +43,8 @@ pub enum ValueType {
     Email,
     Phone,
     Rating,
+    Select,
+    MultiSelect,
 }
 
 impl ValueType {
@@ -59,6 +61,8 @@ impl ValueType {
             Self::Email => "email",
             Self::Phone => "phone",
             Self::Rating => "rating",
+            Self::Select => "select",
+            Self::MultiSelect => "multi_select",
         }
     }
 
@@ -74,6 +78,8 @@ impl ValueType {
             "email" => Self::Email,
             "phone" => Self::Phone,
             "rating" => Self::Rating,
+            "select" => Self::Select,
+            "multi_select" => Self::MultiSelect,
             _ => Self::Text,
         }
     }
@@ -195,6 +201,14 @@ pub struct EntityListItem {
     pub has_conflict: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectOption {
+    pub label: String,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PredicateDef {
@@ -223,6 +237,8 @@ pub struct PredicateDef {
     pub show_as_tab: bool,
     #[serde(default)]
     pub hide_when_empty: bool,
+    #[serde(default)]
+    pub options: Vec<SelectOption>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -353,6 +369,8 @@ pub struct CreatePredicateInput {
     pub show_as_tab: Option<bool>,
     #[serde(default)]
     pub hide_when_empty: Option<bool>,
+    #[serde(default)]
+    pub options: Option<Vec<SelectOption>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -393,6 +411,9 @@ pub struct UpdatePredicateInput {
     /// Whether this property should be hidden on objects & in creation dialogs while empty (e.g. date of death).
     #[serde(default)]
     pub hide_when_empty: Option<bool>,
+    /// Predefined colored options for `select` / `multi_select` value types.
+    #[serde(default)]
+    pub options: Option<Vec<SelectOption>>,
     pub archived: Option<bool>,
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
+  Bookmark,
   CalendarClock,
   CalendarDays,
   CalendarPlus,
@@ -27,15 +28,16 @@ import {
 } from "lucide-react";
 import { isTauriRuntime } from "../api";
 import { useI18n } from "../i18n";
-import type { EntityListItem, EntityRefBadge, SyncStatus } from "../types";
+import type { EntityListItem, EntityRefBadge, SavedTypeView, SyncStatus } from "../types";
 import { toLocalDayKey } from "../utils/format";
+import { loadCachedSavedViews, subscribeSavedViews } from "../utils/savedViews";
 
 export type ActiveNav =
   | { view: "journal" }
   | { view: "entity"; entityId: string }
   | { view: "recent" }
   | { view: "timeline" }
-  | { view: "types"; typeId?: string }
+  | { view: "types"; typeId?: string; savedViewId?: string }
   | { view: "predicates" };
 
 const PAGE_SIZE = 60;
@@ -195,6 +197,13 @@ export function Sidebar({
       .map((id) => byId.get(id))
       .filter((e): e is EntityListItem => Boolean(e));
   }, [entities, archivedEntities, favoriteIds]);
+
+  const [savedViews, setSavedViews] = useState<SavedTypeView[]>(loadCachedSavedViews);
+  useEffect(() => subscribeSavedViews(setSavedViews), []);
+  const pinnedSavedViews = useMemo(
+    () => savedViews.filter((v) => v.pinnedInSidebar),
+    [savedViews],
+  );
 
   const visibleEntities = filteredEntities.slice(0, visibleLimit);
   const remainingCount = Math.max(0, filteredEntities.length - visibleEntities.length);
@@ -395,6 +404,32 @@ export function Sidebar({
           <span className="nav-item-label">{tx("Eigenschaften", "Properties")}</span>
         </button>
       </nav>
+
+      {pinnedSavedViews.length > 0 && (
+        <div className="nav-group">
+          <div className="nav-section-header">
+            <span className="nav-section-title-icon">
+              <Bookmark size={12} style={{ color: "var(--accent)" }} />
+              <span>{tx(`Ansichten (${pinnedSavedViews.length})`, `Views (${pinnedSavedViews.length})`)}</span>
+            </span>
+          </div>
+          {pinnedSavedViews.map((sv) => (
+            <button
+              key={sv.id}
+              type="button"
+              className="nav-item"
+              data-active={nav.view === "types" && nav.savedViewId === sv.id}
+              onClick={() =>
+                onSelectNav({ view: "types", typeId: sv.typeId, savedViewId: sv.id })
+              }
+              title={sv.name}
+            >
+              <span className="nav-item-icon">{sv.icon || "🔖"}</span>
+              <span className="nav-item-label">{sv.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {favoriteEntities.length > 0 && (
         <div className="nav-group">

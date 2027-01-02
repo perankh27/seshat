@@ -5,12 +5,14 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Bookmark,
   CheckSquare,
   Columns3,
   Filter,
   Kanban,
   LayoutGrid,
   Loader2,
+  Pin,
   Plus,
   Search,
   Table2,
@@ -21,19 +23,34 @@ import {
 import { api } from "../api";
 import { getLocale, useI18n } from "../i18n";
 import { formatPredicateNumber } from "../utils/format";
-import { formatDateTimeValue, formatRatingStars } from "../utils/valueTypes";
+import {
+  formatDateTimeValue,
+  formatRatingStars,
+  parseMultiSelectValue,
+} from "../utils/valueTypes";
+import {
+  loadCachedSavedViews,
+  persistSavedViews,
+  subscribeSavedViews,
+} from "../utils/savedViews";
 import type {
   EntityRefBadge,
   PredicateDef,
+  SavedTypeView,
   TypeDatabaseRow,
   TypeDatabaseView as TypeDatabaseViewData,
   TypeTablePropertyValue,
 } from "../types";
 import { formatDateTime } from "../utils/format";
 import { SearchableSelect } from "./SearchableSelect";
+import { SelectValueBadges } from "./SelectValueInput";
+
+type SummaryAgg = "sum" | "avg" | "min" | "max" | "count";
+const AGG_CYCLE: readonly SummaryAgg[] = ["sum", "avg", "min", "max", "count"] as const;
 
 interface TypeDatabasePanelProps {
   activeType: EntityRefBadge;
+  activeSavedView?: SavedTypeView | null;
   refreshKey: number;
   selectedIds: Set<string>;
   onChangeSelectedIds: (next: Set<string>) => void;
@@ -140,6 +157,9 @@ function formatPropValue(
   if (val.valueText && pred.valueType === "datetime") {
     return formatDateTimeValue(val.valueText, getLocale());
   }
+  if (val.valueText && pred.valueType === "multi_select") {
+    return parseMultiSelectValue(val.valueText).join(", ");
+  }
   return val.valueText ?? "";
 }
 
@@ -177,14 +197,22 @@ function pickDefaultKanbanPredicate(preds: PredicateDef[]): string {
     );
     if (found) return found.id;
   }
+  const selectPred = manual.find((p) => p.valueType === "select");
+  if (selectPred) return selectPred.id;
   const groupable = manual.find(
-    (p) => p.valueType === "text" || p.valueType === "boolean" || p.valueType === "entity_ref",
+    (p) =>
+      p.valueType === "select" ||
+      p.valueType === "multi_select" ||
+      p.valueType === "text" ||
+      p.valueType === "boolean" ||
+      p.valueType === "entity_ref",
   );
   return groupable?.id ?? manual[0]?.id ?? "";
 }
 
 export function TypeDatabasePanel({
   activeType,
+  activeSavedView = null,
   refreshKey,
   selectedIds,
   onChangeSelectedIds,
@@ -234,6 +262,85 @@ export function TypeDatabasePanel({
   // Property filter
   const [filterPredId, setFilterPredId] = useState<string>("");
   const [filterVal, setFilterVal] = useState<string>("");
+
+  // Table summary footer aggregators per predicateId
+  const [summaryAggByPred, setSummaryAggByPred] = useState<Record<string, SummaryAgg>>({});
+
+  // Saved Views (synced across devices)
+  const [allSavedViews, setAllSavedViews] = useState<SavedTypeView[]>(loadCachedSavedViews);
+  const [activeSavedViewId, setActiveSavedViewId] = useState<string | null>(activeSavedView?.id ?? null);
+  const [saveViewOpen, setSaveViewOpen] = useState(false);
+  const [saveViewName, setSaveViewName] = useState("");
+  const [saveViewPin, setSaveViewPin] = useState(true);
+
+  useEffect(() => subscribeSavedViews(setAllSavedViews), []);
+
+  const typeSavedViews = useMemo(
+    () => allSavedViews.filter((v) => v.typeId === activeType.id),
+    [allSavedViews, activeType.id],
+  );
+
+  const applySavedView = useCallback((v: SavedTypeView) => {
+    setActiveSavedViewId(v.id);
+    setViewModeState(v.viewMode || "table");
+    setQuery(v.query || "");
+    setFilterPredId(v.filterPred || "");
+    setFilterVal(v.filterVal || "");
+    setSortCol(v.sortCol || "updated");
+    setSortDir(v.sortDir === "asc" ? "asc" : "desc");
+    if (v.kanbanPredId) setKanbanPredIdState(v.kanbanPredId);
+    if (Array.isArray(v.visiblePredIds) && v.visiblePredIds.length > 0) {
+      setVisiblePredIds(v.visiblePredIds);
+    }
+    setVisibleCount(PAGE_STEP);
+  }, []);
+
+  useEffect(() => {
+    if (activeSavedView && activeSavedView.typeId === activeType.id) {
+      applySavedView(activeSavedView);
+    }
+  }, [activeSavedView, activeType.id, applySavedView]);
+
+  const handleSaveCurrentView = async () => {
+    const trimmed = saveViewName.trim();
+    if (!trimmed) return;
+    const newView: SavedTypeView = {
+      id: `sv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: trimmed,
+      icon: activeType.icon || "🔖",
+      typeId: activeType.id,
+      viewMode,
+      query,
+      filterPred: filterPredId,
+      filterVal,
+      sortCol,
+      sortDir,
+      kanbanPredId: kanbanPredId || null,
+      visiblePredIds: visiblePredIds.length > 0 ? visiblePredIds : null,
+      pinnedInSidebar: saveViewPin,
+    };
+    const next = [...allSavedViews, newView];
+    setAllSavedViews(next);
+    setActiveSavedViewId(newView.id);
+    setSaveViewName("");
+    setSaveViewOpen(false);
+    await persistSavedViews(next);
+  };
+
+  const handleTogglePinSavedView = async (id: string) => {
+    const next = allSavedViews.map((v) =>
+      v.id === id ? { ...v, pinnedInSidebar: !v.pinnedInSidebar } : v,
+    );
+    setAllSavedViews(next);
+    await persistSavedViews(next);
+  };
+
+  const handleDeleteSavedView = async (id: string) => {
+    const next = allSavedViews.filter((v) => v.id !== id);
+    setAllSavedViews(next);
+    if (activeSavedViewId === id) setActiveSavedViewId(null);
+    await persistSavedViews(next);
+  };
 
   // Kanban state (persisted per type)
   const [kanbanPredId, setKanbanPredIdState] = useState<string>(initialPrefs.kanbanPredId ?? "");
@@ -493,6 +600,22 @@ export function TypeDatabasePanel({
       map.set("false", { key: "false", label: tx("Nein", "No"), rawBool: false, rows: [] });
     }
 
+    const optionOrderIndex = new Map<string, number>();
+    if (
+      (kanbanPred.valueType === "select" || kanbanPred.valueType === "multi_select") &&
+      Array.isArray(kanbanPred.options)
+    ) {
+      kanbanPred.options.forEach((opt, idx) => {
+        const lbl = opt.label.trim();
+        if (!lbl) return;
+        const k = `txt:${lbl.toLowerCase()}`;
+        optionOrderIndex.set(k, idx);
+        if (!map.has(k)) {
+          map.set(k, { key: k, label: lbl, rawText: lbl, rows: [] });
+        }
+      });
+    }
+
     for (const colName of extraColumns) {
       const k = `txt:${colName.toLowerCase()}`;
       if (!map.has(k)) {
@@ -518,6 +641,11 @@ export function TypeDatabasePanel({
       if (oa !== undefined && ob !== undefined) return oa - ob;
       if (oa !== undefined) return -1;
       if (ob !== undefined) return 1;
+      const sa = optionOrderIndex.get(a.key);
+      const sb = optionOrderIndex.get(b.key);
+      if (sa !== undefined && sb !== undefined) return sa - sb;
+      if (sa !== undefined) return -1;
+      if (sb !== undefined) return 1;
       const ra = getWorkflowStatusRank(a.label);
       const rb = getWorkflowStatusRank(b.label);
       if (ra !== null && rb !== null && ra !== rb) return ra - rb;
@@ -784,6 +912,28 @@ export function TypeDatabasePanel({
           </div>
         )}
 
+        <button
+          type="button"
+          className="btn btn-sm"
+          data-active={saveViewOpen}
+          onClick={() => {
+            setSaveViewOpen((v) => !v);
+            if (!saveViewOpen && !saveViewName) {
+              setSaveViewName(
+                filterVal
+                  ? `${activeType.title}: ${filterVal}`
+                  : query
+                    ? `${activeType.title}: ${query}`
+                    : `${activeType.title} (${viewMode === "kanban" ? "Kanban" : tx("Ansicht", "View")})`,
+              );
+            }
+          }}
+          title={tx("Aktuelle Filter-, Sortier- & Spaltenansicht speichern", "Save current filter, sort & column view")}
+        >
+          <Bookmark size={13} />
+          <span>{tx("Ansicht speichern", "Save view")}</span>
+        </button>
+
         {/* Columns Picker (Table / Cards) or Group-by Picker (Kanban) */}
         {viewMode === "kanban" && predicates.length > 0 ? (
           <div className="type-db-kanban-group">
@@ -892,6 +1042,91 @@ export function TypeDatabasePanel({
           </button>
         )}
       </div>
+
+      {/* Save View inline form */}
+      {saveViewOpen && (
+        <form
+          className="saved-view-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSaveCurrentView().catch(() => {});
+          }}
+        >
+          <Bookmark size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
+          <input
+            type="text"
+            className="input saved-view-name-input"
+            value={saveViewName}
+            onChange={(e) => setSaveViewName(e.target.value)}
+            placeholder={tx("Name der Ansicht (z. B. Offene Pakete)…", "View name (e.g. Open parcels)…")}
+            autoFocus
+          />
+          <label className="saved-view-pin-check">
+            <input
+              type="checkbox"
+              checked={saveViewPin}
+              onChange={(e) => setSaveViewPin(e.target.checked)}
+            />
+            <span>{tx("In Sidebar anpinnen", "Pin in sidebar")}</span>
+          </label>
+          <button type="submit" className="btn btn-sm btn-primary" disabled={!saveViewName.trim()}>
+            {tx("Speichern", "Save")}
+          </button>
+          <button type="button" className="icon-btn" onClick={() => setSaveViewOpen(false)}>
+            <X size={13} />
+          </button>
+        </form>
+      )}
+
+      {/* Saved Views Strip for this Type */}
+      {typeSavedViews.length > 0 && (
+        <div className="saved-views-strip" role="region" aria-label={tx("Gespeicherte Ansichten", "Saved views")}>
+          {typeSavedViews.map((sv) => {
+            const active = activeSavedViewId === sv.id;
+            return (
+              <span
+                key={sv.id}
+                className={active ? "saved-view-chip is-active" : "saved-view-chip"}
+              >
+                <button
+                  type="button"
+                  className="saved-view-chip-main"
+                  onClick={() => applySavedView(sv)}
+                  title={tx(`Ansicht „${sv.name}“ laden`, `Load view "${sv.name}"`)}
+                >
+                  <Bookmark size={11} />
+                  <span>{sv.name}</span>
+                </button>
+                <button
+                  type="button"
+                  className="saved-view-chip-act"
+                  data-pinned={sv.pinnedInSidebar}
+                  onClick={() => {
+                    handleTogglePinSavedView(sv.id).catch(() => {});
+                  }}
+                  title={
+                    sv.pinnedInSidebar
+                      ? tx("Aus Sidebar lösen", "Unpin from sidebar")
+                      : tx("In Sidebar anpinnen", "Pin in sidebar")
+                  }
+                >
+                  <Pin size={11} />
+                </button>
+                <button
+                  type="button"
+                  className="saved-view-chip-act"
+                  onClick={() => {
+                    handleDeleteSavedView(sv.id).catch(() => {});
+                  }}
+                  title={tx("Ansicht löschen", "Delete view")}
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      )}
 
       {/* Bulk Action Bar */}
       {(selectedIds.size > 0 || bulkBusy) && (
@@ -1275,6 +1510,7 @@ export function TypeDatabasePanel({
                     {visiblePredicates.map((p) => {
                       const val = row.values[p.id];
                       const formatted = formatPropValue(p, val, tx);
+                      const isSelectCol = p.valueType === "select" || p.valueType === "multi_select";
                       return (
                         <td key={p.id} className="type-db-col-prop">
                           {val?.valueEntityId ? (
@@ -1286,10 +1522,12 @@ export function TypeDatabasePanel({
                               <span>{val.valueEntityIcon ?? "📄"}</span>
                               <span>{val.valueEntityTitle ?? val.valueEntityId}</span>
                             </button>
+                          ) : isSelectCol && val?.valueText ? (
+                            <SelectValueBadges predicate={p} rawValue={val.valueText} compact />
                           ) : formatted ? (
                             <span
                               className={
-                                p.valueType === "number"
+                                p.valueType === "number" || p.valueType === "rating"
                                   ? "type-db-num-cell"
                                   : p.valueType === "boolean"
                                     ? "mode-badge"
@@ -1322,6 +1560,96 @@ export function TypeDatabasePanel({
                 );
               })}
             </tbody>
+            {filteredAndSortedRows.length > 0 && (
+              <tfoot className="type-db-summary-foot">
+                <tr>
+                  <td />
+                  <td className="type-db-summary-count">
+                    {filteredAndSortedRows.length}{" "}
+                    {filteredAndSortedRows.length === 1 ? tx("Objekt", "object") : tx("Objekte", "objects")}
+                  </td>
+                  {visiblePredicates.map((p) => {
+                    const isNum = p.valueType === "number" || p.valueType === "rating";
+                    const nums: number[] = [];
+                    let filledCount = 0;
+                    for (const row of filteredAndSortedRows) {
+                      const v = row.values[p.id];
+                      if (!v) continue;
+                      if (
+                        v.valueNumber !== null &&
+                        v.valueNumber !== undefined &&
+                        Number.isFinite(v.valueNumber)
+                      ) {
+                        nums.push(v.valueNumber);
+                        filledCount += 1;
+                      } else if (v.valueText?.trim() || v.valueEntityId || v.valueBool !== null) {
+                        filledCount += 1;
+                      }
+                    }
+                    if (!isNum || nums.length === 0) {
+                      return (
+                        <td key={p.id} className="type-db-summary-cell">
+                          {filledCount > 0 ? (
+                            <span className="type-db-summary-muted"># {filledCount}</span>
+                          ) : (
+                            ""
+                          )}
+                        </td>
+                      );
+                    }
+                    const agg: SummaryAgg =
+                      summaryAggByPred[p.id] ?? (p.valueType === "rating" ? "avg" : "sum");
+                    const sum = nums.reduce((a, b) => a + b, 0);
+                    const val =
+                      agg === "sum"
+                        ? sum
+                        : agg === "avg"
+                          ? sum / nums.length
+                          : agg === "min"
+                            ? Math.min(...nums)
+                            : agg === "max"
+                              ? Math.max(...nums)
+                              : nums.length;
+                    const prefix =
+                      agg === "sum"
+                        ? "Σ"
+                        : agg === "avg"
+                          ? "Ø"
+                          : agg === "min"
+                            ? "Min"
+                            : agg === "max"
+                              ? "Max"
+                              : "#";
+                    const display =
+                      agg === "count"
+                        ? `${nums.length}`
+                        : p.valueType === "rating"
+                          ? `${formatPredicateNumber(val, p, getLocale())} ★`
+                          : `${formatPredicateNumber(val, p, getLocale())}${p.unit ? ` ${p.unit}` : ""}`;
+                    return (
+                      <td key={p.id} className="type-db-summary-cell">
+                        <button
+                          type="button"
+                          className="type-db-summary-btn"
+                          onClick={() => {
+                            const nextIdx = (AGG_CYCLE.indexOf(agg) + 1) % AGG_CYCLE.length;
+                            setSummaryAggByPred((prev) => ({ ...prev, [p.id]: AGG_CYCLE[nextIdx] }));
+                          }}
+                          title={tx(
+                            `Klicken zum Wechseln: Summe (Σ) · Schnitt (Ø) · Min · Max · Anzahl (#) (${nums.length} Werte)`,
+                            `Click to cycle: Sum (Σ) · Avg (Ø) · Min · Max · Count (#) (${nums.length} values)`,
+                          )}
+                        >
+                          <span className="type-db-summary-prefix">{prefix}</span>
+                          <span>{display}</span>
+                        </button>
+                      </td>
+                    );
+                  })}
+                  <td colSpan={2} />
+                </tr>
+              </tfoot>
+            )}
           </table>
 
           {remainingRows > 0 && (

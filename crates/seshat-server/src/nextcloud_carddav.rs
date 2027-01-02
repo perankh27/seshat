@@ -868,6 +868,7 @@ fn ensure_contact_pred(
         cardinality: None,
         show_as_tab: None,
         hide_when_empty: None,
+        options: None,
     })
     .map_err(|e| e.to_string())
 }

@@ -155,6 +155,7 @@ import {
   SeshatMathBlockNode,
   SeshatMathInlineNode,
   SeshatMermaidNode,
+  SeshatQueryBlockNode,
   SeshatToggleNode,
   type InlineImagePreviewInfo,
 } from "./editorNodes";
@@ -852,6 +853,9 @@ export function RichEditor({
         SeshatMermaidNode,
         SeshatMathBlockNode,
         SeshatMathInlineNode,
+        SeshatQueryBlockNode.configure({
+          onSelectEntity: (id: string) => onSelectEntity?.(id),
+        }),
         BlockMoverExtension,
         NoteSearchExtension.configure({
           getEntities: () => entitiesRef.current,
@@ -2493,6 +2497,35 @@ export function RichEditor({
         keywords: "code codeblock snippet terminal",
         icon: <FileCode2 size={15} />,
         run: (ed) => ed.chain().focus().toggleCodeBlock().run(),
+      },
+      {
+        id: "queryBlock",
+        label: tx("Live-Tabelle (/query)", "Live table (/query)"),
+        description: tx(
+          "Gefilterte Live-Datenbank-Tabelle eines Typs inkl. Summenzeile einbetten",
+          "Embed a filtered live database table for any type with summary footer",
+        ),
+        keywords: "query abfrage tabelle live datenbank filter summe table database",
+        icon: <Table2 size={15} />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: "seshatQueryBlock",
+              attrs: {
+                typeId: "",
+                title: "",
+                filterPredId: "",
+                filterOp: "contains",
+                filterValue: "",
+                sortCol: "updated",
+                sortDir: "desc",
+                limit: 15,
+                showSummary: true,
+              },
+            })
+            .run(),
       },
       {
         id: "mermaid",

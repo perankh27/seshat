@@ -1,5 +1,5 @@
 import { getLocale, tx, type Locale } from "../i18n";
-import type { ValueType } from "../types";
+import type { PredicateDef, SelectOption, ValueType } from "../types";
 
 export const ALL_VALUE_TYPES: readonly ValueType[] = [
   "number",
@@ -8,12 +8,78 @@ export const ALL_VALUE_TYPES: readonly ValueType[] = [
   "time",
   "datetime",
   "boolean",
+  "select",
+  "multi_select",
   "url",
   "email",
   "phone",
   "rating",
   "entity_ref",
 ] as const;
+
+export const SELECT_COLOR_PALETTE: readonly string[] = [
+  "#3b82f6", // blue
+  "#10b981", // emerald
+  "#f59e0b", // amber
+  "#ef4444", // red
+  "#8b5cf6", // violet
+  "#ec4899", // pink
+  "#06b6d4", // cyan
+  "#64748b", // slate
+  "#84cc16", // lime
+  "#f97316", // orange
+] as const;
+
+export function parseMultiSelectValue(raw?: string | null): string[] {
+  const s = (raw ?? "").trim();
+  if (!s) return [];
+  if (s.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(s);
+      if (Array.isArray(parsed)) {
+        return Array.from(
+          new Set(
+            parsed
+              .map((v) => String(v ?? "").trim())
+              .filter(Boolean),
+          ),
+        );
+      }
+    } catch {
+      // fall back to comma split
+    }
+  }
+  return Array.from(
+    new Set(
+      s
+        .split(",")
+        .map((v) => v.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
+export function serializeMultiSelectValue(items: string[]): string {
+  const clean = Array.from(new Set(items.map((v) => v.trim()).filter(Boolean)));
+  return clean.length > 0 ? JSON.stringify(clean) : "";
+}
+
+export function getSelectOptionColor(
+  predicate: Pick<PredicateDef, "options"> | { options?: SelectOption[] } | null | undefined,
+  label: string,
+): string {
+  const norm = label.trim().toLowerCase();
+  const found = (predicate?.options ?? []).find(
+    (o) => o.label.trim().toLowerCase() === norm,
+  );
+  if (found?.color) return found.color;
+  // Deterministic fallback color based on label hash
+  let hash = 0;
+  for (let i = 0; i < norm.length; i += 1) {
+    hash = (hash * 31 + norm.charCodeAt(i)) | 0;
+  }
+  return SELECT_COLOR_PALETTE[Math.abs(hash) % SELECT_COLOR_PALETTE.length];
+}
 
 export function isNumericValueType(vt: ValueType | string): boolean {
   return vt === "number" || vt === "rating";
@@ -114,6 +180,10 @@ export function valueTypeLabel(
       return translate("Telefon", "Phone");
     case "rating":
       return translate("Bewertung", "Rating");
+    case "select":
+      return translate("Auswahl", "Select");
+    case "multi_select":
+      return translate("Mehrfachauswahl", "Multi-Select");
     case "text":
       return translate("Text", "Text");
     default:
@@ -143,6 +213,10 @@ export function valueTypePlaceholder(
       return "+49 941 123456";
     case "rating":
       return "1–5 ★";
+    case "select":
+      return translate("Option wählen…", "Choose option…");
+    case "multi_select":
+      return translate("Tags wählen…", "Choose tags…");
     default:
       return translate("Wert eingeben…", "Enter value…");
   }

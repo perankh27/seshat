@@ -33,6 +33,7 @@ import {
 } from "../utils/valueTypes";
 import { EntityPicker } from "./EntityPicker";
 import { RatingStarsInput } from "./RatingStarsInput";
+import { SelectValueBadges, SelectValueInput } from "./SelectValueInput";
 import { Sparkline } from "./Sparkline";
 
 export interface BirthdayCalendarControl {
@@ -113,6 +114,7 @@ function PropertyTableRow({
   const isUrlType = predicate.valueType === "url";
   const isEmailType = predicate.valueType === "email";
   const isPhoneType = predicate.valueType === "phone";
+  const isSelect = predicate.valueType === "select" || predicate.valueType === "multi_select";
   const isDirection = getSmartPickerKind(predicate) === "direction";
   const isComputed = Boolean(predicate.formula?.trim());
   const isFixed = predicate.temporalMode === "fixed";
@@ -458,6 +460,13 @@ function PropertyTableRow({
                   aria-label={tx(`${predicate.title} Notiz`, `${predicate.title} note`)}
                 />
               </>
+            ) : isSelect ? (
+              <SelectValueInput
+                compact
+                predicate={predicate}
+                value={draft}
+                onChange={setDraft}
+              />
             ) : isRating ? (
               <RatingStarsInput
                 compact
@@ -637,6 +646,15 @@ function PropertyTableRow({
                   <Phone size={12} />
                   <span>{primaryDisplay}</span>
                 </a>
+              ) : isSelect && latestFact?.valueText ? (
+                <button
+                  type="button"
+                  className="prop-table-value-btn"
+                  onClick={startEditing}
+                  title={tx("Klicken zum Bearbeiten", "Click to edit")}
+                >
+                  <SelectValueBadges predicate={predicate} rawValue={latestFact.valueText} />
+                </button>
               ) : isFixed || isSnapshot ? (
                 <button
                   type="button"

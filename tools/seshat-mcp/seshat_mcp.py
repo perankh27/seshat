@@ -1030,7 +1030,7 @@ def tool_create_predicate(args: dict[str, Any]) -> dict[str, Any]:
     if not title:
         raise ValueError("'title' darf nicht leer sein.")
     value_type = str(args.get("value_type") or "text").strip().lower()
-    allowed_vtypes = ("number", "text", "boolean", "entity_ref", "date", "time", "datetime", "url", "email", "phone", "rating")
+    allowed_vtypes = ("number", "text", "boolean", "entity_ref", "date", "time", "datetime", "url", "email", "phone", "rating", "select", "multi_select")
     if value_type not in allowed_vtypes:
         raise ValueError(f"Ungültiger value_type '{value_type}'. Erlaubt: {', '.join(allowed_vtypes)}.")
     temporal_mode = str(args.get("temporal_mode") or "snapshot").strip().lower()
@@ -1347,7 +1347,7 @@ TOOLS: list[dict[str, Any]] = [
                 "icon": {"type": "string", "description": "Optionales Emoji-Icon, z. B. '⚡'."},
                 "value_type": {
                     "type": "string",
-                    "enum": ["number", "text", "boolean", "entity_ref", "date", "time", "datetime", "url", "email", "phone", "rating"],
+                    "enum": ["number", "text", "boolean", "entity_ref", "date", "time", "datetime", "url", "email", "phone", "rating", "select", "multi_select"],
                     "description": "Wertetyp (Standard: 'text').",
                 },
                 "temporal_mode": {

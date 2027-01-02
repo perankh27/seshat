@@ -20,6 +20,7 @@ import {
 } from "../utils/valueTypes";
 import { EntityPicker } from "./EntityPicker";
 import { RatingStarsInput } from "./RatingStarsInput";
+import { SelectValueInput } from "./SelectValueInput";
 
 interface FactEditInlineFormProps {
   fact: Fact;
@@ -47,6 +48,7 @@ export function FactEditInlineForm({
   const isBoolean = predicate.valueType === "boolean";
   const isTime = predicate.valueType === "time";
   const isDatetime = predicate.valueType === "datetime";
+  const isSelect = predicate.valueType === "select" || predicate.valueType === "multi_select";
   const isText = predicate.valueType === "text";
 
   const [valueInput, setValueInput] = useState<string>(() => {
@@ -177,6 +179,12 @@ export function FactEditInlineForm({
                   : tx("Objekt wählen…", "Choose object…")
               }
               ariaLabel={predicate.title}
+            />
+          ) : isSelect ? (
+            <SelectValueInput
+              predicate={predicate}
+              value={valueInput}
+              onChange={setValueInput}
             />
           ) : isRating ? (
             <RatingStarsInput

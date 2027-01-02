@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Download, Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
@@ -31,12 +31,43 @@ import { EntityPicker } from "./EntityPicker";
 import { FactEditInlineForm } from "./FactEditInlineForm";
 import { ModalDialog } from "./ModalDialog";
 import { RatingStarsInput } from "./RatingStarsInput";
+import { SelectValueInput } from "./SelectValueInput";
+
+type ChartRangeKey = "30d" | "90d" | "1y" | "all";
+type ChartDisplayMode = "line" | "bar" | "delta";
+
+const CHART_MODE_KEY = "seshat_chart_mode_v1";
+
+function loadChartMode(predId: string, defaultMode: ChartDisplayMode): ChartDisplayMode {
+  try {
+    const raw = localStorage.getItem(CHART_MODE_KEY);
+    if (!raw) return defaultMode;
+    const map = JSON.parse(raw) as Record<string, string>;
+    const saved = map[predId];
+    if (saved === "line" || saved === "bar" || saved === "delta") return saved;
+  } catch {
+    // ignore
+  }
+  return defaultMode;
+}
+
+function saveChartMode(predId: string, mode: ChartDisplayMode): void {
+  try {
+    const raw = localStorage.getItem(CHART_MODE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    map[predId] = mode;
+    localStorage.setItem(CHART_MODE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
 
 interface TimeSeriesDialogProps {
   open: boolean;
   subjectId: string;
   subjectTitle: string;
   summary: PropertySummary | null;
+  allSummaries?: PropertySummary[];
   allEntities?: EntityListItem[];
   allTypes?: EntityRefBadge[];
   onClose: () => void;
@@ -51,6 +82,7 @@ export function TimeSeriesDialog({
   subjectId,
   subjectTitle,
   summary,
+  allSummaries = [],
   allEntities = [],
   allTypes = [],
   onClose,
@@ -69,8 +101,12 @@ export function TimeSeriesDialog({
   const [saving, setSaving] = useState(false);
   const [editingFactId, setEditingFactId] = useState<string | null>(null);
   const [togglingTab, setTogglingTab] = useState(false);
+  const [chartRange, setChartRange] = useState<ChartRangeKey>("all");
+  const [chartMode, setChartMode] = useState<ChartDisplayMode>("line");
+  const [comparePredId, setComparePredId] = useState<string>("");
 
   const summaryPredicateId = summary?.predicate.id ?? "";
+  const summaryTemporalMode = summary?.predicate.temporalMode ?? "timeseries";
   useEffect(() => {
     if (!open) return;
     setObservedInput(toLocalDateTimeInputValue());
@@ -79,7 +115,109 @@ export function TimeSeriesDialog({
     setNoteInput("");
     setHovered(null);
     setEditingFactId(null);
-  }, [open, summaryPredicateId, subjectId]);
+    setChartRange("all");
+    setComparePredId("");
+    const defMode: ChartDisplayMode = summaryTemporalMode === "cumulative" ? "bar" : "line";
+    setChartMode(summaryPredicateId ? loadChartMode(summaryPredicateId, defMode) : defMode);
+  }, [open, summaryPredicateId, summaryTemporalMode, subjectId]);
+
+  const filteredPoints = useMemo(() => {
+    const pts = summary?.sparkline ?? [];
+    if (chartRange === "all" || pts.length === 0) return pts;
+    const days = chartRange === "30d" ? 30 : chartRange === "90d" ? 90 : 365;
+    const cutoff = Date.now() - days * 86_400_000;
+    const subset = pts.filter((p) => {
+      const ms = new Date(p.observedAt).getTime();
+      return !Number.isNaN(ms) && ms >= cutoff;
+    });
+    return subset.length > 0 ? subset : pts;
+  }, [summary?.sparkline, chartRange]);
+
+  const deltaStats = useMemo(() => {
+    if (filteredPoints.length < 2) {
+      return {
+        points: [] as SeriesPoint[],
+        totalDelta: 0,
+        dailyAvg: null as number | null,
+        yearlyProj: null as number | null,
+        lastDelta: null as number | null,
+        lastDays: null as number | null,
+      };
+    }
+    const deltaPts: SeriesPoint[] = [];
+    let totalDelta = 0;
+    let totalDays = 0;
+    let lastDelta: number | null = null;
+    let lastDays: number | null = null;
+    for (let i = 1; i < filteredPoints.length; i += 1) {
+      const prev = filteredPoints[i - 1];
+      const cur = filteredPoints[i];
+      const diff = cur.value - prev.value;
+      if (diff < 0) continue; // skip meter reset
+      const prevMs = new Date(prev.observedAt).getTime();
+      const curMs = new Date(cur.observedAt).getTime();
+      const spanDays =
+        !Number.isNaN(prevMs) && !Number.isNaN(curMs) && curMs > prevMs
+          ? Math.max(0.04, (curMs - prevMs) / 86_400_000)
+          : 1;
+      totalDelta += diff;
+      totalDays += spanDays;
+      lastDelta = diff;
+      lastDays = spanDays;
+      const perDay = diff / spanDays;
+      deltaPts.push({
+        factId: cur.factId,
+        observedAt: cur.observedAt,
+        value: diff,
+        note: `${Math.round(spanDays)} ${tx("Tage", "d")} · Ø ${formatNumber(perDay)}/${tx("Tag", "d")}`,
+      });
+    }
+    const dailyAvg = totalDays > 0 ? totalDelta / totalDays : null;
+    const yearlyProj = dailyAvg !== null ? dailyAvg * 365 : null;
+    return { points: deltaPts, totalDelta, dailyAvg, yearlyProj, lastDelta, lastDays };
+  }, [filteredPoints, tx]);
+
+  const rangeStats = useMemo(() => {
+    if (filteredPoints.length === 0) return null;
+    const vals = filteredPoints.map((p) => p.value);
+    const sum = vals.reduce((a, b) => a + b, 0);
+    return {
+      current: vals[vals.length - 1],
+      avg: sum / vals.length,
+      min: Math.min(...vals),
+      max: Math.max(...vals),
+      sum,
+    };
+  }, [filteredPoints]);
+
+  const comparableSummaries = useMemo(
+    () =>
+      allSummaries.filter(
+        (s) =>
+          s.predicate.id !== summaryPredicateId &&
+          (s.predicate.valueType === "number" || s.predicate.valueType === "rating") &&
+          s.sparkline.length >= 2,
+      ),
+    [allSummaries, summaryPredicateId],
+  );
+
+  const compareSummary = useMemo(
+    () => comparableSummaries.find((s) => s.predicate.id === comparePredId) ?? null,
+    [comparableSummaries, comparePredId],
+  );
+
+  const comparePoints = useMemo(() => {
+    if (!compareSummary) return [];
+    const pts = compareSummary.sparkline;
+    if (chartRange === "all") return pts;
+    const days = chartRange === "30d" ? 30 : chartRange === "90d" ? 90 : 365;
+    const cutoff = Date.now() - days * 86_400_000;
+    const subset = pts.filter((p) => {
+      const ms = new Date(p.observedAt).getTime();
+      return !Number.isNaN(ms) && ms >= cutoff;
+    });
+    return subset.length > 0 ? subset : pts;
+  }, [compareSummary, chartRange]);
 
   if (!summary) return null;
   const { predicate, sparkline, recentFacts } = summary;
@@ -90,6 +228,7 @@ export function TimeSeriesDialog({
   const isBoolean = predicate.valueType === "boolean";
   const isTime = predicate.valueType === "time";
   const isDatetime = predicate.valueType === "datetime";
+  const isSelect = predicate.valueType === "select" || predicate.valueType === "multi_select";
   const isComputed = Boolean(predicate.formula?.trim());
   const isFixed = predicate.temporalMode === "fixed";
   const accent = predicate.color || "var(--accent)";
@@ -230,60 +369,210 @@ export function TimeSeriesDialog({
       title={`${predicate.icon} ${subjectTitle} · ${predicate.title} (${temporalModeLabel(predicate.temporalMode)})`}
     >
       <div className="dialog-body">
-        {isNumeric && !isFixed && (
+        {(isNumeric || isRating) && !isFixed && (
           <div className="stats-strip">
-            <div className="stat-box">
-              <div className="stat-label">{tx("Aktuell", "Current")}</div>
-              <div className="stat-val">
-                {summary.latestFact ? formatFactValue(summary.latestFact, predicate) : "—"}
-              </div>
-            </div>
-            <div className="stat-box">
-              <div className="stat-label">{tx("Durchschnitt", "Average")}</div>
-              <div className="stat-val">
-                {summary.avgValue !== null
-                  ? `${formatNumber(summary.avgValue)} ${predicate.unit ?? ""}`
-                  : "—"}
-              </div>
-            </div>
-            <div className="stat-box">
-              <div className="stat-label">{tx("Minimum", "Min")}</div>
-              <div className="stat-val">
-                {summary.minValue !== null
-                  ? `${formatNumber(summary.minValue)} ${predicate.unit ?? ""}`
-                  : "—"}
-              </div>
-            </div>
-            <div className="stat-box">
-              <div className="stat-label">{tx("Maximum", "Max")}</div>
-              <div className="stat-val">
-                {summary.maxValue !== null
-                  ? `${formatNumber(summary.maxValue)} ${predicate.unit ?? ""}`
-                  : "—"}
-              </div>
-            </div>
+            {chartMode === "delta" ? (
+              <>
+                <div className="stat-box">
+                  <div className="stat-label">{tx("Gesamtverbrauch (Δ)", "Total delta (Δ)")}</div>
+                  <div className="stat-val">
+                    {deltaStats.points.length > 0
+                      ? `+${formatNumber(deltaStats.totalDelta)} ${predicate.unit ?? ""}`
+                      : "—"}
+                  </div>
+                </div>
+                <div className="stat-box">
+                  <div className="stat-label">{tx("Ø pro Tag", "Avg / day")}</div>
+                  <div className="stat-val">
+                    {deltaStats.dailyAvg !== null
+                      ? `${formatNumber(deltaStats.dailyAvg)} ${predicate.unit ?? ""}`
+                      : "—"}
+                  </div>
+                </div>
+                <div className="stat-box">
+                  <div className="stat-label">{tx("Hochrechnung / Jahr", "Est. / year")}</div>
+                  <div className="stat-val">
+                    {deltaStats.yearlyProj !== null
+                      ? `${formatNumber(deltaStats.yearlyProj)} ${predicate.unit ?? ""}`
+                      : "—"}
+                  </div>
+                </div>
+                <div className="stat-box">
+                  <div className="stat-label">{tx("Letzter Abschnitt", "Last interval")}</div>
+                  <div className="stat-val">
+                    {deltaStats.lastDelta !== null
+                      ? `+${formatNumber(deltaStats.lastDelta)} ${predicate.unit ?? ""}`
+                      : "—"}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="stat-box">
+                  <div className="stat-label">{tx("Aktuell", "Current")}</div>
+                  <div className="stat-val">
+                    {rangeStats
+                      ? `${formatNumber(rangeStats.current)} ${predicate.unit ?? ""}`
+                      : summary.latestFact
+                        ? formatFactValue(summary.latestFact, predicate)
+                        : "—"}
+                  </div>
+                </div>
+                <div className="stat-box">
+                  <div className="stat-label">{tx("Durchschnitt", "Average")}</div>
+                  <div className="stat-val">
+                    {rangeStats
+                      ? `${formatNumber(rangeStats.avg)} ${predicate.unit ?? ""}`
+                      : summary.avgValue !== null
+                        ? `${formatNumber(summary.avgValue)} ${predicate.unit ?? ""}`
+                        : "—"}
+                  </div>
+                </div>
+                <div className="stat-box">
+                  <div className="stat-label">{tx("Minimum", "Min")}</div>
+                  <div className="stat-val">
+                    {rangeStats
+                      ? `${formatNumber(rangeStats.min)} ${predicate.unit ?? ""}`
+                      : summary.minValue !== null
+                        ? `${formatNumber(summary.minValue)} ${predicate.unit ?? ""}`
+                        : "—"}
+                  </div>
+                </div>
+                <div className="stat-box">
+                  <div className="stat-label">{tx("Maximum", "Max")}</div>
+                  <div className="stat-val">
+                    {rangeStats
+                      ? `${formatNumber(rangeStats.max)} ${predicate.unit ?? ""}`
+                      : summary.maxValue !== null
+                        ? `${formatNumber(summary.maxValue)} ${predicate.unit ?? ""}`
+                        : "—"}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         )}
 
-        {isNumeric && !isFixed && sparkline.length > 0 && (
+        {(isNumeric || isRating) && !isFixed && sparkline.length > 0 && (
           <div className="chart-panel">
-            <div style={{ display: "flex", justifyContent: "space-between", marginBlockEnd: "0.5rem", fontSize: "0.8rem" }}>
+            <div className="chart-controls-bar">
+              <div className="seg-control" role="group" aria-label={tx("Darstellung", "Chart style")}>
+                <button
+                  type="button"
+                  className={chartMode === "line" ? "seg-btn seg-btn-active" : "seg-btn"}
+                  onClick={() => {
+                    setChartMode("line");
+                    saveChartMode(predicate.id, "line");
+                    setHovered(null);
+                  }}
+                >
+                  {tx("Linie", "Line")}
+                </button>
+                <button
+                  type="button"
+                  className={chartMode === "bar" ? "seg-btn seg-btn-active" : "seg-btn"}
+                  onClick={() => {
+                    setChartMode("bar");
+                    saveChartMode(predicate.id, "bar");
+                    setHovered(null);
+                  }}
+                >
+                  {tx("Balken", "Bars")}
+                </button>
+                {sparkline.length >= 2 && (
+                  <button
+                    type="button"
+                    className={chartMode === "delta" ? "seg-btn seg-btn-active" : "seg-btn"}
+                    onClick={() => {
+                      setChartMode("delta");
+                      saveChartMode(predicate.id, "delta");
+                      setHovered(null);
+                    }}
+                    title={tx(
+                      "Zähler-Modus: Berechnet automatisch die Differenz (Verbrauch) zwischen aufeinanderfolgenden Messwerten",
+                      "Meter mode: Automatically computes delta (consumption) between consecutive readings",
+                    )}
+                  >
+                    {tx("Δ Zähler", "Δ Delta")}
+                  </button>
+                )}
+              </div>
+
+              <div className="seg-control" role="group" aria-label={tx("Zeitraum", "Time range")}>
+                {(
+                  [
+                    ["30d", tx("30T", "30D")],
+                    ["90d", tx("90T", "90D")],
+                    ["1y", tx("1J", "1Y")],
+                    ["all", tx("Alle", "All")],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={chartRange === key ? "seg-btn seg-btn-active" : "seg-btn"}
+                    onClick={() => {
+                      setChartRange(key);
+                      setHovered(null);
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {comparableSummaries.length > 0 && chartMode !== "delta" && (
+                <select
+                  className="select chart-compare-select"
+                  value={comparePredId}
+                  onChange={(e) => setComparePredId(e.target.value)}
+                  aria-label={tx("Mit zweiter Eigenschaft vergleichen", "Compare with another property")}
+                >
+                  <option value="">{tx("+ Vergleichen…", "+ Compare…")}</option>
+                  {comparableSummaries.map((cs) => (
+                    <option key={cs.predicate.id} value={cs.predicate.id}>
+                      {cs.predicate.icon} {cs.predicate.title}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div style={{ display: "flex", justifyContent: "space-between", marginBlockEnd: "0.45rem", fontSize: "0.8rem", gap: "0.5rem", flexWrap: "wrap" }}>
               <span style={{ color: "var(--text-muted)" }}>
-                {predicate.temporalMode === "cumulative" ? tx("Tagessummen", "Daily totals") : tx("Zeitverlauf", "Timeline")} ({sparkline.length} {tx("Punkte", "points")})
+                {chartMode === "delta"
+                  ? `${tx("Verbrauch pro Abschnitt", "Consumption per interval")} (${deltaStats.points.length})`
+                  : `${predicate.temporalMode === "cumulative" ? tx("Tagessummen", "Daily totals") : tx("Zeitverlauf", "Timeline")} (${filteredPoints.length} ${tx("Punkte", "points")})`}
+                {compareSummary && chartMode !== "delta" && (
+                  <span style={{ marginInlineStart: "0.5rem", color: "#ec4899", fontWeight: 600 }}>
+                    ┄ {compareSummary.predicate.icon} {compareSummary.predicate.title}
+                  </span>
+                )}
               </span>
               <span style={{ fontWeight: 600 }}>
                 {hovered
-                  ? `${formatNumber(hovered.value)} ${predicate.unit ?? ""} · ${formatDateTime(hovered.observedAt)}${hovered.note ? ` · ${hovered.note}` : ""}`
+                  ? `${chartMode === "delta" ? "+" : ""}${formatNumber(hovered.value)} ${predicate.unit ?? ""} · ${formatDateTime(hovered.observedAt)}${hovered.note ? ` · ${hovered.note}` : ""}`
                   : tx("Punkt antippen/überfahren für Details", "Hover or tap a point for details")}
               </span>
             </div>
-            <DetailedChart
-              points={sparkline}
-              mode={predicate.temporalMode}
-              color={accent}
-              unit={predicate.unit}
-              onHover={setHovered}
-            />
+            {chartMode === "delta" && deltaStats.points.length === 0 ? (
+              <div className="empty-state" style={{ padding: "1.2rem" }}>
+                {tx(
+                  "Mindestens 2 steigende Messwerte im gewählten Zeitraum für die Verbrauchs-Differenz erforderlich.",
+                  "Need at least 2 increasing readings in the selected range to compute deltas.",
+                )}
+              </div>
+            ) : (
+              <DetailedChart
+                points={chartMode === "delta" ? deltaStats.points : filteredPoints}
+                displayMode={chartMode}
+                color={accent}
+                unit={predicate.unit}
+                comparePoints={chartMode !== "delta" ? comparePoints : []}
+                compareColor="#ec4899"
+                onHover={setHovered}
+              />
+            )}
           </div>
         )}
 
@@ -366,6 +655,12 @@ export function TimeSeriesDialog({
                   onChange={(e) => setValueInput(e.target.value)}
                   placeholder={tx("Freitext / Beobachtung eingeben…", "Enter free text / observation…")}
                   autoFocus
+                />
+              ) : isSelect ? (
+                <SelectValueInput
+                  predicate={predicate}
+                  value={valueInput}
+                  onChange={setValueInput}
                 />
               ) : isRating ? (
                 <RatingStarsInput
@@ -530,20 +825,24 @@ export function TimeSeriesDialog({
 
 function DetailedChart({
   points,
-  mode,
+  displayMode,
   color,
   unit,
+  comparePoints = [],
+  compareColor = "#ec4899",
   onHover,
 }: {
   points: SeriesPoint[];
-  mode: PropertySummary["predicate"]["temporalMode"];
+  displayMode: ChartDisplayMode;
   color: string;
   unit: string | null;
+  comparePoints?: SeriesPoint[];
+  compareColor?: string;
   onHover: (pt: SeriesPoint | null) => void;
 }) {
   const width = 620;
-  const height = 200;
-  const padL = 46;
+  const height = 205;
+  const padL = 52;
   const padR = 16;
   const padT = 14;
   const padB = 28;
@@ -553,15 +852,35 @@ function DetailedChart({
   const values = points.map((p) => p.value);
   const rawMin = Math.min(...values);
   const rawMax = Math.max(...values);
-  const min = mode === "cumulative" ? 0 : rawMin - (rawMax - rawMin) * 0.12 || rawMin - 1;
+  const isBars = displayMode === "bar" || displayMode === "delta";
+  const min = isBars ? 0 : rawMin - (rawMax - rawMin) * 0.12 || rawMin - 1;
   const max = rawMax + (rawMax - rawMin) * 0.12 || rawMax + 1;
   const span = max - min || 1;
 
   const yTicks = [min, min + span / 2, max];
 
-  if (mode === "cumulative") {
-    const gap = 8;
-    const barW = Math.min(48, Math.max(12, (innerW - gap * (points.length - 1)) / points.length));
+  // Normalized secondary comparison path (overlaid cleanly on 0..1 vertical range)
+  let compareLinePath = "";
+  if (comparePoints.length >= 2) {
+    const cVals = comparePoints.map((p) => p.value);
+    const cMin = Math.min(...cVals);
+    const cMax = Math.max(...cVals);
+    const cSpan = cMax - cMin || 1;
+    compareLinePath = comparePoints
+      .map((pt, i) => {
+        const x = padL + (i / (comparePoints.length - 1)) * innerW;
+        const y = padT + (1 - (pt.value - cMin) / cSpan) * innerH;
+        return `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
+      })
+      .join(" ");
+  }
+
+  if (isBars) {
+    const gap = points.length > 16 ? 3 : 6;
+    const barW = Math.min(48, Math.max(8, (innerW - gap * (points.length - 1)) / Math.max(1, points.length)));
+    const totalW = points.length * barW + Math.max(0, points.length - 1) * gap;
+    const startX = padL + Math.max(0, (innerW - totalW) / 2);
+    const labelStep = Math.max(1, Math.ceil(points.length / 7));
     return (
       <svg viewBox={`0 0 ${width} ${height}`} width="100%" height={height}>
         {yTicks.map((t, idx) => {
@@ -576,7 +895,7 @@ function DetailedChart({
           );
         })}
         {points.map((pt, i) => {
-          const x = padL + i * (barW + gap);
+          const x = startX + i * (barW + gap);
           const h = Math.max(4, ((pt.value - min) / span) * innerH);
           const y = padT + innerH - h;
           return (
@@ -586,13 +905,26 @@ function DetailedChart({
               onMouseLeave={() => onHover(null)}
               style={{ cursor: "pointer" }}
             >
-              <rect x={x} y={y} width={barW} height={h} rx={5} fill={color} opacity={0.85} />
-              <text x={x + barW / 2} y={height - 8} textAnchor="middle" fontSize="10" fill="var(--text-faint)">
-                {formatShortDate(pt.observedAt)}
-              </text>
+              <rect x={x} y={y} width={barW} height={h} rx={4} fill={color} opacity={0.85} />
+              {(i % labelStep === 0 || i === points.length - 1) && (
+                <text x={x + barW / 2} y={height - 8} textAnchor="middle" fontSize="10" fill="var(--text-faint)">
+                  {formatShortDate(pt.observedAt)}
+                </text>
+              )}
             </g>
           );
         })}
+        {compareLinePath && (
+          <path
+            d={compareLinePath}
+            fill="none"
+            stroke={compareColor}
+            strokeWidth={2}
+            strokeDasharray="5 4"
+            strokeLinecap="round"
+            opacity={0.9}
+          />
+        )}
       </svg>
     );
   }
@@ -638,6 +970,17 @@ function DetailedChart({
           strokeWidth={2.5}
           strokeLinecap="round"
           strokeLinejoin="round"
+        />
+      )}
+      {compareLinePath && (
+        <path
+          d={compareLinePath}
+          fill="none"
+          stroke={compareColor}
+          strokeWidth={2}
+          strokeDasharray="5 4"
+          strokeLinecap="round"
+          opacity={0.9}
         />
       )}
       {coords.map(({ x, y, pt }, i) => (

@@ -29,6 +29,7 @@ import {
 } from "../utils/valueTypes";
 import { FactEditInlineForm } from "./FactEditInlineForm";
 import { RatingStarsInput } from "./RatingStarsInput";
+import { SelectValueInput } from "./SelectValueInput";
 import { Sparkline } from "./Sparkline";
 
 interface PropertyHistoryTabProps {
@@ -62,6 +63,7 @@ export function PropertyHistoryTab({
   const isBoolean = predicate.valueType === "boolean";
   const isTime = predicate.valueType === "time";
   const isDatetime = predicate.valueType === "datetime";
+  const isSelect = predicate.valueType === "select" || predicate.valueType === "multi_select";
   const isCumulative = predicate.temporalMode === "cumulative";
   const isSeries = predicate.temporalMode === "timeseries" || isCumulative;
 
@@ -367,6 +369,12 @@ export function PropertyHistoryTab({
                   "Freitext / Beobachtung eingeben… (Strg+Enter zum Speichern)",
                   "Enter observation / free text… (Ctrl+Enter to save)",
                 )}
+              />
+            ) : isSelect ? (
+              <SelectValueInput
+                predicate={predicate}
+                value={valueInput}
+                onChange={setValueInput}
               />
             ) : isRating ? (
               <RatingStarsInput

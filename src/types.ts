@@ -10,7 +10,30 @@ export type ValueType =
   | "url"
   | "email"
   | "phone"
-  | "rating";
+  | "rating"
+  | "select"
+  | "multi_select";
+
+export interface SelectOption {
+  label: string;
+  color?: string | null;
+}
+
+export interface SavedTypeView {
+  id: string;
+  name: string;
+  icon: string;
+  typeId: string;
+  viewMode: "table" | "kanban" | "cards";
+  query: string;
+  filterPred: string;
+  filterVal: string;
+  sortCol: string;
+  sortDir: "asc" | "desc";
+  kanbanPredId?: string | null;
+  visiblePredIds?: string[] | null;
+  pinnedInSidebar: boolean;
+}
 export type TemporalMode = "snapshot" | "fixed" | "timeseries" | "cumulative" | "event";
 
 export interface Entity {
@@ -98,6 +121,7 @@ export interface PredicateDef {
   cardinality?: "one" | "many" | string | null;
   showAsTab?: boolean;
   hideWhenEmpty?: boolean;
+  options?: SelectOption[];
 }
 
 export interface Fact {
@@ -314,6 +338,7 @@ export interface CreatePredicateInput {
   cardinality?: "one" | "many" | string;
   showAsTab?: boolean;
   hideWhenEmpty?: boolean;
+  options?: SelectOption[];
 }
 
 export interface UpdatePredicateInput {
@@ -334,6 +359,7 @@ export interface UpdatePredicateInput {
   cardinality?: "one" | "many" | string;
   showAsTab?: boolean;
   hideWhenEmpty?: boolean;
+  options?: SelectOption[];
   archived?: boolean;
 }
 
@@ -624,6 +650,7 @@ export interface PublicServerSettings {
   caldav: PublicCaldavSettings;
   immich?: PublicImmichSettings;
   workspaceModel?: WorkspaceModelSettings;
+  savedViews?: SavedTypeView[];
   transcription?: PublicTranscriptionSettings;
   imap?: PublicImapSettings;
   weather?: PublicWeatherSettings;
@@ -667,6 +694,7 @@ export interface UpdateServerSettingsInput {
     clearApiKey?: boolean;
   };
   workspaceModel?: UpdateWorkspaceModelSettingsInput;
+  savedViews?: SavedTypeView[];
   transcription?: {
     whisperUrl?: string;
     whisperModel?: string;

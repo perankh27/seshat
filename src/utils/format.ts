@@ -1,6 +1,6 @@
 import { getIntlLocale, getLocale, tx, type Locale } from "../i18n";
 import type { Fact, PredicateDef } from "../types";
-import { formatDateTimeValue, formatRatingStars } from "./valueTypes";
+import { formatDateTimeValue, formatRatingStars, parseMultiSelectValue } from "./valueTypes";
 
 const numFmtCache: Record<Locale, Intl.NumberFormat> = {
   de: new Intl.NumberFormat("de-DE", { maximumFractionDigits: 2 }),
@@ -95,6 +95,9 @@ export function formatFactValue(
   if (fact.valueText) {
     if (predicate.valueType === "datetime") {
       return formatDateTimeValue(fact.valueText, locale);
+    }
+    if (predicate.valueType === "multi_select") {
+      return parseMultiSelectValue(fact.valueText).join(", ") || "—";
     }
     return fact.valueText;
   }

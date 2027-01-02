@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { AlertTriangle, Sparkles, Trash2 } from "lucide-react";
+import { AlertTriangle, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { useI18n } from "../i18n";
 import type {
   CreatePredicateInput,
   EntityRefBadge,
   PredicateDef,
+  SelectOption,
   TemporalMode,
   UpdatePredicateInput,
   ValueType,
 } from "../types";
+import { SELECT_COLOR_PALETTE } from "../utils/valueTypes";
 import {
   analyzeFormulaDependenciesForTypes,
   getPredicateDefaultTypeIds,
@@ -121,6 +123,9 @@ export function PredicateDialog({
   const [cardinality, setCardinality] = useState<"one" | "many">("one");
   const [showAsTab, setShowAsTab] = useState(true);
   const [hideWhenEmpty, setHideWhenEmpty] = useState(false);
+  const [selectOptions, setSelectOptions] = useState<SelectOption[]>([]);
+  const [newOptLabel, setNewOptLabel] = useState("");
+  const [newOptColor, setNewOptColor] = useState<string>(SELECT_COLOR_PALETTE[0]);
   const [isComputed, setIsComputed] = useState(false);
   const [formulaPreset, setFormulaPreset] = useState<FormulaPreset>("age");
   const [sourceSlug, setSourceSlug] = useState("geburtsdatum");
@@ -186,6 +191,9 @@ export function PredicateDialog({
       setCardinality(editing.cardinality === "many" ? "many" : "one");
       setShowAsTab(Boolean(editing.showAsTab));
       setHideWhenEmpty(Boolean(editing.hideWhenEmpty));
+      setSelectOptions(editing.options ?? []);
+      setNewOptLabel("");
+      setNewOptColor(SELECT_COLOR_PALETTE[(editing.options?.length ?? 0) % SELECT_COLOR_PALETTE.length]);
 
       const existingFormula = editing.formula?.trim() ?? "";
       if (existingFormula) {
@@ -213,6 +221,9 @@ export function PredicateDialog({
       setCardinality("one");
       setShowAsTab(startValueType === "entity_ref");
       setHideWhenEmpty(false);
+      setSelectOptions([]);
+      setNewOptLabel("");
+      setNewOptColor(SELECT_COLOR_PALETTE[0]);
       setIsComputed(false);
       setFormulaPreset("age");
       setSourceSlug(pickDefaultDateSlug(allPredicates));
@@ -334,6 +345,7 @@ export function PredicateDialog({
     setError(null);
     try {
       const isRel = valueType === "entity_ref" && !isComputed;
+      const isSelectType = (valueType === "select" || valueType === "multi_select") && !isComputed;
       const effectiveMode: TemporalMode = isComputed
         ? "snapshot"
         : isRel && cardinality === "many"
@@ -354,6 +366,7 @@ export function PredicateDialog({
           cardinality: isRel ? cardinality : "",
           showAsTab: !isComputed ? showAsTab : false,
           hideWhenEmpty,
+          options: isSelectType ? selectOptions : [],
         });
       } else {
         await onCreate({
@@ -369,6 +382,7 @@ export function PredicateDialog({
           cardinality: isRel ? cardinality : undefined,
           showAsTab: !isComputed ? showAsTab : undefined,
           hideWhenEmpty: hideWhenEmpty || undefined,
+          options: isSelectType && selectOptions.length > 0 ? selectOptions : undefined,
         });
       }
       onClose();
@@ -612,6 +626,8 @@ export function PredicateDialog({
                 {!isComputed && <option value="time">{tx("Uhrzeit (HH:MM)", "Time (HH:MM)")}</option>}
                 {!isComputed && <option value="datetime">{tx("Datum & Uhrzeit", "Date & Time")}</option>}
                 <option value="boolean">{tx("Ja / Nein", "Yes / No")}</option>
+                {!isComputed && <option value="select">{tx("Auswahl (farbige Optionen)", "Select (colored options)")}</option>}
+                {!isComputed && <option value="multi_select">{tx("Mehrfachauswahl (Tags)", "Multi-Select (tags)")}</option>}
                 {!isComputed && <option value="url">{tx("Link / URL", "Link / URL")}</option>}
                 {!isComputed && <option value="email">{tx("E-Mail", "Email")}</option>}
                 {!isComputed && <option value="phone">{tx("Telefon", "Phone")}</option>}
@@ -634,6 +650,149 @@ export function PredicateDialog({
                   <option value="snapshot">{tx("Zustand (veränderlicher Status mit Historie, z. B. Adresse, Beruf)", "Status (changeable value with history, e.g. address, job)")}</option>
                   <option value="event">{tx("Ereignis (einzelne Vorfälle in der Timeline)", "Event (discrete occurrences in the timeline)")}</option>
                 </select>
+              </div>
+            )}
+            {!isComputed && (valueType === "select" || valueType === "multi_select") && (
+              <div className="field field-full">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                  <label>{tx("Farbige Auswahl-Optionen", "Colored select options")}</label>
+                  <div style={{ display: "flex", gap: "0.25rem", flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        setSelectOptions([
+                          { label: tx("Offen", "Open"), color: "#3b82f6" },
+                          { label: tx("In Arbeit", "In Progress"), color: "#f59e0b" },
+                          { label: tx("Wartet", "Waiting"), color: "#8b5cf6" },
+                          { label: tx("Erledigt", "Done"), color: "#10b981" },
+                        ])
+                      }
+                    >
+                      {tx("+ Status-Vorlage", "+ Status preset")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        setSelectOptions([
+                          { label: tx("Hoch", "High"), color: "#ef4444" },
+                          { label: tx("Mittel", "Medium"), color: "#f59e0b" },
+                          { label: tx("Niedrig", "Low"), color: "#64748b" },
+                        ])
+                      }
+                    >
+                      {tx("+ Priorität", "+ Priority")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        setSelectOptions([
+                          { label: "E-Mail", color: "#3b82f6" },
+                          { label: "WhatsApp", color: "#10b981" },
+                          { label: tx("Telefon", "Phone"), color: "#f59e0b" },
+                          { label: tx("Brief", "Letter"), color: "#8b5cf6" },
+                          { label: tx("Persönlich", "In person"), color: "#06b6d4" },
+                        ])
+                      }
+                    >
+                      {tx("+ Kanal", "+ Channel")}
+                    </button>
+                  </div>
+                </div>
+
+                {selectOptions.length > 0 && (
+                  <div className="pred-options-list">
+                    {selectOptions.map((opt, idx) => (
+                      <div key={`${opt.label}-${idx}`} className="pred-option-row">
+                        <button
+                          type="button"
+                          className="pred-option-color-btn"
+                          style={{ backgroundColor: opt.color || SELECT_COLOR_PALETTE[idx % SELECT_COLOR_PALETTE.length] }}
+                          title={tx("Farbe wechseln", "Cycle color")}
+                          onClick={() => {
+                            const curIdx = SELECT_COLOR_PALETTE.indexOf(opt.color || "");
+                            const nextColor = SELECT_COLOR_PALETTE[(curIdx + 1) % SELECT_COLOR_PALETTE.length];
+                            setSelectOptions((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, color: nextColor } : item)),
+                            );
+                          }}
+                        />
+                        <input
+                          type="text"
+                          className="input pred-option-label-input"
+                          value={opt.label}
+                          onChange={(e) => {
+                            const nextLabel = e.target.value;
+                            setSelectOptions((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, label: nextLabel } : item)),
+                            );
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          onClick={() => setSelectOptions((prev) => prev.filter((_, i) => i !== idx))}
+                          title={tx("Option entfernen", "Remove option")}
+                          aria-label={tx("Option entfernen", "Remove option")}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="pred-option-add-row">
+                  <button
+                    type="button"
+                    className="pred-option-color-btn"
+                    style={{ backgroundColor: newOptColor }}
+                    title={tx("Farbe für neue Option wählen", "Pick color for new option")}
+                    onClick={() => {
+                      const curIdx = SELECT_COLOR_PALETTE.indexOf(newOptColor);
+                      setNewOptColor(SELECT_COLOR_PALETTE[(curIdx + 1) % SELECT_COLOR_PALETTE.length]);
+                    }}
+                  />
+                  <input
+                    type="text"
+                    className="input"
+                    value={newOptLabel}
+                    onChange={(e) => setNewOptLabel(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && newOptLabel.trim()) {
+                        e.preventDefault();
+                        const trimmed = newOptLabel.trim();
+                        if (!selectOptions.some((o) => o.label.toLowerCase() === trimmed.toLowerCase())) {
+                          const nextList = [...selectOptions, { label: trimmed, color: newOptColor }];
+                          setSelectOptions(nextList);
+                          setNewOptColor(SELECT_COLOR_PALETTE[nextList.length % SELECT_COLOR_PALETTE.length]);
+                        }
+                        setNewOptLabel("");
+                      }
+                    }}
+                    placeholder={tx("Neue Option eingeben + Enter…", "New option + Enter…")}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!newOptLabel.trim()}
+                    onClick={() => {
+                      const trimmed = newOptLabel.trim();
+                      if (!trimmed) return;
+                      if (!selectOptions.some((o) => o.label.toLowerCase() === trimmed.toLowerCase())) {
+                        const nextList = [...selectOptions, { label: trimmed, color: newOptColor }];
+                        setSelectOptions(nextList);
+                        setNewOptColor(SELECT_COLOR_PALETTE[nextList.length % SELECT_COLOR_PALETTE.length]);
+                      }
+                      setNewOptLabel("");
+                    }}
+                  >
+                    <Plus size={13} />
+                    <span>{tx("Hinzufügen", "Add")}</span>
+                  </button>
+                </div>
               </div>
             )}
             {!isComputed && valueType === "entity_ref" && (
