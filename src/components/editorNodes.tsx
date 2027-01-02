@@ -118,9 +118,21 @@ export const SeshatMentionNode = Node.create<SeshatMentionOptions>({
 
   addAttributes() {
     return {
-      id: { default: "" },
-      label: { default: "" },
-      icon: { default: "📄" },
+      id: {
+        default: "",
+        parseHTML: (el) => el.getAttribute("data-id") || el.getAttribute("id") || "",
+        renderHTML: (attrs) => (attrs.id ? { "data-id": attrs.id } : {}),
+      },
+      label: {
+        default: "",
+        parseHTML: (el) => el.getAttribute("data-label") || el.getAttribute("label") || "",
+        renderHTML: (attrs) => (attrs.label ? { "data-label": attrs.label } : {}),
+      },
+      icon: {
+        default: "📄",
+        parseHTML: (el) => el.getAttribute("data-icon") || el.getAttribute("icon") || "📄",
+        renderHTML: (attrs) => (attrs.icon ? { "data-icon": attrs.icon } : {}),
+      },
     };
   },
 

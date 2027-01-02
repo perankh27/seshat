@@ -35,6 +35,7 @@ import {
   Search,
   Settings,
   SlidersHorizontal,
+  Smartphone,
   Star,
   Tags,
   Trash2,
@@ -42,7 +43,7 @@ import {
   UserRoundPlus,
   X,
 } from "lucide-react";
-import { api } from "../api";
+import { api, isTauriRuntime } from "../api";
 import { getIntlLocale, useI18n, type Locale } from "../i18n";
 import type {
   AddAttachmentInput,
@@ -1123,6 +1124,128 @@ export function EntityView({
     return () => window.cancelAnimationFrame(raf);
   }, [typesModalOpen]);
 
+  const [linkCopied, setLinkCopied] = useState(false);
+  const linkCopiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (linkCopiedTimerRef.current !== null) {
+        window.clearTimeout(linkCopiedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyObjectLink = async () => {
+    let baseUrl = "";
+    if (!isTauriRuntime() && typeof window !== "undefined" && window.location.origin.startsWith("http")) {
+      baseUrl = window.location.origin;
+    } else {
+      try {
+        const status = await api.getSyncStatus();
+        if (status.serverUrl && status.serverUrl.trim().startsWith("http")) {
+          baseUrl = status.serverUrl.trim().replace(/\/+$/, "");
+        }
+      } catch {
+        // offline fallback below
+      }
+    }
+
+    const plainUrl = baseUrl
+      ? `${baseUrl}/?entity=${encodeURIComponent(entity.id)}`
+      : `seshat://entity/${entity.id}`;
+    const esc = (s: string) =>
+      s
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const iconStr = entity.icon || "📄";
+    const mentionHtml = `<span data-type="seshat-mention" data-id="${esc(entity.id)}" data-label="${esc(entity.title)}" data-icon="${esc(iconStr)}">${esc(iconStr)} ${esc(entity.title)}</span>`;
+
+    let copied = false;
+    try {
+      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([mentionHtml], { type: "text/html" }),
+            "text/plain": new Blob([plainUrl], { type: "text/plain" }),
+          }),
+        ]);
+        copied = true;
+      }
+    } catch {
+      // fall back to writeText below
+    }
+    if (!copied) {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(plainUrl);
+          copied = true;
+        }
+      } catch {
+        // legacy textarea fallback
+      }
+    }
+    if (!copied) {
+      const ta = document.createElement("textarea");
+      ta.value = plainUrl;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        copied = true;
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+    if (copied) {
+      setLinkCopied(true);
+      if (linkCopiedTimerRef.current !== null) {
+        window.clearTimeout(linkCopiedTimerRef.current);
+      }
+      linkCopiedTimerRef.current = window.setTimeout(() => setLinkCopied(false), 1800);
+    }
+  };
+
+  const handleOpenHomeScreenShortcut = async () => {
+    let baseUrl = "";
+    if (!isTauriRuntime() && typeof window !== "undefined" && window.location.origin.startsWith("http")) {
+      baseUrl = window.location.origin;
+    } else {
+      try {
+        const status = await api.getSyncStatus();
+        if (status.serverUrl && status.serverUrl.trim().startsWith("http")) {
+          baseUrl = status.serverUrl.trim().replace(/\/+$/, "");
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (!baseUrl) {
+      window.alert(
+        tx(
+          "Für eigene Home-Bildschirm-Fenster wird ein verbundener Seshat-Sync-Server (Web/PWA) benötigt.",
+          "Pinning separate Home Screen windows requires a connected Seshat sync server (Web/PWA).",
+        ),
+      );
+      return;
+    }
+    const qs = new URLSearchParams({
+      entity: entity.id,
+      title: entity.title,
+      icon: entity.icon || "📄",
+      lang: locale,
+    });
+    const shortcutUrl = `${baseUrl}/shortcut?${qs.toString()}`;
+    if (isTauriRuntime()) {
+      await api.openExternalUrl(shortcutUrl);
+    } else {
+      window.open(shortcutUrl, "_blank", "noopener");
+    }
+  };
+
   const handleExportMarkdown = async () => {
     const md = await api.exportEntityMarkdown(entity.id);
     const today = toLocalDayKey(new Date());
@@ -1499,6 +1622,22 @@ export function EntityView({
 
             <div className="journal-sticky-right">
               {journalTabConfigControl}
+              <button
+                type="button"
+                className="icon-btn"
+                title={
+                  linkCopied
+                    ? tx("Objekt-Link kopiert — in jeder Notiz als @-Verweis einfügbar", "Object link copied — paste into any note as an @mention")
+                    : tx("Objekt-Link kopieren (als @-Verweis einfügbar)", "Copy object link (pastes as @mention)")
+                }
+                aria-label={tx("Objekt-Link kopieren", "Copy object link")}
+                onClick={() => {
+                  handleCopyObjectLink().catch(() => {});
+                }}
+              >
+                {linkCopied ? <Check size={15} style={{ color: "var(--success, #16a34a)" }} /> : <Link2 size={15} />}
+              </button>
+
               {onToggleFavorite && (
                 <button
                   type="button"
@@ -1645,6 +1784,32 @@ export function EntityView({
                         </span>
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
+                        handleCopyObjectLink().catch(() => {});
+                      }}
+                    >
+                      <Link2 size={14} />
+                      <span>{tx("Objekt-Link kopieren (@-Verweis)", "Copy object link (@mention)")}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
+                        handleOpenHomeScreenShortcut().catch(() => {});
+                      }}
+                    >
+                      <Smartphone size={14} />
+                      <span>{tx("Auf Home-Bildschirm (eigenes Fenster)", "Add to Home Screen (own window)")}</span>
+                    </button>
 
                     <button
                       type="button"
@@ -1902,6 +2067,22 @@ export function EntityView({
                 </button>
               )}
 
+              <button
+                type="button"
+                className="icon-btn"
+                title={
+                  linkCopied
+                    ? tx("Objekt-Link kopiert — in jeder Notiz als @-Verweis einfügbar", "Object link copied — paste into any note as an @mention")
+                    : tx("Objekt-Link kopieren (als @-Verweis einfügbar)", "Copy object link (pastes as @mention)")
+                }
+                aria-label={tx("Objekt-Link kopieren", "Copy object link")}
+                onClick={() => {
+                  handleCopyObjectLink().catch(() => {});
+                }}
+              >
+                {linkCopied ? <Check size={15} style={{ color: "var(--success, #16a34a)" }} /> : <Link2 size={15} />}
+              </button>
+
               {onToggleFavorite && (
                 <button
                   type="button"
@@ -2111,6 +2292,32 @@ export function EntityView({
                         </span>
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
+                        handleCopyObjectLink().catch(() => {});
+                      }}
+                    >
+                      <Link2 size={14} />
+                      <span>{tx("Objekt-Link kopieren (@-Verweis)", "Copy object link (@mention)")}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="journal-more-item"
+                      onClick={() => {
+                        setJournalMenuOpen(false);
+                        handleOpenHomeScreenShortcut().catch(() => {});
+                      }}
+                    >
+                      <Smartphone size={14} />
+                      <span>{tx("Auf Home-Bildschirm (eigenes Fenster)", "Add to Home Screen (own window)")}</span>
+                    </button>
 
                     <button
                       type="button"

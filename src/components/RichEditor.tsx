@@ -859,13 +859,58 @@ export function RichEditor({
       ],
       content: ensureTrailingParagraphJson(initialDoc),
       editorProps: {
-        handlePaste: (_view, event) => {
+        handlePaste: (view, event) => {
           const items = event.clipboardData?.files;
           if (items && Array.from(items).some((f) => f.type.startsWith("image/"))) {
             event.preventDefault();
             uploadAndInsertFiles(items);
             return true;
           }
+
+          // Convert pasted Seshat object links (https://.../?entity=<id>, seshat://entity/<id>, or [[Title]])
+          // directly into live clickable @-mention chips!
+          const plain = (event.clipboardData?.getData("text/plain") ?? "").trim();
+          if (plain && !plain.includes("\n") && !plain.includes("\r")) {
+            let targetEntity: EntityListItem | undefined;
+            const seshatUriMatch = /^seshat:\/\/entity\/([A-Za-z0-9_-]{4,64})$/i.exec(plain);
+            if (seshatUriMatch) {
+              targetEntity = entitiesRef.current.find((e) => e.id === seshatUriMatch[1]);
+            } else if (/^https?:\/\/\S+$/i.test(plain)) {
+              try {
+                const parsed = new URL(plain);
+                const entityId = parsed.searchParams.get("entity")?.trim();
+                if (entityId) {
+                  targetEntity = entitiesRef.current.find((e) => e.id === entityId);
+                }
+              } catch {
+                // not a valid URL
+              }
+            } else {
+              const wikiMatch = /^\[\[([^\[\]\n]{1,120})\]\]$/.exec(plain);
+              if (wikiMatch) {
+                const needle = wikiMatch[1].trim().toLowerCase();
+                targetEntity = entitiesRef.current.find(
+                  (e) => e.title.trim().toLowerCase() === needle,
+                );
+              }
+            }
+
+            if (targetEntity) {
+              const mentionType = view.state.schema.nodes.seshatMention;
+              if (mentionType) {
+                event.preventDefault();
+                const node = mentionType.create({
+                  id: targetEntity.id,
+                  label: targetEntity.title,
+                  icon: targetEntity.icon || "📄",
+                });
+                const tr = view.state.tr.replaceSelectionWith(node).insertText(" ");
+                view.dispatch(tr);
+                return true;
+              }
+            }
+          }
+
           return false;
         },
         handleDrop: (_view, event) => {

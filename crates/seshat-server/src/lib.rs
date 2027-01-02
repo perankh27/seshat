@@ -229,6 +229,10 @@ pub fn build_router(state: ServerState) -> Router {
     let mut router = Router::new()
         .route("/health", get(health_handler))
         .route("/api/v1/web/version", get(web_version_handler))
+        // Per-object standalone PWA Home-Screen shortcut (zero DB access, query-driven)
+        .route("/shortcut", get(shortcut_page_handler))
+        .route("/shortcut-manifest.webmanifest", get(shortcut_manifest_handler))
+        .route("/shortcut-icon.svg", get(shortcut_icon_handler))
         // Sync protocol
         .route("/api/v1/sync/push", post(push_handler))
         .route("/api/v1/sync/pull", get(pull_handler))
@@ -606,6 +610,344 @@ async fn web_version_handler(State(state): State<ServerState>) -> Response {
         "entryScript": state.web_entry_script,
     }))
     .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct ShortcutQuery {
+    entity: Option<String>,
+    title: Option<String>,
+    icon: Option<String>,
+    lang: Option<String>,
+}
+
+fn sanitize_shortcut_entity_id(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn sanitize_shortcut_text(raw: Option<&str>, fallback: &str, max_chars: usize) -> String {
+    let cleaned: String = raw
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max_chars)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn escape_html_attr(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn pct_encode_query_val(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}
+
+async fn shortcut_manifest_handler(Query(q): Query<ShortcutQuery>) -> Response {
+    let Some(entity_id) = sanitize_shortcut_entity_id(q.entity.as_deref()) else {
+        return err_resp(StatusCode::BAD_REQUEST, "Missing or invalid entity parameter");
+    };
+    let title = sanitize_shortcut_text(q.title.as_deref(), "Seshat", 48);
+    let short_name: String = title.chars().take(18).collect();
+    let icon = sanitize_shortcut_text(q.icon.as_deref(), "📄", 8);
+    let icon_svg_url = format!("/shortcut-icon.svg?icon={}", pct_encode_query_val(&icon));
+    let manifest = json!({
+        "id": format!("/shortcut?entity={entity_id}"),
+        "name": format!("{title} — Seshat"),
+        "short_name": short_name,
+        "description": format!("Seshat shortcut for {title}"),
+        "start_url": format!("/?entity={entity_id}"),
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#131417",
+        "theme_color": "#1e2554",
+        "icons": [
+            {
+                "src": icon_svg_url,
+                "sizes": "any",
+                "type": "image/svg+xml",
+                "purpose": "any"
+            },
+            {
+                "src": "/icon-192.png",
+                "sizes": "192x192",
+                "type": "image/png",
+                "purpose": "any maskable"
+            },
+            {
+                "src": "/icon-512.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "any maskable"
+            }
+        ]
+    });
+
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/manifest+json; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        manifest.to_string(),
+    )
+        .into_response()
+}
+
+async fn shortcut_icon_handler(Query(q): Query<ShortcutQuery>) -> Response {
+    let icon = sanitize_shortcut_text(q.icon.as_deref(), "📄", 8);
+    let escaped_icon = escape_html_attr(&icon);
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e2554"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+  </defs>
+  <rect width="192" height="192" rx="42" fill="url(#bg)"/>
+  <text x="96" y="118" font-size="92" text-anchor="middle" font-family="Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">{escaped_icon}</text>
+</svg>"##
+    );
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        svg,
+    )
+        .into_response()
+}
+
+async fn shortcut_page_handler(Query(q): Query<ShortcutQuery>) -> Response {
+    let Some(entity_id) = sanitize_shortcut_entity_id(q.entity.as_deref()) else {
+        return err_resp(StatusCode::BAD_REQUEST, "Missing or invalid entity parameter");
+    };
+    let title = sanitize_shortcut_text(q.title.as_deref(), "Seshat", 48);
+    let icon = sanitize_shortcut_text(q.icon.as_deref(), "📄", 8);
+    let is_en = q
+        .lang
+        .as_deref()
+        .map(|l| l.trim().to_ascii_lowercase().starts_with("en"))
+        .unwrap_or(false);
+
+    let escaped_title = escape_html_attr(&title);
+    let escaped_icon = escape_html_attr(&icon);
+    let short_title: String = title.chars().take(18).collect();
+    let escaped_short_title = escape_html_attr(&short_title);
+    let manifest_href = format!(
+        "/shortcut-manifest.webmanifest?entity={}&title={}&icon={}",
+        pct_encode_query_val(&entity_id),
+        pct_encode_query_val(&title),
+        pct_encode_query_val(&icon)
+    );
+    let target_url = format!("/?entity={}", pct_encode_query_val(&entity_id));
+
+    let heading = if is_en {
+        "Pin as its own Home Screen window"
+    } else {
+        "Als eigenes Home-Bildschirm-Fenster anpinnen"
+    };
+    let ios_hint = if is_en {
+        "<strong>iPhone (Safari):</strong> Tap <strong>Share ⬆</strong> below → <strong>Add to Home Screen</strong>. Each pinned object opens in its own independent iOS app window."
+    } else {
+        "<strong>iPhone (Safari):</strong> Tippe unten auf <strong>Teilen ⬆</strong> → <strong>Zum Home-Bildschirm</strong>. Jedes angepinnte Objekt öffnet sich als eigenes, paralleles Fenster im iOS App-Switcher."
+    };
+    let android_hint = if is_en {
+        "<strong>Android (Chrome):</strong> Tap <strong>Menu ⋮</strong> → <strong>Add to Home screen</strong> / <strong>Install</strong>."
+    } else {
+        "<strong>Android (Chrome):</strong> Tippe oben auf <strong>Menü ⋮</strong> → <strong>Zum Startbildschirm hinzufügen</strong>."
+    };
+    let open_label = if is_en { "Open object now" } else { "Objekt jetzt öffnen" };
+    let back_label = if is_en { "Back" } else { "Zurück" };
+    let token_note = if is_en {
+        "Note on iPhone: Apple isolates storage per Home Screen app, so you enter your Sync Token once on first launch of a new window."
+    } else {
+        "Hinweis fürs iPhone: Apple trennt den Speicher pro Home-Screen-App — beim allerersten Start eines neuen Fensters gibst du 1× dein Sync-Token ein."
+    };
+
+    let html = format!(
+        r##"<!doctype html>
+<html lang="{lang}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1e2554" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="{escaped_short_title}" />
+  <link rel="manifest" href="{manifest_href}" />
+  <link rel="icon" type="image/svg+xml" href="/shortcut-icon.svg?icon={enc_icon}" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
+  <title>{escaped_title} — Seshat</title>
+  <script>
+    (function () {{
+      var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+      if (standalone) {{
+        window.location.replace({target_json});
+      }}
+    }})();
+  </script>
+  <style>
+    :root {{ color-scheme: light dark; }}
+    body {{
+      margin: 0;
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1.25rem;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+    }}
+    .card {{
+      width: 100%;
+      max-width: 420px;
+      background: #1e293b;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 18px;
+      padding: 1.5rem;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+    }}
+    .hero {{
+      display: flex;
+      align-items: center;
+      gap: 0.9rem;
+      margin-bottom: 1rem;
+    }}
+    .badge {{
+      width: 56px;
+      height: 56px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #1e2554, #2563eb);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 30px;
+      flex-shrink: 0;
+    }}
+    h1 {{
+      margin: 0;
+      font-size: 1.2rem;
+      line-height: 1.25;
+      word-break: break-word;
+    }}
+    .sub {{
+      margin: 0.2rem 0 0;
+      font-size: 0.85rem;
+      color: #94a3b8;
+    }}
+    .step {{
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      border-radius: 12px;
+      padding: 0.75rem 0.9rem;
+      margin: 0.65rem 0;
+      font-size: 0.9rem;
+      line-height: 1.45;
+    }}
+    .note {{
+      font-size: 0.78rem;
+      color: #94a3b8;
+      margin: 0.75rem 0 1.1rem;
+      line-height: 1.4;
+    }}
+    .actions {{
+      display: flex;
+      gap: 0.6rem;
+    }}
+    .btn {{
+      flex: 1;
+      text-align: center;
+      text-decoration: none;
+      padding: 0.7rem 0.9rem;
+      border-radius: 10px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      color: #f8fafc;
+      background: rgba(255, 255, 255, 0.06);
+      cursor: pointer;
+    }}
+    .btn-primary {{
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #fff;
+    }}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="hero">
+      <div class="badge" aria-hidden="true">{escaped_icon}</div>
+      <div>
+        <h1>{escaped_title}</h1>
+        <p class="sub">{heading}</p>
+      </div>
+    </div>
+    <div class="step">{ios_hint}</div>
+    <div class="step">{android_hint}</div>
+    <p class="note">{token_note}</p>
+    <div class="actions">
+      <a class="btn btn-primary" href="{target_url}">{open_label}</a>
+      <button type="button" class="btn" onclick="history.back()">{back_label}</button>
+    </div>
+  </main>
+</body>
+</html>"##,
+        lang = if is_en { "en" } else { "de" },
+        enc_icon = pct_encode_query_val(&icon),
+        target_json = serde_json::to_string(&target_url).unwrap_or_else(|_| "\"/\"".into()),
+    );
+
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        html,
+    )
+        .into_response()
 }
 
 async fn push_handler(
@@ -3921,5 +4263,72 @@ mod tests {
             serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert!(second.updated);
         assert_eq!(first.entity_id, second.entity_id);
+    }
+
+    #[tokio::test]
+    async fn shortcut_routes_render_dynamic_manifest_svg_and_escape_html() {
+        let store = ServerOpStore::open_in_memory().unwrap();
+        let view = SeshatDb::open_in_memory().unwrap();
+        let app = build_router(ServerState::new(store, view, Some("tok42".into()), None));
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/shortcut?entity=019c-test_1&title=%3Cscript%3ELuna&icon=%F0%9F%90%B6&lang=de")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let html = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(html.contains("&lt;script&gt;Luna"));
+        assert!(!html.contains("<script>Luna"));
+        assert!(html.contains("apple-mobile-web-app-title"));
+        assert!(html.contains("/shortcut-manifest.webmanifest?entity=019c-test_1"));
+
+        let m_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/shortcut-manifest.webmanifest?entity=019c-test_1&title=Luna&icon=%F0%9F%90%B6")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(m_resp.status(), StatusCode::OK);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&m_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(manifest["id"], "/shortcut?entity=019c-test_1");
+        assert_eq!(manifest["start_url"], "/?entity=019c-test_1");
+        assert_eq!(manifest["display"], "standalone");
+
+        let svg_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/shortcut-icon.svg?icon=%F0%9F%90%B6")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(svg_resp.status(), StatusCode::OK);
+        let svg = String::from_utf8(svg_resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(svg.contains("<svg"));
+        assert!(svg.contains("🐶"));
+
+        let bad_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/shortcut?entity=../bad")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
     }
 }
