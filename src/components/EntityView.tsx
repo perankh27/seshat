@@ -305,6 +305,8 @@ export function EntityView({
   const [carryoverCountOverride, setCarryoverCountOverride] = useState<number | null>(null);
   const journalMenuRef = useRef<HTMLDivElement | null>(null);
   const journalDateInputRef = useRef<HTMLInputElement | null>(null);
+  const mainInnerRef = useRef<HTMLDivElement | null>(null);
+  const stickyHeaderRef = useRef<HTMLElement | null>(null);
   const [modelTick, setModelTick] = useState(0);
   const [bdayStatus, setBdayStatus] = useState<NextcloudBirthdayStatus | null>(null);
   const [bdayBusy, setBdayBusy] = useState(false);
@@ -1488,8 +1490,28 @@ export function EntityView({
 
   const primaryObjectType = types[0] ?? null;
 
+  // Keep `.editor-sticky-head` anchored directly below the sticky object/journal header
+  // at any viewport width (1-row desktop bar or 2-row narrow/mobile wrap).
+  useEffect(() => {
+    const headerEl = stickyHeaderRef.current;
+    const containerEl = mainInnerRef.current;
+    if (!headerEl || !containerEl) return;
+    const syncHeight = () => {
+      const h = Math.ceil(headerEl.getBoundingClientRect().height);
+      if (h > 0) {
+        containerEl.style.setProperty("--sticky-header-h", `${h}px`);
+      }
+    };
+    syncHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(headerEl);
+    return () => ro.disconnect();
+  }, [isCompactJournal, entity.id, Boolean(journalNextcloudFeedback)]);
+
   return (
     <div
+      ref={mainInnerRef}
       className="main-inner"
       data-journal={isCompactJournal ? "true" : undefined}
       data-sticky-header="true"
@@ -1515,7 +1537,7 @@ export function EntityView({
 
       {/* Header: Ultra-compact 1-row sticky bar for Daily Journals (Date nav + inline Tabs + Actions); full header for regular objects */}
       {isCompactJournal && journalDayKey && onOpenJournalDay ? (
-        <header className="entity-header entity-header-journal-sticky">
+        <header ref={stickyHeaderRef} className="entity-header entity-header-journal-sticky">
           <div className="journal-sticky-row">
             <div className="journal-sticky-left">
               {primaryJournalType && (
@@ -1924,7 +1946,10 @@ export function EntityView({
           )}
         </header>
       ) : (
-        <header className="entity-header entity-header-journal-sticky entity-header-object-sticky">
+        <header
+          ref={stickyHeaderRef}
+          className="entity-header entity-header-journal-sticky entity-header-object-sticky"
+        >
           <div className="journal-sticky-row">
             <div className="journal-sticky-left object-sticky-left">
               <input

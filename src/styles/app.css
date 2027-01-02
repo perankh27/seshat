@@ -11827,6 +11827,10 @@ button.assistant-action-chip:hover {
   gap: 0.65rem;
 }
 
+.main-inner[data-sticky-header="true"] .editor-sticky-head {
+  inset-block-start: var(--sticky-header-h, 44px);
+}
+
 .entity-header-journal-sticky {
   container-type: inline-size;
   container-name: journal-bar;
